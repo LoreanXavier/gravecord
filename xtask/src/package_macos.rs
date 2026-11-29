@@ -3,6 +3,9 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::Command;
 
+#[path = "../../app/src/notifications/macos_icon.rs"]
+mod macos_icon;
+
 pub fn run(repo: &Path, args: &[&str]) -> Result<()> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         bail!("package-macos must run natively on an Apple Silicon Mac");
@@ -24,7 +27,11 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<()> {
     run_command(&mut build)?;
     let profile = if debug { "debug" } else { "release" };
     let binary = target.join(profile).join("gravecord");
-    run_command(Command::new("lipo").args(["-verify_arch", "arm64"]).arg(&binary))?;
+    run_command(
+        Command::new("lipo")
+            .args(["-verify_arch", "arm64"])
+            .arg(&binary),
+    )?;
     let version = package::app_version(repo)?;
     let dist = package::dist_dir(repo).join("macos");
     let staging = dist.join(format!("{profile}-{}", std::env::consts::ARCH));
@@ -77,14 +84,18 @@ fn stage(repo: &Path, bundle: &Path, binary: &Path, version: &str) -> Result<()>
     run_command(Command::new("plutil").arg("-lint").arg(&info))?;
     let assets = repo.join("app/assets");
     package::mirror(&assets, &resources.join("app/assets"))?;
-    run_command(
+    let source = std::fs::read(assets.join("branding/gravecord/app/gravecord_256.png"))?;
+    let icon_png = resources.join("gravecord-dock.png");
+    std::fs::write(&icon_png, macos_icon::padded_png(&source)?)?;
+    let converted = run_command(
         Command::new("sips")
             .args(["-s", "format", "icns"])
-            .arg(assets.join("branding/gravecord/app/gravecord_256.png"))
+            .arg(&icon_png)
             .arg("--out")
             .arg(resources.join("gravecord.icns")),
-    )?;
-    Ok(())
+    );
+    std::fs::remove_file(icon_png)?;
+    converted
 }
 
 fn run_command(command: &mut Command) -> Result<()> {

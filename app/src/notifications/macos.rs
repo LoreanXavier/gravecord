@@ -7,6 +7,9 @@ use objc2_foundation::{NSData, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tokio::sync::mpsc::{Receiver, UnboundedSender};
 
+#[path = "macos_icon.rs"]
+mod icon;
+
 pub(crate) fn native_window(window: &gpui::Window) -> Option<Retained<NSWindow>> {
     MainThreadMarker::new()?;
     let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -51,7 +54,10 @@ pub(super) fn refresh_icon() {
         }
         IconSet::Original => include_bytes!("../../assets/branding/original/app/app.ico"),
     };
-    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)) {
+    let Ok(bytes) = icon::padded_png(bytes) else {
+        return;
+    };
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&bytes)) {
         let app = NSApplication::sharedApplication(mtm);
         // SAFETY: The owned image is retained throughout the AppKit call on the main thread.
         unsafe { app.setApplicationIconImage(Some(&image)) };
