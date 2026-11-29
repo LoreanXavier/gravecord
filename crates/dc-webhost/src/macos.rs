@@ -252,6 +252,27 @@ fn load_local_page(view: &WebView, url: &str, html: &str) -> Result<(), Error> {
 }
 
 impl Surface {
+    fn restore_parent_focus(&self) {
+        let clip = &self.clip.0;
+        let (Some(parent), Some(window)) = (self.parent.load(), clip.window()) else {
+            return;
+        };
+        // WebKit can install an internal NSView as the first responder. Return it to the app's view
+        // before AppKit falls back to the NSWindow when the webview is hidden or removed.
+        if window
+            .firstResponder()
+            .and_then(|responder| responder.downcast::<NSView>().ok())
+            .is_some_and(|view| view.isDescendantOf(clip))
+        {
+            window.makeFirstResponder(Some(&parent));
+        }
+    }
+
+    fn hide(&self) {
+        self.restore_parent_focus();
+        self.clip.0.setHidden(true);
+    }
+
     fn update(&mut self) -> bool {
         loop {
             match self.commands.try_recv() {
@@ -320,10 +341,10 @@ impl Surface {
                 // AppKit automatically hides the view with its parent window.
                 clip.setHidden(false);
             } else {
-                clip.setHidden(true);
+                self.hide();
             }
         } else {
-            clip.setHidden(true);
+            self.hide();
         }
         if let Ok(mut slot) = self.shown.lock() {
             *slot = shown;
@@ -358,6 +379,12 @@ impl Surface {
                 .webview()
                 .takeSnapshotWithConfiguration_completionHandler(None, &complete);
         }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        self.restore_parent_focus();
     }
 }
 
