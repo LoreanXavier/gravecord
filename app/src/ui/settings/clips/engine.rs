@@ -49,6 +49,43 @@ pub(in crate::ui) enum SaveStart {
     NoOp(NoOp),
 }
 
+#[cfg(target_os = "macos")]
+struct CaptureRequest {
+    game: crate::clips_capture::Game,
+    quality: (u32, u32, u32),
+}
+
+#[cfg(target_os = "macos")]
+impl CaptureRequest {
+    fn still_wanted(
+        &self,
+        wanted: bool,
+        game: Option<&crate::clips_capture::Game>,
+        quality: (u32, u32, u32),
+    ) -> bool {
+        wanted && game == Some(&self.game) && quality == self.quality
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn stop_game_capture(
+    mut capture: crate::clips_capture::GameCapture,
+    background: &gpui::BackgroundExecutor,
+) {
+    capture.release_buffer();
+    background.spawn(async move { drop(capture) }).detach();
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn capture_quality(settings: &ClipsSettings) -> (u32, u32, u32) {
+    let quality = &settings.clips_quality;
+    (
+        quality.resolution.height() as u32,
+        quality.frame_rate.fps() as u32,
+        quality.bitrate_percent as u32,
+    )
+}
+
 /// The engine's part of the Clips state: the store's non-persisted fields (`clips`, `newClipIds`, `hasClips`, the save
 /// counter, `lastClipsError`), the keybind hook, and a short trace of what happened.
 #[derive(Default)]
@@ -76,6 +113,8 @@ pub(in crate::ui) struct Engine {
     pub capture: Option<crate::clips_capture::GameCapture>,
     #[cfg(any(windows, target_os = "macos"))]
     pub capture_starting: bool,
+    #[cfg(target_os = "macos")]
+    capture_request: Option<CaptureRequest>,
     /// What the capture runs with, so a change of the page's quality restarts it: height, frame rate, percent.
     #[cfg(any(windows, target_os = "macos"))]
     pub capture_quality: Option<(u32, u32, u32)>,
@@ -301,12 +340,7 @@ impl Root {
     #[cfg(any(windows, target_os = "macos"))]
     pub(in crate::ui) fn clips_sync_capture(&mut self, cx: &mut Context<Self>) {
         self.clips_sync_engine();
-        let quality = &self.clips.store.settings.clips_quality;
-        let wanted_quality = (
-            quality.resolution.height() as u32,
-            quality.frame_rate.fps() as u32,
-            quality.bitrate_percent as u32,
-        );
+        let wanted_quality = capture_quality(&self.clips.store.settings);
         let location = self.clips.store.settings.storage_location.clone();
         let location_set = !location.is_empty() && location != DEFAULT_LOCATION;
         let enabled = self.clips_enabled();
@@ -319,6 +353,16 @@ impl Root {
             current.window = fresh;
         }
         let game = engine.game.clone();
+        #[cfg(target_os = "macos")]
+        if engine.capture_request.as_ref().is_some_and(|request| {
+            !request.still_wanted(
+                enabled && !own_stream && location_set,
+                game.as_ref(),
+                wanted_quality,
+            )
+        }) {
+            engine.capture_request = None;
+        }
         let ended = engine.capture.as_ref().and_then(|capture| capture.ended());
         let plan = crate::clips_capture::plan(&crate::clips_capture::Situation {
             enabled,
@@ -345,6 +389,8 @@ impl Root {
             );
             tracing::info!("{line}");
             engine.note(line);
+            #[cfg(target_os = "macos")]
+            stop_game_capture(capture, cx.background_executor());
         }
         if !plan.start {
             return;
@@ -359,18 +405,58 @@ impl Root {
             game.window = fresh;
         }
         engine.capture_starting = true;
+        #[cfg(target_os = "macos")]
+        {
+            engine.capture_request = Some(CaptureRequest {
+                game: game.clone(),
+                quality: wanted_quality,
+            });
+        }
         let (height, fps, percent) = wanted_quality;
-        let started = game.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::clips_capture::GameCapture::start(started, height, fps, percent)
+                    crate::clips_capture::GameCapture::start(game, height, fps, percent)
                 })
                 .await;
+            let mut result = Some(result);
             let _ = this.update(cx, |this, cx| {
+                #[cfg(target_os = "macos")]
+                let (wanted, wanted_quality) = {
+                    let settings = &this.clips.store.settings;
+                    let wanted = this.clips_enabled()
+                        && !this.own_stream_active()
+                        && !settings.storage_location.is_empty()
+                        && settings.storage_location != DEFAULT_LOCATION;
+                    (wanted, capture_quality(settings))
+                };
                 let engine = &mut this.clips.engine;
                 engine.capture_starting = false;
+                let Some(result) = result.take() else { return };
+                #[cfg(target_os = "macos")]
+                let result = {
+                    if !engine.capture_request.take().is_some_and(|request| {
+                        request.still_wanted(wanted, engine.game.as_ref(), wanted_quality)
+                    }) {
+                        if let Ok(capture) = result {
+                            stop_game_capture(capture, cx.background_executor());
+                        }
+                        return;
+                    }
+                    match result {
+                        Ok(mut capture) => {
+                            if engine.game.as_ref() != Some(&capture.game)
+                                || !capture.claim_buffer(dc_clips::recorder())
+                            {
+                                stop_game_capture(capture, cx.background_executor());
+                                return;
+                            }
+                            Ok(capture)
+                        }
+                        Err(error) => Err(error),
+                    }
+                };
                 match result {
                     Ok(capture) => {
                         let line = format!(
@@ -401,6 +487,10 @@ impl Root {
                 }
                 cx.notify();
             });
+            #[cfg(target_os = "macos")]
+            if let Some(Ok(capture)) = result {
+                stop_game_capture(capture, cx.background_executor());
+            }
         })
         .detach();
     }
@@ -413,6 +503,10 @@ impl Root {
         source_id: dc_media::screen::SourceId,
     ) {
         self.clips_sync_engine();
+        #[cfg(target_os = "macos")]
+        {
+            self.clips.engine.capture_request = None;
+        }
         let application_id = match source_id {
             dc_media::screen::SourceId::Window(hwnd) => {
                 #[cfg(any(windows, target_os = "macos"))]
@@ -752,6 +846,28 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_pending_capture_must_match_the_current_window_and_quality() {
+        let request = CaptureRequest {
+            game: crate::clips_capture::Game {
+                pid: 1,
+                window: 2,
+                name: "Game".into(),
+                application_id: None,
+            },
+            quality: (720, 30, 75),
+        };
+        assert!(request.still_wanted(true, Some(&request.game), request.quality));
+        assert!(!request.still_wanted(false, Some(&request.game), request.quality));
+        assert!(!request.still_wanted(true, Some(&request.game), (480, 30, 75)));
+        let other = crate::clips_capture::Game {
+            window: 3,
+            ..request.game.clone()
+        };
+        assert!(!request.still_wanted(true, Some(&other), request.quality));
+    }
 
     fn clip(id: &str, candidate: bool) -> Clip {
         let mut meta = ClipMetadata::new_manual(id.into(), 1, "G".into(), vec![]);

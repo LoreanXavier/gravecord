@@ -213,13 +213,28 @@ impl Recorder {
     /// A stream of ours went live: a tap its sender feeds. The buffer starts empty. The source is what the app
     /// announced, or "Unknown" (the string `qtSJxb`, module 160330) when it did not.
     pub fn attach(&'static self) -> Tap {
-        let generation = self.next_generation.fetch_add(1, Ordering::AcqRel);
         let mut inner = self.lock();
-        inner.free();
-        inner.source = Some(inner.announced.take().unwrap_or_else(|| SourceInfo {
+        let source = inner.announced.take().unwrap_or_else(|| SourceInfo {
             name: UNKNOWN_SOURCE.to_owned(),
             application_id: None,
-        }));
+        });
+        self.attach_locked(&mut inner, source)
+    }
+
+    /// A game capture may take an empty recorder without consuming the next Go Live source.
+    #[cfg(target_os = "macos")]
+    pub fn try_attach_game(&'static self, source: SourceInfo) -> Option<Tap> {
+        let mut inner = self.lock();
+        if !self.is_enabled() || self.has_source() {
+            return None;
+        }
+        Some(self.attach_locked(&mut inner, source))
+    }
+
+    fn attach_locked(&'static self, inner: &mut Inner, source: SourceInfo) -> Tap {
+        let generation = self.next_generation.fetch_add(1, Ordering::AcqRel);
+        inner.free();
+        inner.source = Some(source);
         self.live.store(generation, Ordering::Release);
         debug!("clip buffer attached");
         Tap {
@@ -588,6 +603,33 @@ mod tests {
         tap.finish();
         assert!(!recorder.has_source());
         assert_eq!(recorder.held(), (0, 0, 0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_game_capture_never_takes_over_go_live() {
+        let recorder = standalone();
+        let game = SourceInfo {
+            name: "Game".into(),
+            application_id: None,
+        };
+        assert!(recorder.try_attach_game(game.clone()).is_none());
+
+        recorder.configure(true, 30_000);
+        recorder.announce_source(SourceInfo {
+            name: "Go Live".into(),
+            application_id: None,
+        });
+        let game_tap = recorder.try_attach_game(game.clone()).unwrap();
+        assert_eq!(recorder.lock().source.as_ref().unwrap().name, "Game");
+        let live_tap = recorder.attach();
+        assert_eq!(recorder.lock().source.as_ref().unwrap().name, "Go Live");
+        assert!(!game_tap.is_live());
+        assert!(recorder.try_attach_game(game.clone()).is_none());
+        game_tap.finish();
+        assert!(live_tap.is_live());
+        live_tap.finish();
+        assert!(recorder.try_attach_game(game).is_some());
     }
 
     #[test]

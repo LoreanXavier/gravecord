@@ -11,6 +11,8 @@ use dc_media::screen::{self, Resolution, Settings, SourceId, Worker};
 #[cfg(windows)]
 use dc_media::screen::AudioCapture;
 use dc_media::synthetic::Synthetic;
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, OnceLock};
 
 /// The window handle of a test game: no window is captured (Windows Graphics Capture reports a zero size for a window
 /// on the hidden desktop the harness runs on) and the moving test pattern is encoded in its place, at the size of a
@@ -191,8 +193,14 @@ pub struct GameCapture {
     source: Source,
     #[cfg(windows)]
     _audio: Option<AudioCapture>,
+    #[cfg(windows)]
     tap: Tap,
+    #[cfg(target_os = "macos")]
+    tap: Arc<OnceLock<Tap>>,
+    #[cfg(windows)]
     _guard: TapGuard,
+    #[cfg(target_os = "macos")]
+    guard: Option<TapGuard>,
     /// Why the game's sound is not recorded, when it is not.
     pub audio_error: Option<String>,
     /// The size and rate actually captured.
@@ -200,8 +208,7 @@ pub struct GameCapture {
 }
 
 impl GameCapture {
-    /// Starts capturing `game`'s window into the clip buffer. The buffer is announced with the game's name (the clip's
-    /// application name) and emptied.
+    /// Starts capturing the game's window. On macOS the app claims the clip buffer after startup.
     pub fn start(
         game: Game,
         resolution_height: u32,
@@ -244,14 +251,28 @@ impl GameCapture {
             percent,
         )
         .ok_or_else(|| "the game's window is too small".to_owned())?;
-        let recorder = dc_clips::recorder();
-        recorder.announce_source(SourceInfo {
-            name: game.name.clone(),
-            application_id: game.application_id.clone(),
-        });
-        let tap = recorder.attach();
+        #[cfg(windows)]
+        let tap = {
+            let recorder = dc_clips::recorder();
+            recorder.announce_source(SourceInfo {
+                name: game.name.clone(),
+                application_id: game.application_id.clone(),
+            });
+            recorder.attach()
+        };
+        #[cfg(windows)]
         let guard = TapGuard(tap.clone());
+        #[cfg(target_os = "macos")]
+        let tap = Arc::new(OnceLock::<Tap>::new());
         let video_tap = tap.clone();
+        let video = move |frame| {
+            #[cfg(windows)]
+            video_tap.push_video(&frame);
+            #[cfg(target_os = "macos")]
+            if let Some(tap) = video_tap.get() {
+                tap.push_video(&frame);
+            }
+        };
         let source = if game.window == TEST_WINDOW {
             Source::Test(
                 Synthetic::start_detailed(
@@ -259,18 +280,22 @@ impl GameCapture {
                     settings.height,
                     settings.fps,
                     settings.bitrate,
-                    move |frame| video_tap.push_video(&frame),
+                    video,
                 )
                 .map_err(|error| error.to_string())?,
             )
         } else {
             let sound_tap = tap.clone();
             let audio = move |chunk: screen::AudioChunk| {
+                #[cfg(windows)]
                 sound_tap.push_audio(Track::Application, &chunk.samples);
+                #[cfg(target_os = "macos")]
+                if let Some(tap) = sound_tap.get() {
+                    tap.push_audio(Track::Application, &chunk.samples);
+                }
             };
             Source::Window(
-                Worker::start(settings, move |frame| video_tap.push_video(&frame), audio)
-                    .map_err(|error| error.to_string())?,
+                Worker::start(settings, video, audio).map_err(|error| error.to_string())?,
             )
         };
         #[cfg(windows)]
@@ -299,16 +324,48 @@ impl GameCapture {
             #[cfg(windows)]
             _audio: audio,
             tap,
+            #[cfg(windows)]
             _guard: guard,
+            #[cfg(target_os = "macos")]
+            guard: None,
             audio_error,
             settings,
         })
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn claim_buffer(&mut self, recorder: &'static dc_clips::Recorder) -> bool {
+        let Some(tap) = recorder.try_attach_game(SourceInfo {
+            name: self.game.name.clone(),
+            application_id: self.game.application_id.clone(),
+        }) else {
+            return false;
+        };
+        let guard = TapGuard(tap.clone());
+        if self.tap.set(tap).is_err() {
+            return false;
+        }
+        self.guard = Some(guard);
+        match &self.source {
+            Source::Window(worker) => worker.force_keyframe(),
+            Source::Test(test) => test.force_keyframe(),
+        }
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn release_buffer(&mut self) {
+        drop(self.guard.take());
+    }
+
     /// Why the capture has ended, when it has: the game's window went away, or a stream took the buffer over (its
     /// sender feeds the same clips, so this capture steps aside).
     pub fn ended(&self) -> Option<String> {
-        if !self.tap.is_live() {
+        #[cfg(windows)]
+        let recording = self.tap.is_live();
+        #[cfg(target_os = "macos")]
+        let recording = self.tap.get().is_some_and(Tap::is_live);
+        if !recording {
             return Some("a stream took over the clip buffer".to_owned());
         }
         match &self.source {
@@ -344,6 +401,41 @@ impl GameCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_started_game_only_records_after_the_app_claims_the_buffer() {
+        use std::time::{Duration, Instant};
+
+        let recorder = dc_clips::standalone();
+        recorder.configure(true, 30_000);
+        let mut capture = GameCapture::start(
+            Game {
+                pid: 1,
+                window: TEST_WINDOW,
+                name: "Test Game".into(),
+                application_id: None,
+            },
+            480,
+            30,
+            50,
+        )
+        .unwrap();
+        assert!(!recorder.has_source());
+        let live = recorder.attach();
+        assert!(!capture.claim_buffer(recorder));
+        assert!(live.is_live());
+        live.finish();
+
+        assert!(capture.claim_buffer(recorder));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !recorder.is_ready() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(recorder.is_ready());
+        capture.release_buffer();
+        assert!(!recorder.has_source());
+    }
 
     #[test]
     fn the_target_rate_is_the_official_share_of_six_megabits() {
