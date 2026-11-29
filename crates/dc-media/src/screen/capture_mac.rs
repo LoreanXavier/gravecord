@@ -14,6 +14,7 @@ use std::time::Instant;
 
 type SourceCallback = extern "C" fn(*mut c_void, u32, bool, *const c_char, u32, u32, u32, u32);
 type AudioCallback = extern "C" fn(*mut c_void, *const f32, *const f32, usize);
+type ConcealedCallback = extern "C" fn(*mut c_void);
 type ClosedCallback = extern "C" fn(*mut c_void, *const c_char);
 
 unsafe extern "C" {
@@ -44,6 +45,7 @@ unsafe extern "C" {
         want: WantFrame,
         video: VideoFrame,
         audio: Option<AudioCallback>,
+        concealed: ConcealedCallback,
         closed: ClosedCallback,
         context: *mut c_void,
         audio_failed: *mut bool,
@@ -217,6 +219,7 @@ struct Callbacks {
     want: Box<dyn Fn() -> bool + Send + Sync>,
     video: Box<dyn Fn(Frame) + Send + Sync>,
     audio: Mutex<Sound>,
+    concealed: Box<dyn Fn() + Send + Sync>,
     closed: Box<dyn Fn(String) + Send + Sync>,
 }
 
@@ -305,6 +308,10 @@ extern "C" fn closed(context: *mut c_void, reason: *const c_char) {
     }
 }
 
+extern "C" fn concealed(context: *mut c_void) {
+    callback(context, |callbacks| (callbacks.concealed)());
+}
+
 pub(super) struct Capture {
     native: NonNull<c_void>,
     _callbacks: Box<Callbacks>,
@@ -315,6 +322,7 @@ impl Capture {
         settings: Settings,
         want: impl Fn() -> bool + Send + Sync + 'static,
         frame: impl Fn(Frame) + Send + Sync + 'static,
+        on_concealed: impl Fn() + Send + Sync + 'static,
         on_closed: impl Fn(String) + Send + Sync + 'static,
         on_audio: impl FnMut(AudioChunk) + Send + 'static,
     ) -> Result<(Self, bool)> {
@@ -323,6 +331,7 @@ impl Capture {
             want: Box::new(want),
             video: Box::new(frame),
             audio: Mutex::new(Box::new(on_audio)),
+            concealed: Box::new(on_concealed),
             closed: Box::new(on_closed),
         });
         let mut audio_failed = false;
@@ -340,6 +349,7 @@ impl Capture {
                 want_video,
                 video,
                 settings.audio.then_some(audio),
+                concealed,
                 closed,
                 std::ptr::from_ref(&*callbacks).cast_mut().cast(),
                 &mut audio_failed,

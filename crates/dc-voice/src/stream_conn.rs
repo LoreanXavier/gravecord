@@ -153,6 +153,22 @@ enum Capture {
     Sim(SimShare),
 }
 
+struct CapturedFrame {
+    epoch: u64,
+    frame: EncodedFrame,
+}
+
+fn sync_capture_epoch(epoch: &mut u64, current: u64, sender: Option<&mut VideoSender>) -> bool {
+    if *epoch == current {
+        return false;
+    }
+    *epoch = current;
+    if let Some(sender) = sender {
+        sender.clear();
+    }
+    true
+}
+
 /// A simulated share and the tone its stream audio carries; the tone stops with it.
 #[cfg(feature = "sim")]
 struct SimShare {
@@ -174,14 +190,14 @@ impl Drop for SimShare {
 fn start_simulated_capture(
     plan: crate::sim::Plan,
     source: StreamSource,
-    frames: mpsc::Sender<EncodedFrame>,
+    frames: mpsc::Sender<CapturedFrame>,
     audio: mpsc::Sender<AudioChunk>,
     dropped: Arc<AtomicBool>,
 ) -> Result<Capture, &'static str> {
     let limits = source.limits();
     let content = plan.share.unwrap_or(dc_media::sim::Content::Motion);
     let video = move |frame: EncodedFrame| {
-        if frames.try_send(frame).is_err() {
+        if frames.try_send(CapturedFrame { epoch: 0, frame }).is_err() {
             dropped.store(true, Ordering::Release);
         }
     };
@@ -227,6 +243,14 @@ fn start_simulated_capture(
 }
 
 impl Capture {
+    fn frame_epoch(&self) -> u64 {
+        #[cfg(target_os = "macos")]
+        if let Self::Screen(worker) = self {
+            return worker.frame_epoch();
+        }
+        0
+    }
+
     fn force_keyframe(&self) {
         match self {
             Self::Screen(worker) => worker.force_keyframe(),
@@ -369,7 +393,7 @@ fn stream_start_bitrate(max_bitrate: u32) -> u32 {
 
 fn start_capture(
     source: StreamSource,
-    frames: mpsc::Sender<EncodedFrame>,
+    frames: mpsc::Sender<CapturedFrame>,
     audio: mpsc::Sender<AudioChunk>,
     clips: dc_clips::Tap,
     dropped: Arc<AtomicBool>,
@@ -377,9 +401,9 @@ fn start_capture(
     // The clip buffer sees every picture and every chunk of audio the capture makes, before the loop does: it is a
     // second consumer of the stream's own encode (plan section 1.2). It does nothing while clipping is off.
     let video_tap = clips.clone();
-    let video = move |frame: EncodedFrame| {
+    let video = move |epoch, frame: EncodedFrame| {
         video_tap.push_video(&frame);
-        if frames.try_send(frame).is_err() {
+        if frames.try_send(CapturedFrame { epoch, frame }).is_err() {
             dropped.store(true, Ordering::Release);
         }
     };
@@ -399,10 +423,13 @@ fn start_capture(
                     )
                 },
             );
-            #[cfg(any(windows, target_os = "macos"))]
-            let worker = screen::Worker::start_at(settings, start, video, sound);
+            #[cfg(target_os = "macos")]
+            let worker = screen::Worker::start_at_tagged(settings, start, video, sound);
+            #[cfg(windows)]
+            let worker =
+                screen::Worker::start_at(settings, start, move |frame| video(0, frame), sound);
             #[cfg(not(any(windows, target_os = "macos")))]
-            let worker = screen::Worker::start(settings, video, sound);
+            let worker = screen::Worker::start(settings, move |frame| video(0, frame), sound);
             worker
                 .map(|worker| {
                     worker.set_bitrate(start);
@@ -417,7 +444,7 @@ fn start_capture(
             bitrate,
         } => {
             test_tone(clips);
-            Synthetic::start(width, height, fps, bitrate, video)
+            Synthetic::start(width, height, fps, bitrate, move |frame| video(0, frame))
                 .map(|source| Capture::Synthetic(source, width, height))
                 .map_err(|_| "Test source could not start")
         }
@@ -613,10 +640,11 @@ pub(crate) async fn run(
     // Sender state.
     // Encoded pictures waiting for the pacer. From `HOLD_AT` waiting the capture skips pictures before encoding them;
     // only a full queue drops an encoded one, and that costs a keyframe.
-    let (frame_send, mut frames) = mpsc::channel::<EncodedFrame>(FRAME_QUEUE);
+    let (frame_send, mut frames) = mpsc::channel::<CapturedFrame>(FRAME_QUEUE);
     let dropped = Arc::new(AtomicBool::new(false));
     let (audio_send, mut sound) = mpsc::channel::<AudioChunk>(32);
     let mut capture: Option<Capture> = None;
+    let mut capture_epoch = 0;
     let mut capture_task: Option<tokio::task::JoinHandle<Result<Capture, &'static str>>> = None;
     // The clip buffer's tap while this sender runs; dropping it, on any exit, frees the buffer.
     let mut _clip_guard: Option<dc_clips::TapGuard> = None;
@@ -693,6 +721,15 @@ pub(crate) async fn run(
     });
 
     loop {
+        if let Some(capture) = &capture
+            && sync_capture_epoch(&mut capture_epoch, capture.frame_epoch(), sender.as_mut())
+        {
+            awaiting_keyframe = true;
+            sent_keyframe = false;
+            last_preview = None;
+            preview_at = Instant::now();
+            capture.force_keyframe();
+        }
         if let Some(reason) = reconnect.take() {
             ws = None;
             if let Some(task) = ws_resume_task.take() {
@@ -783,20 +820,33 @@ pub(crate) async fn run(
                 if let (Some(sender), Some(crypto), Some(socket)) = (sender.as_mut(), transport.as_mut(), udp.as_ref()) {
                     let was_empty = sender.idle();
                     let _ = sender.flush(Instant::now(), crypto, |data| {
+                        if capture.as_ref().is_some_and(|capture| capture.frame_epoch() != capture_epoch) {
+                            return Err("Screen capture visibility changed");
+                        }
                         udp_failures.send_best_effort(socket, data);
                         Ok::<(), &'static str>(())
                     });
-                    if !was_empty && sender.idle() && sent_keyframe && !live_announced {
-                        live_announced = true;
+                    if !was_empty && sender.idle() && sent_keyframe {
                         awaiting_keyframe = false;
-                        let _ = events.send(StreamEvent::Live { privacy_code: dave.session.voice_privacy_code().map(str::to_owned) });
+                        if !live_announced {
+                            live_announced = true;
+                            let _ = events.send(StreamEvent::Live { privacy_code: dave.session.voice_privacy_code().map(str::to_owned) });
+                        }
                     }
                 }
             },
             frame = frames.recv(), if sender.as_ref().is_some_and(|sender| sender.accepts(Instant::now())) => {
-                let Some(frame) = frame else { return Err(SCREEN_CAPTURE_ENDED) };
+                let Some(CapturedFrame { epoch, frame }) = frame else { return Err(SCREEN_CAPTURE_ENDED) };
                 if let Some(capture) = &capture {
                     capture.hold(frames.len() >= HOLD_AT);
+                    let current = capture.frame_epoch();
+                    if epoch != current || epoch != capture_epoch {
+                        if epoch == current {
+                            // This is from the new epoch, before the pacer could reset. Replace it with a keyframe.
+                            capture.force_keyframe();
+                        }
+                        continue;
+                    }
                 }
                 let secure = announced && dave.media_secure() && transport.is_some() && !discovering && !controls.borrow().paused;
                 if !secure {
@@ -1083,7 +1133,9 @@ pub(crate) async fn run(
                         // later tick finds it.
                         let picture = if shown_locally { capture.preview() } else { last_preview.clone() };
                         if let Some(picture) = picture {
-                            if let Some(jpeg) = jpeg_thumbnail(&picture) {
+                            if let Some(jpeg) = jpeg_thumbnail(&picture)
+                                && capture.frame_epoch() == capture_epoch
+                            {
                                 let _ = events.send(StreamEvent::Preview { jpeg });
                                 previewed = true;
                             }
@@ -1961,5 +2013,31 @@ mod tests {
                 resolution: Some((320, 180)),
             }
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn concealment_discards_packets_already_in_the_pacer() {
+        let now = Instant::now();
+        let mut sender = VideoSender::new(10, 11, 500_000, CALL_START_BITRATE, 9_000_000);
+        sender.set_probing(false);
+        let mut crypto = Transport::new(Mode::Aes256GcmRtpSize, &[3; 32]);
+        let mut epoch = 0;
+        let picture = [0, 0, 0, 1, 0x65, 1, 2, 3];
+
+        assert!(sender.offer_plain(&picture, 100, true, now).unwrap());
+        assert!(!sender.idle());
+        assert!(sync_capture_epoch(&mut epoch, 1, Some(&mut sender)));
+        assert_eq!(epoch, 1);
+        assert!(sender.idle());
+        sender
+            .flush(now, &mut crypto, |_| {
+                panic!("sent a packet from the concealed epoch")
+            })
+            .unwrap();
+
+        assert!(sender.offer_plain(&picture, 200, true, now).unwrap());
+        assert!(!sync_capture_epoch(&mut epoch, 1, Some(&mut sender)));
+        assert!(!sender.idle());
     }
 }

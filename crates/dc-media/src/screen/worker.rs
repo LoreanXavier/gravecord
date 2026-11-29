@@ -15,6 +15,8 @@ use super::{LocalSink, Settings};
 use crate::convert::{Chroma, PixelOrder, Raw, SourceMeta, downscale_rgba, to_yuv420_vec};
 use crate::encode::{Backend, Config, Content, Encoder, Profile};
 use crate::{EncodedFrame, Error, Layout, Picture, Result, h264, rtp_ticks};
+#[cfg(target_os = "macos")]
+use std::sync::Condvar;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
@@ -46,7 +48,7 @@ struct State {
     captured: AtomicU64,
     encoded: AtomicU64,
     error: Mutex<Option<String>>,
-    preview: Mutex<Option<Picture>>,
+    preview: Mutex<Option<(u64, Picture)>>,
     /// The owner's own view of the share.
     local: Mutex<Option<LocalSink>>,
     /// Microseconds since `origin` of the last `take_preview`.
@@ -54,12 +56,95 @@ struct State {
     /// When the pacing gate takes the next frame.
     cadence: Cadence,
     /// A frame is waiting for the encoder.
+    #[cfg(windows)]
     pending: AtomicBool,
+    #[cfg(target_os = "macos")]
+    frames: ScreenFrames,
     /// The network side is behind: frames are skipped before they are encoded, never after.
     held: AtomicBool,
     /// System audio capture (`AudioCapture`) failed to start while video capture kept running.
     soundshare_failed: AtomicBool,
     origin: Instant,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct ScreenFrames {
+    epoch: AtomicU64,
+    pending: Mutex<PendingFrame>,
+    ready: Condvar,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct PendingFrame {
+    hidden: bool,
+    frame: Option<Frame>,
+}
+
+#[cfg(target_os = "macos")]
+enum ScreenInput {
+    Concealed(u64),
+    Frame(Frame),
+    Idle,
+}
+
+#[cfg(target_os = "macos")]
+impl ScreenFrames {
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    fn wants_frame(&self, held: bool, paced: impl FnOnce() -> bool) -> bool {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.frame.is_none() && (pending.hidden || (!held && paced()))
+    }
+
+    fn show(&self, frame: Frame) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.hidden = false;
+        pending.frame = Some(frame);
+        self.ready.notify_one();
+    }
+
+    fn conceal(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if !pending.hidden {
+            pending.hidden = true;
+            pending.frame = None;
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+            self.ready.notify_one();
+        }
+    }
+
+    fn receive(&self, epoch: u64, timeout: Duration) -> ScreenInput {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut pending, _) = self
+            .ready
+            .wait_timeout_while(pending, timeout, |pending| {
+                self.epoch() == epoch && pending.frame.is_none()
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        let current = self.epoch();
+        if current != epoch {
+            // Keep any resumed frame for the next call so the transition is always observed first.
+            ScreenInput::Concealed(current)
+        } else {
+            pending
+                .frame
+                .take()
+                .map_or(ScreenInput::Idle, ScreenInput::Frame)
+        }
+    }
+}
+
+impl State {
+    fn frame_epoch(&self) -> u64 {
+        #[cfg(target_os = "macos")]
+        return self.frames.epoch();
+        #[cfg(windows)]
+        return 0;
+    }
 }
 
 pub struct Worker {
@@ -86,7 +171,27 @@ impl Worker {
     pub fn start_at(
         settings: Settings,
         bitrate: u32,
-        video: impl FnMut(EncodedFrame) + Send + 'static,
+        mut video: impl FnMut(EncodedFrame) + Send + 'static,
+        audio: impl FnMut(AudioChunk) + Send + 'static,
+    ) -> Result<Self> {
+        Self::start_inner(settings, bitrate, move |_, frame| video(frame), audio)
+    }
+
+    /// Tags each frame so a sender can discard earlier pictures queued across a concealment.
+    #[cfg(target_os = "macos")]
+    pub fn start_at_tagged(
+        settings: Settings,
+        bitrate: u32,
+        video: impl FnMut(u64, EncodedFrame) + Send + 'static,
+        audio: impl FnMut(AudioChunk) + Send + 'static,
+    ) -> Result<Self> {
+        Self::start_inner(settings, bitrate, video, audio)
+    }
+
+    fn start_inner(
+        settings: Settings,
+        bitrate: u32,
+        video: impl FnMut(u64, EncodedFrame) + Send + 'static,
         audio: impl FnMut(AudioChunk) + Send + 'static,
     ) -> Result<Self> {
         settings.validate()?;
@@ -104,7 +209,10 @@ impl Worker {
             local: Mutex::new(None),
             preview_taken: AtomicU64::new(0),
             cadence: Cadence::new(settings.fps),
+            #[cfg(windows)]
             pending: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            frames: ScreenFrames::default(),
             held: AtomicBool::new(false),
             soundshare_failed: AtomicBool::new(false),
             origin: Instant::now(),
@@ -213,6 +321,13 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
+            .and_then(|(epoch, picture)| (epoch == self.state.frame_epoch()).then_some(picture))
+    }
+
+    /// Advances as soon as a screen or window is blanked or suspended.
+    #[cfg(target_os = "macos")]
+    pub fn frame_epoch(&self) -> u64 {
+        self.state.frame_epoch()
     }
 
     /// Which encoder is running now; `None` before the first picture has been encoded.
@@ -367,29 +482,37 @@ fn rising(captured: Duration, previous: Option<Duration>) -> Duration {
 fn run(
     state: &Arc<State>,
     settings: Settings,
-    mut video: impl FnMut(EncodedFrame),
+    mut video: impl FnMut(u64, EncodedFrame),
     #[cfg(target_os = "macos")] audio: impl FnMut(AudioChunk) + Send + 'static,
     started: &mpsc::SyncSender<Result<()>>,
 ) -> Result<()> {
     let _unthrottled = crate::throttle::Guard::acquire();
+    #[cfg(windows)]
     let (frames_send, frames) = mpsc::sync_channel::<Frame>(1);
     let gate = state.clone();
     let want = move || {
-        if gate.stop.load(Ordering::Acquire)
-            || gate.pending.load(Ordering::Acquire)
-            || gate.held.load(Ordering::Acquire)
-        {
+        if gate.stop.load(Ordering::Acquire) {
             return false;
         }
-        gate.cadence.admit(micros(gate.origin).max(1))
+        let paced = || gate.cadence.admit(micros(gate.origin).max(1));
+        let held = gate.held.load(Ordering::Acquire);
+        #[cfg(windows)]
+        return !held && !gate.pending.load(Ordering::Acquire) && paced();
+        #[cfg(target_os = "macos")]
+        return gate.frames.wants_frame(held, paced);
     };
     let delivered = state.clone();
     let deliver = move |frame: Frame| {
-        delivered.pending.store(true, Ordering::Release);
         delivered.captured.fetch_add(1, Ordering::AcqRel);
-        if frames_send.try_send(frame).is_err() {
-            delivered.pending.store(false, Ordering::Release);
+        #[cfg(windows)]
+        {
+            delivered.pending.store(true, Ordering::Release);
+            if frames_send.try_send(frame).is_err() {
+                delivered.pending.store(false, Ordering::Release);
+            }
         }
+        #[cfg(target_os = "macos")]
+        delivered.frames.show(frame);
     };
     let closed = state.clone();
     let set_closed = move |reason: String| {
@@ -408,7 +531,17 @@ fn run(
         move || set_closed("The shared window or display was closed".into()),
     )?;
     #[cfg(target_os = "macos")]
-    let (_capture, audio_failed) = Capture::start(settings, want, deliver, set_closed, audio)?;
+    let (_capture, audio_failed) = {
+        let concealed = state.clone();
+        Capture::start(
+            settings,
+            want,
+            deliver,
+            move || concealed.frames.conceal(),
+            set_closed,
+            audio,
+        )?
+    };
     #[cfg(target_os = "macos")]
     state
         .soundshare_failed
@@ -434,6 +567,10 @@ fn run(
     let mut stats = ShareStats::new();
     let mut last_at: Option<Duration> = None;
     let mut last_out: Option<Duration> = None;
+    #[cfg(windows)]
+    let epoch = 0;
+    #[cfg(target_os = "macos")]
+    let mut epoch = 0;
     // The last fresh frame and the stale-source steps taken since.
     #[cfg(windows)]
     let mut stale = (Instant::now(), 0);
@@ -444,20 +581,43 @@ fn run(
         } else {
             Duration::from_millis(50)
         };
+        #[cfg(windows)]
         let fresh = match frames.recv_timeout(timeout) {
             Ok(frame) => Some(frame),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        #[cfg(target_os = "macos")]
+        let fresh = match state.frames.receive(epoch, timeout) {
+            ScreenInput::Frame(frame) => Some(frame),
+            ScreenInput::Idle => None,
+            ScreenInput::Concealed(current) => {
+                epoch = current;
+                // Delayed VideoToolbox output must go with the captured pixels it refers to.
+                encoder = None;
+                state.keyframe.store(true, Ordering::Release);
+                initial_preview_sent = false;
+                last_preview = Instant::now() - PREVIEW_INTERVAL;
+                Some(black_frame())
+            }
+        };
+        if state.stop.load(Ordering::Acquire) || epoch != state.frame_epoch() {
+            continue;
+        }
+        let mut publish = |frame| {
+            if epoch == state.frame_epoch() {
+                video(epoch, frame);
+            }
         };
         // A new picture is stamped with its capture time; a repeat of the last one with now.
         let captured_at = fresh.as_ref().map_or_else(Instant::now, |frame| frame.at);
         let frame = match fresh {
             Some(frame) => {
                 // Allow the capture thread to read back the next cadence-admitted frame in parallel with YUV/encode.
-                state.pending.store(false, Ordering::Release);
                 keyframe_wait = None;
                 #[cfg(windows)]
                 {
+                    state.pending.store(false, Ordering::Release);
                     stale = (Instant::now(), 0);
                 }
                 last_frame = Some(frame);
@@ -468,7 +628,7 @@ fn run(
                     drain_pending_outputs(
                         state,
                         enc,
-                        &mut video,
+                        &mut publish,
                         &mut last_encoded,
                         &mut stats,
                         &mut last_out,
@@ -583,7 +743,7 @@ fn run(
                     state.keyframe.store(true, Ordering::Release);
                 }
                 state.encoded.fetch_add(1, Ordering::AcqRel);
-                video(EncodedFrame {
+                publish(EncodedFrame {
                     data: output.data,
                     keyframe: output.keyframe,
                     timestamp: rtp_ticks(out_time(output.at, &mut last_out)),
@@ -598,7 +758,7 @@ fn run(
         drain_pending_outputs(
             state,
             encoder,
-            &mut video,
+            &mut publish,
             &mut last_encoded,
             &mut stats,
             &mut last_out,
@@ -610,6 +770,9 @@ fn run(
             settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire)),
         );
 
+        if epoch != state.frame_epoch() {
+            continue;
+        }
         let local = state
             .local
             .lock()
@@ -627,7 +790,8 @@ fn run(
                 data: &frame.data,
             };
             if let Ok(downscaled) = downscale_rgba(raw, PREVIEW_WIDTH, PREVIEW_HEIGHT) {
-                *state.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(downscaled);
+                *state.preview.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((epoch, downscaled));
             }
         }
     }
@@ -640,6 +804,16 @@ fn run(
         return Err(Error::unavailable(error));
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn black_frame() -> Frame {
+    Frame {
+        width: 2,
+        height: 2,
+        data: [0, 0, 0, 255].repeat(4),
+        at: Instant::now(),
+    }
 }
 
 /// Five-second totals of the share's own work, written to the debug log: the sizes in and out, the encoder in use,
@@ -748,6 +922,92 @@ fn publish_local(sink: &LocalSink, width: u32, height: u32, chroma: Chroma, plan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn concealment_discards_queued_pixels_and_keeps_the_first_resumed_frame() {
+        let frames = ScreenFrames::default();
+        let mut old = black_frame();
+        old.data[0] = 12;
+        frames.show(old);
+        assert!(!frames.wants_frame(false, || true));
+        frames.conceal();
+        frames.conceal();
+        assert!(frames.wants_frame(true, || panic!("resume should bypass pacing")));
+        assert!(matches!(
+            frames.receive(0, Duration::ZERO),
+            ScreenInput::Concealed(1)
+        ));
+        assert!(matches!(
+            frames.receive(1, Duration::ZERO),
+            ScreenInput::Idle
+        ));
+
+        let mut resumed = black_frame();
+        resumed.data[0] = 34;
+        frames.show(resumed);
+        frames.conceal();
+        let mut resumed = black_frame();
+        resumed.data[0] = 56;
+        frames.show(resumed);
+        assert!(matches!(
+            frames.receive(1, Duration::ZERO),
+            ScreenInput::Concealed(2)
+        ));
+        match frames.receive(2, Duration::ZERO) {
+            ScreenInput::Frame(frame) => assert_eq!(frame.data[0], 56),
+            _ => panic!("the resumed frame was lost"),
+        }
+        assert!(!frames.wants_frame(true, || true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn concealed_picture_encodes_to_a_black_keyframe() {
+        let mut frame = black_frame();
+        let (width, height) = (64, 36);
+        let luma = width * height;
+        let mut planes = vec![0; luma * 3 / 2];
+        to_yuv420_vec(
+            &mut frame.data,
+            SourceMeta {
+                width: 2,
+                height: 2,
+                stride: 8,
+                order: PixelOrder::Bgra,
+            },
+            width,
+            height,
+            Chroma::Planar,
+            &mut planes,
+        )
+        .unwrap();
+        assert!(planes[..luma].iter().all(|&y| y == 16));
+        assert!(planes[luma..].iter().all(|&uv| uv == 128));
+        let mut encoder = Encoder::software(Config {
+            width: width as u32,
+            height: height as u32,
+            fps: 30,
+            bitrate: 500_000,
+            max_bytes: h264::MAX_ACCESS_UNIT,
+            profile: Profile::Main,
+            content: Content::Screen,
+        })
+        .unwrap();
+        let encoded = encoder
+            .encode(&planes, Chroma::Planar, true)
+            .unwrap()
+            .unwrap();
+        assert!(encoded.keyframe);
+        let mut decoder = crate::decode::Decoder::software().unwrap();
+        let picture = decoder.decode(&encoded.data).unwrap().unwrap();
+        let rgba = picture.to_rgba().unwrap();
+        assert!(
+            rgba.chunks_exact(4).all(|pixel| {
+                pixel[..3].iter().all(|&channel| channel <= 24) && pixel[3] == 255
+            })
+        );
+    }
 
     #[test]
     fn local_stream_keeps_full_size_planes_and_every_admitted_frame() {

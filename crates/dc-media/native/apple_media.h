@@ -13,6 +13,7 @@ typedef void (*GCCameraDevice)(void *context, const char *uid, const char *name)
 typedef void (*GCScreenSource)(void *context, uint32_t id, bool window, const char *name,
                                uint32_t width, uint32_t height, uint32_t refresh, uint32_t pid);
 typedef void (*GCAudioFrame)(void *context, const float *first, const float *second, size_t frames);
+typedef void (*GCScreenConcealed)(void *context);
 typedef void (*GCScreenClosed)(void *context, const char *reason);
 
 static inline void gc_error(char *output, size_t capacity, NSString *message) {

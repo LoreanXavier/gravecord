@@ -206,6 +206,7 @@ bool gc_screen_thumbnail(uint32_t source_id, bool window, uint32_t width, uint32
 @property(nonatomic) GCWantFrame wantFrame;
 @property(nonatomic) GCVideoFrame frame;
 @property(nonatomic) GCAudioFrame audio;
+@property(nonatomic) GCScreenConcealed concealed;
 @property(nonatomic) GCScreenClosed closed;
 @property(nonatomic) void *context;
 @end
@@ -261,22 +262,37 @@ static void gc_audio(CMSampleBufferRef sample, GCAudioFrame callback, void *cont
         gc_audio(sample, self.audio, self.context);
         return;
     }
-    if (type != SCStreamOutputTypeScreen || !self.frame || !self.wantFrame(self.context)) {
+    if (type != SCStreamOutputTypeScreen || !self.frame) {
         return;
     }
     NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
     NSDictionary *metadata = attachments.firstObject;
     NSNumber *status = metadata[SCStreamFrameInfoStatus];
-    if (status && status.integerValue != SCFrameStatusComplete && status.integerValue != SCFrameStatusStarted) {
+    if (!status) {
         return;
     }
-    gc_video(sample, self.frame, self.context);
+    switch (status.integerValue) {
+        case SCFrameStatusBlank:
+        case SCFrameStatusSuspended:
+        case SCFrameStatusStopped:
+            self.concealed(self.context);
+            return;
+        case SCFrameStatusComplete:
+        case SCFrameStatusStarted:
+            break;
+        default:
+            return;
+    }
+    if (self.wantFrame(self.context)) {
+        gc_video(sample, self.frame, self.context);
+    }
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     (void)stream;
     dispatch_async(self.queue, ^{
         if (self.closed) {
+            self.concealed(self.context);
             NSString *message = error.localizedDescription ?: @"The shared window or display was closed";
             self.closed(self.context, message.UTF8String);
         }
@@ -288,6 +304,7 @@ static void gc_disable_callbacks(GCScreen *capture) {
     dispatch_sync(capture.queue, ^{
         capture.frame = NULL;
         capture.audio = NULL;
+        capture.concealed = NULL;
         capture.closed = NULL;
         capture.context = NULL;
     });
@@ -295,12 +312,14 @@ static void gc_disable_callbacks(GCScreen *capture) {
 
 static GCScreen *gc_start_stream(SCContentFilter *filter, SCStreamConfiguration *config,
                                  GCWantFrame want, GCVideoFrame frame, GCAudioFrame audio,
+                                 GCScreenConcealed concealed,
                                  void *context, char *error, size_t error_len) {
     GCScreen *capture = [GCScreen new];
     capture.queue = dispatch_queue_create("gravecord.media.screen", DISPATCH_QUEUE_SERIAL);
     capture.wantFrame = want;
     capture.frame = frame;
     capture.audio = audio;
+    capture.concealed = concealed;
     capture.context = context;
     capture.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:capture];
     NSError *nativeError = nil;
@@ -333,7 +352,7 @@ static GCScreen *gc_start_stream(SCContentFilter *filter, SCStreamConfiguration 
 
 void *gc_screen_start(uint32_t id, bool window, uint32_t width, uint32_t height, uint32_t fps,
                       bool cursor, GCWantFrame want, GCVideoFrame frame, GCAudioFrame audio,
-                      GCScreenClosed closed, void *context, bool *audio_failed,
+                      GCScreenConcealed concealed, GCScreenClosed closed, void *context, bool *audio_failed,
                       char *error, size_t error_len) {
     @autoreleasepool {
         SCShareableContent *content = gc_content(error, error_len);
@@ -350,11 +369,11 @@ void *gc_screen_start(uint32_t id, bool window, uint32_t width, uint32_t height,
         config.minimumFrameInterval = CMTimeMake(1, fps);
         // Set the delegate's close callback only after startup succeeds. A failed audio attempt must
         // not mark the Rust worker as closed while its video-only fallback is opening.
-        GCScreen *capture = gc_start_stream(filter, config, want, frame, audio, context, error, error_len);
+        GCScreen *capture = gc_start_stream(filter, config, want, frame, audio, concealed, context, error, error_len);
         if (!capture && audio) {
             *audio_failed = true;
             config.capturesAudio = NO;
-            capture = gc_start_stream(filter, config, want, frame, NULL, context, error, error_len);
+            capture = gc_start_stream(filter, config, want, frame, NULL, concealed, context, error, error_len);
         }
         if (!capture) {
             return NULL;
