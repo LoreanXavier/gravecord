@@ -1638,9 +1638,12 @@ impl Embed {
         if video.is_object() {
             let sized = video["width"].as_u64().is_some_and(|width| width > 0)
                 && video["height"].as_u64().is_some_and(|height| height > 0);
+            let can_draw_without_thumbnail = cfg!(target_os = "macos") && kind == "gifv";
             // A video without a thumbnail gets one from its own proxy address as WebP.
             if embed.thumbnail.is_none()
-                && let Some(proxy) = text(&video["proxy_url"])
+                && !(can_draw_without_thumbnail && embed.image.is_some())
+                && let Some(proxy) =
+                    text(&video["proxy_url"]).filter(|proxy| !can_draw_without_thumbnail || !proxy.is_empty())
                 && sized
             {
                 embed.thumbnail = Some(EmbedMedia {
@@ -1653,7 +1656,7 @@ impl Embed {
                 });
             }
             let provider = text(&value["provider"]["name"]);
-            if embed.thumbnail.is_some()
+            if (embed.thumbnail.is_some() || can_draw_without_thumbnail)
                 && sized
                 && let Some(media) = EmbedMedia::from_value(video)
             {
@@ -1664,7 +1667,10 @@ impl Embed {
                         .url
                         .to_ascii_lowercase()
                         .starts_with("https://sketchfab.com");
-                let mut playable = media.proxy_url.is_some()
+                let mut playable = media
+                    .proxy_url
+                    .as_deref()
+                    .is_some_and(|proxy| !can_draw_without_thumbnail || !proxy.is_empty())
                     || media.url.to_ascii_lowercase().starts_with("https:");
                 if message.is_some_and(|id| snowflake_ms(id) < 0x15b_7e4a_5bfb) {
                     playable &= provider.as_deref().is_some_and(legacy_video_provider);

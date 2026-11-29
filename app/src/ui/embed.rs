@@ -354,20 +354,26 @@ pub(super) fn wanted(message: &Message, animate: bool) -> Vec<(String, String)> 
                 image_key(message.id, index, "thumbnail"),
                 media_url(thumbnail, width, height),
             ));
-        } else if embed_layout::media(embed, false) == Media::Video
+        } else if let Some((width, height)) = thumbnail_request(embed)
             && let Some(video) = &embed.video
-            && let Some(proxy) = &video.proxy_url
-            && let Some((width, height)) = thumbnail_request(embed)
         {
-            out.push((
-                image_key(message.id, index, "thumbnail"),
-                super::media_image::scaled_image_url(
-                    proxy,
-                    false,
-                    width.round().max(1.) as u32,
-                    height.round().max(1.) as u32,
-                ),
-            ));
+            let url = match embed_layout::media(embed, false) {
+                Media::Video => video.proxy_url.as_deref().map(|proxy| {
+                    super::media_image::scaled_image_url(
+                        proxy,
+                        false,
+                        width.round().max(1.) as u32,
+                        height.round().max(1.) as u32,
+                    )
+                }),
+                Media::Gifv if cfg!(target_os = "macos") && embed.image.is_none() => {
+                    Some(video.src().to_owned())
+                }
+                _ => None,
+            };
+            if let Some(url) = url {
+                out.push((image_key(message.id, index, "thumbnail"), url));
+            }
         }
         if let Some(author) = &embed.author_icon {
             out.push((
@@ -1230,6 +1236,14 @@ impl Root {
             Media::Video => self.embed_video(message, index, embed, available, playable, cx),
             Media::Gifv => {
                 let size = shrink(embed_layout::gifv_size(embed)?, available);
+                let poster = if cfg!(target_os = "macos")
+                    && embed.thumbnail.is_none()
+                    && embed.image.is_some()
+                {
+                    "image"
+                } else {
+                    "thumbnail"
+                };
                 let group = SharedString::from(format!("embed-gifv-{}-{index}", message.id));
                 let favorite = playable
                     .then(|| embed.video.as_ref().or(embed.thumbnail.as_ref()))
@@ -1253,7 +1267,7 @@ impl Root {
                 Some(
                     self.embed_picture(
                         message,
-                        image_key(message.id, index, "thumbnail"),
+                        image_key(message.id, index, poster),
                         size,
                         false,
                         playable,
@@ -1989,6 +2003,53 @@ mod tests {
                 "https://media.example/preview.webp?width=360&height=300".to_owned()
             )]
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_gifv_without_a_thumbnail_can_use_its_video() {
+        let mut payload = json!({
+            "id": "1438000000000000000", "channel_id": "5",
+            "content": "",
+            "timestamp": "2026-11-11T08:28:00+00:00",
+            "author": {"id": "10", "username": "a"},
+            "embeds": [{
+                "type": "gifv",
+                "video": {"url": "https://video.example/loop.webm?signature=fixture",
+                    "width": 320, "height": 180}
+            }]
+        });
+        let mut message = Message::from_value(&payload).unwrap();
+        let embed = &message.embeds[0];
+        assert!(embed.thumbnail.is_none());
+        assert_eq!(embed_layout::media(embed, false), Media::Gifv);
+        assert!(embed_layout::gifv_size(embed).is_some());
+        let pictures = wanted(&message, true);
+        assert_eq!(pictures.len(), 1);
+        assert_eq!(pictures[0].0, image_key(message.id, 0, "thumbnail"));
+        assert_eq!(pictures[0].1, "https://video.example/loop.webm?signature=fixture");
+
+        message.embeds[0].image = Some(EmbedMedia {
+            url: "https://media.example/loop-poster.webp".into(),
+            proxy_url: None,
+            width: 320,
+            height: 180,
+            description: None,
+            flags: 0,
+        });
+        let pictures = wanted(&message, true);
+        assert_eq!(pictures.len(), 1);
+        assert_eq!(pictures[0].0, image_key(message.id, 0, "image"));
+        assert!(pictures[0].1.starts_with("https://media.example/loop-poster.webp?"));
+
+        payload["embeds"][0]["video"]["height"] = json!(0);
+        let invalid = Message::from_value(&payload).unwrap();
+        assert!(invalid.embeds[0].video.is_none());
+        payload["embeds"][0]["video"]["height"] = json!(180);
+        payload["embeds"][0]["video"]["url"] = json!("http://video.example/loop.webm");
+        payload["embeds"][0]["video"]["proxy_url"] = json!("");
+        let http = Message::from_value(&payload).unwrap();
+        assert!(http.embeds[0].video.is_none());
     }
 
     #[test]

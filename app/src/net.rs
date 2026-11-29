@@ -3730,20 +3730,14 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                 }
                             }
                         }
-                        Ok(bytes)
-                            if (key.starts_with("gif:") || key.starts_with("gif-category:"))
-                                && bytes.len() >= 12
-                                && &bytes[4..8] == b"ftyp" =>
-                        {
-                            if cache_raw {
-                                let (at, written) = (url.clone(), bytes.clone());
-                                tokio::task::spawn_blocking(move || {
-                                    crate::ui::shop::art_cache::write_raw(&at, &written);
-                                });
-                            }
+                        Ok(bytes) if is_video_poster(&key, &bytes) => {
                             let _decode = IMAGE_DRAWS.acquire().await;
                             let png = tokio::task::spawn_blocking(move || {
-                                crate::video_clip::mp4_first_frame_png(&bytes)
+                                let png = crate::video_clip::mp4_first_frame_png(&bytes)?;
+                                if cache_raw {
+                                    crate::ui::shop::art_cache::write_raw(&url, &bytes);
+                                }
+                                Some(png)
                             })
                             .await
                             .ok()
@@ -4054,15 +4048,20 @@ fn cached_image_bytes(key: &str, bytes: Vec<u8>) -> Option<Vec<u8>> {
     if !crate::ui::image_retry::complete(&bytes) {
         return None;
     }
-    if (key.starts_with("gif:") || key.starts_with("gif-category:"))
-        && bytes.get(4..8) == Some(b"ftyp")
-    {
-        // The raw disk cache keeps the source MP4, just as it arrived over HTTP. A cache hit must use the
-        // same poster decoder as a download; feeding MP4 bytes to an image marks an undrawable tile as loaded.
+    if is_video_poster(key, &bytes) {
+        // A raw cache hit uses the same poster decoder as a download.
         crate::video_clip::mp4_first_frame_png(&bytes)
     } else {
         Some(bytes)
     }
+}
+
+fn is_video_poster(key: &str, bytes: &[u8]) -> bool {
+    let mac = cfg!(target_os = "macos");
+    let wants_poster = key.starts_with("gif:")
+        || key.starts_with("gif-category:")
+        || (mac && key.starts_with("embed:") && key.ends_with(":thumbnail"));
+    wants_poster && (bytes.get(4..8) == Some(b"ftyp") || (mac && crate::video_container::is_ebml(bytes)))
 }
 
 /// `name`, or `name (1)`, `name (2)` ... until `taken` says the path is free.
@@ -4440,6 +4439,20 @@ Connection: close
         );
         // A picture cut short on disk is fetched again instead of drawn.
         assert!(super::cached_image_bytes("gif:cut", b"GIF89a".to_vec()).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_webm_response_is_recognised_and_decoded_as_a_video_poster() {
+        let video = include_bytes!("../../tests/fixtures/av1_clip.webm");
+        assert!(super::is_video_poster("gif:picker", video));
+        assert!(super::is_video_poster("gif-category:trending", video));
+        assert!(super::is_video_poster("embed:123:0:thumbnail", video));
+        assert!(!super::is_video_poster("avatar:123", video));
+        assert!(!super::is_video_poster("gif:animation", b"RIFF\x04\0\0\0WEBP"));
+        let poster = super::cached_image_bytes("gif:picker", video.to_vec()).unwrap();
+        assert!(poster.starts_with(b"\x89PNG"));
+        assert!(image::load_from_memory(&poster).is_ok());
     }
     #[test]
     fn a_password_change_answer_gives_up_its_token() {

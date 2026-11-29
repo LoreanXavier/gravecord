@@ -2,7 +2,7 @@
 //! `gif-trending-darker-cozy.json` (a result list). Data from module 497685: `GET /gifs/trending` gives the category
 //! tiles, `GET /gifs/trending-gifs` and `GET /gifs/search?q=` the results (Klipy, `media_format=webm`). Picking a GIF
 //! posts `POST /gifs/select {id, q}` and sends its page URL as the message, as recorded in `TRAFFIC/gif-send.json`.
-//! gpui cannot play webm, so tiles show the provider's still/animated `gif_src` image.
+//! Tiles show the provider's image or use bounded video playback when the result is a clip.
 
 use super::{Root, color, editor_style, icon};
 use crate::editor::{Editor, EditorEvent};
@@ -89,6 +89,7 @@ pub(crate) struct Gif {
     pub id: String,
     pub url: String,
     pub picture: String,
+    preview: Option<String>,
     pub width: f32,
     pub height: f32,
 }
@@ -110,13 +111,17 @@ pub(crate) fn gifs_of(body: &Value) -> Vec<Gif> {
         .into_iter()
         .flatten()
         .filter_map(|entry| {
+            let address = |field: &str| entry[field].as_str().filter(|url| !url.is_empty());
+            let picture = address("gif_src").or_else(|| address("src"))?;
             Some(Gif {
                 id: entry["id"].as_str()?.to_owned(),
                 url: entry["url"].as_str()?.to_owned(),
-                picture: entry["gif_src"]
-                    .as_str()
-                    .or_else(|| entry["src"].as_str())?
-                    .to_owned(),
+                picture: picture.to_owned(),
+                preview: ["src", "preview"]
+                    .into_iter()
+                    .filter_map(address)
+                    .find(|url| *url != picture && is_image_picture(url))
+                    .map(str::to_owned),
                 width: entry["width"].as_f64().unwrap_or(1.) as f32,
                 height: entry["height"].as_f64().unwrap_or(1.) as f32,
             })
@@ -186,12 +191,39 @@ pub(crate) fn preview_gif_url(src: &str) -> String {
     src.to_owned()
 }
 
-/// Whether a tile's picture address names an MP4 (a GIFV favourite whose source has no GIF preview, such as a
-/// Discord media proxy address). Its image is only the first frame, so the tile plays the clip over it.
-pub(crate) fn is_mp4_picture(url: &str) -> bool {
+fn picture_extension(url: &str) -> Option<String> {
     url.split(['?', '#'])
         .next()
-        .is_some_and(|path| path.to_ascii_lowercase().ends_with(".mp4"))
+        .and_then(|path| path.rsplit_once('.'))
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+}
+
+fn is_image_picture(url: &str) -> bool {
+    matches!(
+        picture_extension(url).as_deref(),
+        Some("gif" | "webp" | "png" | "apng" | "jpg" | "jpeg")
+    )
+}
+
+/// When a result only provides a video, draw its poster and play the clip over it on supported decoders.
+fn is_video_picture(url: &str) -> bool {
+    match picture_extension(url).as_deref() {
+        Some("mp4") => true,
+        Some("webm" | "mkv") => cfg!(target_os = "macos"),
+        _ => false,
+    }
+}
+
+impl Gif {
+    fn thumbnail_url<'a>(&'a self, shown: &'a str) -> &'a str {
+        // Some WebM clips have a VP8/VP9 track the macOS decoder cannot open. Their provider
+        // can supply viewable art even while the clip's playback is being attempted.
+        if cfg!(target_os = "macos") && is_video_picture(shown) {
+            self.preview.as_deref().unwrap_or(shown)
+        } else {
+            shown
+        }
+    }
 }
 
 fn runtime_gif_url(src: &str) -> String {
@@ -444,6 +476,7 @@ impl Root {
                 id: favorite.url.clone(),
                 url: favorite.url,
                 picture: favorite.src,
+                preview: None,
                 width: favorite.width.max(1) as f32,
                 height: favorite.height.max(1) as f32,
             })
@@ -585,7 +618,8 @@ impl Root {
                 }
             }
             for gif in gifs_of(&json!([body["gifs"][0].clone()])) {
-                wanted.push((format!("gif:{}", gif.id), runtime_gif_url(&gif.picture)));
+                let shown = runtime_gif_url(&gif.picture);
+                wanted.push((format!("gif:{}", gif.id), gif.thumbnail_url(&shown).to_owned()));
             }
         } else if let Some(query) = key.strip_prefix(SEARCH_PREFIX)
             && let Some(gifs) = self.gifs.as_mut()
@@ -1163,9 +1197,14 @@ impl Root {
             .iter()
             .zip(placed)
             .map(|(gif, (column, top, height))| {
+                let shown = runtime_gif_url(&gif.picture);
                 let picture = self.images.get(&format!("gif:{}", gif.id)).cloned();
                 if picture.is_none() && tile_near_view(top, height, scroll_top, view_height) {
-                    self.want_image(format!("gif:{}", gif.id), runtime_gif_url(&gif.picture), cx);
+                    self.want_image(
+                        format!("gif:{}", gif.id),
+                        gif.thumbnail_url(&shown).to_owned(),
+                        cx,
+                    );
                 }
                 let art = picture.map(|image| {
                     self.gif_art(
@@ -1176,8 +1215,7 @@ impl Root {
                         cx,
                     )
                 });
-                let shown = runtime_gif_url(&gif.picture);
-                let video = is_mp4_picture(&shown).then(|| {
+                let video = is_video_picture(&shown).then(|| {
                     self.picker_inline_video(
                         &gif.id,
                         &shown,
@@ -1516,15 +1554,47 @@ mod tests {
     }
 
     #[test]
-    fn only_mp4_pictures_play_as_clips() {
-        assert!(is_mp4_picture(
+    fn video_pictures_play_as_clips() {
+        assert!(is_video_picture(
             "https://media.discordapp.net/external/abc/https/media.tenor.com/xyzAAAPo/dance.mp4?width=200"
         ));
-        assert!(is_mp4_picture("https://cdn.example/clip.MP4#t=1"));
-        assert!(!is_mp4_picture(
+        assert!(is_video_picture("https://cdn.example/clip.MP4#t=1"));
+        assert!(!is_video_picture(
             "https://media.tenor.com/xyzAAAAM/dance.gif"
         ));
-        assert!(!is_mp4_picture("https://cdn.example/a.webp?name=x.mp4"));
+        assert!(!is_video_picture("https://cdn.example/a.webp?name=x.mp4"));
+        assert_eq!(
+            is_video_picture("https://cdn.example/clip.WEBM?format=webm"),
+            cfg!(target_os = "macos"),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_webm_result_keeps_playback_and_uses_alternative_art_for_its_tile() {
+        let body = json!([
+            {
+                "id": "video", "url": "https://provider.example/video",
+                "gif_src": "", "src": "https://provider.example/video.webm",
+                "preview": "https://provider.example/preview.png",
+            },
+            {
+                "id": "only-video", "url": "https://provider.example/only-video",
+                "src": "https://provider.example/only-video.webm",
+            },
+            {
+                "id": "image", "url": "https://provider.example/image",
+                "gif_src": "https://provider.example/animated.webp",
+                "src": "https://provider.example/video.webm",
+                "preview": "https://provider.example/preview.png",
+            },
+        ]);
+        let list = gifs_of(&body);
+        assert_eq!(list[0].picture, "https://provider.example/video.webm");
+        assert!(is_video_picture(&list[0].picture));
+        assert_eq!(list[0].thumbnail_url(&list[0].picture), "https://provider.example/preview.png");
+        assert_eq!(list[1].thumbnail_url(&list[1].picture), list[1].picture);
+        assert_eq!(list[2].thumbnail_url(&list[2].picture), list[2].picture);
     }
 
     #[test]
@@ -1548,6 +1618,7 @@ mod tests {
             id: String::new(),
             url: String::new(),
             picture: String::new(),
+            preview: None,
             width,
             height,
         };

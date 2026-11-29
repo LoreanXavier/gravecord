@@ -32,7 +32,13 @@ pub(super) fn media(embed: &Embed, hide_media: bool) -> Media {
         .is_some_and(|video| video.proxy_url.is_some() && video.width > 0 && video.height > 0);
     match embed.kind.as_str() {
         "gifv" => {
-            if video_ready && embed.video.is_some() {
+            if embed.video.as_ref().is_some_and(|video| {
+                video_ready
+                    || (cfg!(target_os = "macos")
+                        && !video.src().is_empty()
+                        && video.width > 0
+                        && video.height > 0)
+            }) {
                 Media::Gifv
             } else {
                 Media::None
@@ -154,10 +160,18 @@ pub(super) fn video_size(embed: &Embed) -> Option<(f64, f64)> {
     Some((width.max(150.), height.max(144.)))
 }
 
-/// A GIFV's drawn size: its poster's size fitted into the media box (`eh` passes the thumbnail's size).
+/// A GIFV's drawn size: its poster's size fitted into the media box, with video dimensions as a macOS fallback.
 pub(super) fn gifv_size(embed: &Embed) -> Option<(f64, f64)> {
-    let poster = embed.thumbnail.as_ref()?;
-    Some(embed.fit(poster))
+    let media = if cfg!(target_os = "macos") {
+        embed
+            .thumbnail
+            .as_ref()
+            .or(embed.image.as_ref())
+            .or(embed.video.as_ref())
+    } else {
+        embed.thumbnail.as_ref()
+    }?;
+    Some(embed.fit(media))
 }
 
 /// The thumbnail fitted into 80 by 80 (`maxThumbnailWidth` / `maxThumbnailHeight`).
