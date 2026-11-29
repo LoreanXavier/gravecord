@@ -1528,6 +1528,8 @@ impl Root {
             && self.call.as_ref().is_some_and(|call| call.connected)
             && stored.effective().push_to_talk
             && !stored.shortcut.is_empty();
+        #[cfg(target_os = "macos")]
+        let wanted = wanted && dc_hotkey::supports_global_shortcut(&stored.shortcut);
         if !wanted {
             // Stopping lets go of push to talk (`on_change(false)`).
             if let Some(hook) = self.ptt_hook.take() {

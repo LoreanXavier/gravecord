@@ -14,7 +14,7 @@ mod unsupported;
 mod windows;
 
 #[cfg(target_os = "macos")]
-pub use macos::{Hook, start};
+pub use macos::{Hook, refresh_keyboard_layout, start, supports_global_shortcut};
 pub use matcher::{
     GAMEPAD_BUTTON, KEYBOARD_KEY, KEYBOARD_MODIFIER_KEY, MOUSE_BUTTON, Matcher, Part,
 };

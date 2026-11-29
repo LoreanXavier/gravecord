@@ -633,7 +633,11 @@ fn run() -> Result<()> {
     app.with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {
             #[cfg(target_os = "macos")]
-            mac_app_menu(cx);
+            {
+                mac_app_menu(cx);
+                cx.on_keyboard_layout_change(|_| dc_hotkey::refresh_keyboard_layout())
+                    .detach();
+            }
             // Chromium draws this UI with grayscale antialiasing.
             cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
             // Keeps the decoded pictures within their budget (`ui/image_cache.rs`).

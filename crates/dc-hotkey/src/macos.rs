@@ -1,9 +1,20 @@
 use crate::{KEYBOARD_KEY, KEYBOARD_MODIFIER_KEY, MOUSE_BUTTON, Part};
-use std::sync::{Once, mpsc};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, Once, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const SESSION: i32 = 0;
+const COMMAND: u32 = 1;
+const SHIFT: u32 = 2;
+const KEY_DOWN: u16 = 0;
+const NO_DEAD_KEYS: u32 = 1;
+const KEY_COUNT: usize = 128;
+const SHIFT_KEYS: &[u16] = &[56, 60];
+
+static KEYBOARD_LAYOUT: Mutex<Option<KeyboardLayout>> = Mutex::new(None);
+static LAYOUT_REVISION: AtomicUsize = AtomicUsize::new(0);
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -13,13 +24,43 @@ unsafe extern "C" {
     fn CGRequestListenEventAccess() -> bool;
 }
 
-/// The app persists Windows virtual keys. Map those values to the corresponding macOS ANSI positions.
-fn key_codes(vk: u32) -> &'static [u16] {
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISPropertyUnicodeKeyLayoutData: *const c_void;
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> *const c_void;
+    fn TISGetInputSourceProperty(source: *const c_void, key: *const c_void) -> *const c_void;
+    fn LMGetKbdType() -> u8;
+    fn UCKeyTranslate(
+        layout: *const u8,
+        key: u16,
+        action: u16,
+        modifiers: u32,
+        keyboard_type: u32,
+        options: u32,
+        dead_state: *mut u32,
+        capacity: usize,
+        count: *mut usize,
+        text: *mut u16,
+    ) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
+    fn CFRelease(value: *const c_void);
+}
+
+unsafe extern "C" {
+    fn pthread_main_np() -> i32;
+}
+
+/// Fixed keys and the ANSI fallback for printable keys without a layout translation.
+fn fallback_key_codes(vk: u32) -> &'static [u16] {
     match vk {
         8 => &[51],
         9 => &[48],
         13 => &[36, 76],
-        16 | 160 | 161 => &[56, 60],
+        16 | 160 | 161 => SHIFT_KEYS,
         17 | 162 | 163 => &[59, 62],
         18 | 164 | 165 => &[58, 61],
         20 => &[57],
@@ -68,15 +109,186 @@ fn key_codes(vk: u32) -> &'static [u16] {
     }
 }
 
-fn down([kind, code, _]: Part) -> bool {
+fn printable_character(vk: u32) -> Option<char> {
+    Some(match vk {
+        48..=57 | 65..=90 => char::from(vk as u8),
+        186 => ';',
+        187 => '=',
+        188 => ',',
+        189 => '-',
+        190 => '.',
+        191 => '/',
+        192 | 223 => '`',
+        219 => '[',
+        220 => '\\',
+        221 => ']',
+        222 => '\'',
+        _ => return None,
+    })
+}
+
+struct KeyboardLayout {
+    plain: [Option<char>; KEY_COUNT],
+    shifted: [Option<char>; KEY_COUNT],
+    command: [Option<char>; KEY_COUNT],
+    command_shifted: [Option<char>; KEY_COUNT],
+    always_command: bool,
+}
+
+impl KeyboardLayout {
+    fn new(translate: impl Fn(u16, u32) -> Option<char>) -> Self {
+        let table = |modifiers| std::array::from_fn(|code| translate(code as u16, modifiers));
+        let plain = table(0);
+        let command = table(COMMAND);
+        // Match GPUI's handling of non-Latin input sources with a Latin Command layout.
+        let always_command = plain[0].is_some_and(|character| !character.is_ascii())
+            && command[0].is_some_and(|character| character.is_ascii());
+        Self {
+            plain,
+            shifted: table(SHIFT),
+            command,
+            command_shifted: table(COMMAND | SHIFT),
+            always_command,
+        }
+    }
+
+    fn resolve(&self, character: char, command: bool) -> Option<NativePart> {
+        let (plain, shifted) = if command || self.always_command {
+            (&self.command, &self.command_shifted)
+        } else {
+            (&self.plain, &self.shifted)
+        };
+        for (table, needs_shift) in [(plain, false), (shifted, true)] {
+            let keys: Vec<_> = table
+                .iter()
+                .enumerate()
+                // Main-row keys and the numeric keypad have separate stored codes.
+                .filter(|(code, _)| {
+                    !matches!(
+                        code,
+                        65 | 67 | 69 | 71 | 75 | 76 | 78 | 81..=89 | 91 | 92 | 95
+                    )
+                })
+                .filter_map(|(code, translated)| {
+                    translated
+                        .is_some_and(|translated| translated.eq_ignore_ascii_case(&character))
+                        .then_some(code as u16)
+                })
+                .collect();
+            if !keys.is_empty() {
+                return Some(NativePart::Keyboard { keys, needs_shift });
+            }
+        }
+        None
+    }
+}
+
+/// Refreshes the mapping for existing global shortcuts when the Mac changes input source.
+pub fn refresh_keyboard_layout() {
+    // Carbon's Text Input Source Services are main-thread-only. The workers see just the translated map.
+    if unsafe { pthread_main_np() } == 0 {
+        return;
+    }
+    let layout = unsafe {
+        let source = TISCopyCurrentKeyboardLayoutInputSource();
+        if source.is_null() {
+            None
+        } else {
+            let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+            let bytes = if data.is_null() {
+                std::ptr::null()
+            } else {
+                CFDataGetBytePtr(data)
+            };
+            let layout = (!bytes.is_null()).then(|| {
+                let keyboard_type = u32::from(LMGetKbdType());
+                KeyboardLayout::new(|code, modifiers| {
+                    let mut buffer = [0; 4];
+                    let mut count = 0;
+                    let mut dead_state = 0;
+                    let status = UCKeyTranslate(
+                        bytes,
+                        code,
+                        KEY_DOWN,
+                        modifiers,
+                        keyboard_type,
+                        NO_DEAD_KEYS,
+                        &mut dead_state,
+                        buffer.len(),
+                        &mut count,
+                        buffer.as_mut_ptr(),
+                    );
+                    (status == 0 && count == 1)
+                        .then(|| char::from_u32(u32::from(buffer[0])))
+                        .flatten()
+                })
+            });
+            CFRelease(source);
+            layout
+        }
+    };
+    if let Ok(mut current) = KEYBOARD_LAYOUT.lock() {
+        *current = layout;
+        LAYOUT_REVISION.fetch_add(1, Ordering::Release);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NativePart {
+    Keyboard { keys: Vec<u16>, needs_shift: bool },
+    Mouse(u32),
+    Unsupported,
+}
+
+fn resolve_shortcut(shortcut: &[Part], layout: Option<&KeyboardLayout>) -> Vec<NativePart> {
+    let command = shortcut.iter().any(|[kind, code, _]| {
+        matches!(*kind, KEYBOARD_KEY | KEYBOARD_MODIFIER_KEY) && (91..=93).contains(code)
+    });
+    shortcut
+        .iter()
+        .map(|&[kind, code, _]| match kind {
+            KEYBOARD_KEY | KEYBOARD_MODIFIER_KEY => {
+                if let (Some(character), Some(layout)) = (printable_character(code), layout)
+                    && let Some(translated) = layout.resolve(character, command)
+                {
+                    return translated;
+                }
+                let keys = fallback_key_codes(code);
+                if keys.is_empty() {
+                    NativePart::Unsupported
+                } else {
+                    NativePart::Keyboard {
+                        keys: keys.to_vec(),
+                        needs_shift: false,
+                    }
+                }
+            }
+            MOUSE_BUTTON if (1..=31).contains(&code) => NativePart::Mouse(code),
+            _ => NativePart::Unsupported,
+        })
+        .collect()
+}
+
+fn current_shortcut(shortcut: &[Part]) -> Vec<NativePart> {
+    match KEYBOARD_LAYOUT.lock() {
+        Ok(layout) => resolve_shortcut(shortcut, layout.as_ref()),
+        Err(_) => resolve_shortcut(shortcut, None),
+    }
+}
+
+fn down(part: &NativePart) -> bool {
     // These native calls query only the keys and buttons in the user's shortcut.
     unsafe {
-        match kind {
-            KEYBOARD_KEY | KEYBOARD_MODIFIER_KEY => key_codes(code)
-                .iter()
-                .any(|&key| CGEventSourceKeyState(SESSION, key)),
-            MOUSE_BUTTON if (1..=31).contains(&code) => CGEventSourceButtonState(SESSION, code),
-            _ => false,
+        match part {
+            NativePart::Keyboard { keys, needs_shift } => {
+                (!needs_shift
+                    || SHIFT_KEYS
+                        .iter()
+                        .any(|&key| CGEventSourceKeyState(SESSION, key)))
+                    && keys.iter().any(|&key| CGEventSourceKeyState(SESSION, key))
+            }
+            NativePart::Mouse(button) => CGEventSourceButtonState(SESSION, *button),
+            NativePart::Unsupported => false,
         }
     }
 }
@@ -86,10 +298,25 @@ pub struct Hook {
     worker: Option<JoinHandle<()>>,
 }
 
+/// Whether every part can be monitored by Core Graphics outside the app window.
+pub fn supports_global_shortcut(shortcut: &[Part]) -> bool {
+    shortcut.iter().all(|&[kind, code, _]| match kind {
+        KEYBOARD_KEY | KEYBOARD_MODIFIER_KEY => !fallback_key_codes(code).is_empty(),
+        MOUSE_BUTTON => (1..=31).contains(&code),
+        _ => false,
+    })
+}
+
 pub fn start(
     mut shortcut: Vec<Part>,
     on_change: impl Fn(bool) + Send + Sync + 'static,
 ) -> Result<Hook, &'static str> {
+    if !supports_global_shortcut(&shortcut) {
+        return Err("This shortcut has a key macOS cannot monitor globally");
+    }
+    if LAYOUT_REVISION.load(Ordering::Acquire) == 0 {
+        refresh_keyboard_layout();
+    }
     static REQUEST_PERMISSION: Once = Once::new();
     if !unsafe { CGPreflightListenEventAccess() } {
         REQUEST_PERMISSION.call_once(|| unsafe {
@@ -103,13 +330,24 @@ pub fn start(
         .name("gravecord-hotkey".to_owned())
         .spawn(move || {
             let mut held = false;
+            let mut revision = LAYOUT_REVISION.load(Ordering::Acquire);
+            let mut native = current_shortcut(&shortcut);
             loop {
-                let next = !shortcut.is_empty() && shortcut.iter().copied().all(down);
+                let current = LAYOUT_REVISION.load(Ordering::Acquire);
+                if revision != current {
+                    revision = current;
+                    native = current_shortcut(&shortcut);
+                }
+                let next = !native.is_empty() && native.iter().all(down);
                 if std::mem::replace(&mut held, next) != next {
                     on_change(next);
                 }
                 match changes.recv_timeout(Duration::from_millis(12)) {
-                    Ok(updated) => shortcut = updated,
+                    Ok(updated) if updated != shortcut => {
+                        shortcut = updated;
+                        native = current_shortcut(&shortcut);
+                    }
+                    Ok(_) => {}
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
@@ -141,5 +379,96 @@ impl Drop for Hook {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn key(code: u32) -> Part {
+        [KEYBOARD_KEY, code, 1]
+    }
+
+    fn keyboard(code: u16, needs_shift: bool) -> NativePart {
+        NativePart::Keyboard {
+            keys: vec![code],
+            needs_shift,
+        }
+    }
+
+    #[test]
+    fn portable_letters_follow_us_and_swapped_non_us_positions() {
+        let us = KeyboardLayout::new(|position, _| match position {
+            6 => Some('z'),
+            16 => Some('y'),
+            _ => None,
+        });
+        let qwertz = KeyboardLayout::new(|position, _| match position {
+            6 => Some('y'),
+            16 => Some('z'),
+            _ => None,
+        });
+        let shortcut = [key(u32::from(b'Z'))];
+        assert_eq!(resolve_shortcut(&shortcut, Some(&us)), [keyboard(6, false)]);
+        assert_eq!(
+            resolve_shortcut(&shortcut, Some(&qwertz)),
+            [keyboard(16, false)]
+        );
+    }
+
+    #[test]
+    fn shifted_top_row_digits_do_not_use_the_keypad() {
+        let azerty = KeyboardLayout::new(|position, modifiers| match (position, modifiers) {
+            (19, SHIFT) | (84, _) => Some('2'),
+            (19, _) => Some('é'),
+            _ => None,
+        });
+        assert_eq!(
+            resolve_shortcut(&[key(u32::from(b'2')), key(98)], Some(&azerty)),
+            [keyboard(19, true), keyboard(84, false)],
+        );
+    }
+
+    #[test]
+    fn a_command_shortcut_uses_the_command_keyboard_layout() {
+        let dvorak_qwerty =
+            KeyboardLayout::new(|position, modifiers| match (position, modifiers) {
+                (1, COMMAND) | (31, 0) => Some('s'),
+                (1, 0) | (31, COMMAND) => Some('o'),
+                _ => None,
+            });
+        let s = key(u32::from(b'S'));
+        assert_eq!(
+            resolve_shortcut(&[s], Some(&dvorak_qwerty)),
+            [keyboard(31, false)]
+        );
+        assert_eq!(
+            resolve_shortcut(&[key(91), s], Some(&dvorak_qwerty)),
+            [
+                NativePart::Keyboard {
+                    keys: vec![55, 54],
+                    needs_shift: false
+                },
+                keyboard(1, false)
+            ],
+        );
+    }
+
+    #[test]
+    fn missing_layout_uses_ansi_and_unsupported_keys_fall_back_to_window_input() {
+        assert_eq!(
+            resolve_shortcut(&[key(u32::from(b'Y'))], None),
+            [keyboard(16, false)]
+        );
+        assert_eq!(resolve_shortcut(&[key(131)], None), [keyboard(90, false)]);
+        assert_eq!(
+            resolve_shortcut(&[key(132), key(135)], None),
+            [NativePart::Unsupported, NativePart::Unsupported]
+        );
+        assert!(supports_global_shortcut(&[key(131)]));
+        assert!(!supports_global_shortcut(&[key(132)]));
+        assert!(!supports_global_shortcut(&[key(131), key(135)]));
+        assert!(start(vec![key(132)], |_| {}).is_err());
     }
 }

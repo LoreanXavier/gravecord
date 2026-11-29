@@ -451,6 +451,11 @@ impl Root {
                 .map(|keybind| (keybind.id, keybind.shortcut))
                 .collect()
         };
+        #[cfg(target_os = "macos")]
+        let wanted: Vec<_> = wanted
+            .into_iter()
+            .filter(|(_, shortcut)| dc_hotkey::supports_global_shortcut(shortcut))
+            .collect();
         let old = std::mem::take(&mut self.settings_extra.kb.hooks);
         let mut kept: Vec<(String, dc_hotkey::Hook)> = Vec::new();
         for (id, hook) in old {

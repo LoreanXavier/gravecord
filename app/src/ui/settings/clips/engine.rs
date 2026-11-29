@@ -604,6 +604,8 @@ impl Root {
             && !self.clips.keybind.is_empty();
         #[cfg(any(windows, target_os = "macos"))]
         {
+            #[cfg(target_os = "macos")]
+            let wanted = wanted && dc_hotkey::supports_global_shortcut(&self.clips.keybind);
             if !wanted {
                 if let Some(hook) = self.clips.engine.hook.take() {
                     hook.stop();
