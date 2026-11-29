@@ -1341,7 +1341,7 @@ index 3741851..b68f3d9 100644
                      element
                  });
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..804baee 100644
+index 4e2e1a7..8b8d10e 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -2496,7 +2496,7 @@ index 4e2e1a7..804baee 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6083,49 @@ impl Window {
+@@ -5319,23 +6083,50 @@ impl Window {
              return Ok(());
          }
  
@@ -2533,8 +2533,9 @@ index 4e2e1a7..804baee 100644
 +                        bytes.to_vec(),
 +                    )
 +                {
-+                    // The bytes are premultiplied, which is the form a filter must work on; the channel order does
-+                    // not matter to it.
++                    #[cfg(target_os = "macos")]
++                    let scaled = resize_straight_alpha_image(&buffer, width, height);
++                    #[cfg(not(target_os = "macos"))]
 +                    let scaled = image::imageops::resize(
 +                        &buffer,
 +                        width,
@@ -2553,7 +2554,7 @@ index 4e2e1a7..804baee 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5411,7 +6201,7 @@ impl Window {
+@@ -5411,7 +6202,7 @@ impl Window {
  
          self.invalidator.debug_assert_paint();
  
@@ -2562,7 +2563,7 @@ index 4e2e1a7..804baee 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6211,61 @@ impl Window {
+@@ -5421,15 +6212,61 @@ impl Window {
          });
      }
  
@@ -2624,7 +2625,7 @@ index 4e2e1a7..804baee 100644
          }
  
          Ok(())
-@@ -5444,6 +6280,7 @@ impl Window {
+@@ -5444,6 +6281,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -2632,7 +2633,7 @@ index 4e2e1a7..804baee 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6362,7 @@ impl Window {
+@@ -5525,6 +6363,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -2640,7 +2641,7 @@ index 4e2e1a7..804baee 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5864,6 +6702,7 @@ impl Window {
+@@ -5864,6 +6703,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -2648,7 +2649,7 @@ index 4e2e1a7..804baee 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6925,14 +7764,31 @@ impl Window {
+@@ -6925,14 +7765,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -2680,7 +2681,66 @@ index 4e2e1a7..804baee 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -10677,4 +11533,121 @@ mod inspector_tests {
+@@ -8163,6 +9020,37 @@ fn with_element_arena_erased(callback: &mut dyn FnMut(&mut Arena)) -> Result<(),
+     }
+ }
+
++#[cfg(target_os = "macos")]
++fn resize_straight_alpha_image(
++    image: &image::RgbaImage,
++    width: u32,
++    height: u32,
++) -> image::RgbaImage {
++    use image::{ImageBuffer, Rgba, imageops};
++
++    let filter = imageops::FilterType::Triangle;
++    if image.pixels().all(|pixel| pixel.0[3] == 255) {
++        return imageops::resize(image, width, height, filter);
++    }
++
++    // Metal blends these BGRA bytes as straight alpha. Filter premultiplied channels in
++    // 16 bits to keep low-alpha edge colors, then convert back to the atlas byte format.
++    let premultiplied = ImageBuffer::from_fn(image.width(), image.height(), |x, y| {
++        let [b, g, r, a] = image.get_pixel(x, y).0.map(u16::from);
++        Rgba([b * a, g * a, r * a, a * 255])
++    });
++    let scaled = imageops::resize(&premultiplied, width, height, filter);
++    ImageBuffer::from_fn(width, height, |x, y| {
++        let [b, g, r, a] = scaled.get_pixel(x, y).0.map(u32::from);
++        let alpha = ((a + 127) / 255) as u8;
++        if alpha == 0 {
++            return Rgba([0; 4]);
++        }
++        let unpremultiply = |channel: u32| ((channel * 255 + a / 2) / a).min(255) as u8;
++        Rgba([unpremultiply(b), unpremultiply(g), unpremultiply(r), alpha])
++    })
++}
++
+ #[cfg(test)]
+ mod tests {
+     use std::{
+@@ -8184,6 +9072,20 @@ mod tests {
+         size,
+     };
+
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn downsampling_preserves_color_at_translucent_edges() {
++        use image::{Rgba, RgbaImage};
++
++        let art = RgbaImage::from_fn(4, 4, |x, _| {
++            if x < 2 { Rgba([25, 175, 230, 255]) } else { Rgba([255, 0, 0, 0]) }
++        });
++        let scaled = super::resize_straight_alpha_image(&art, 1, 1);
++        let [b, g, r, alpha] = scaled.get_pixel(0, 0).0;
++        assert_eq!([b, g, r], [25, 175, 230]);
++        assert!((127..=128).contains(&alpha));
++    }
++
+     #[gpui::test]
+     async fn test_focus_handle_release(cx: &mut TestAppContext) {
+         let (handle, survivor) = cx.update(|cx| (cx.focus_handle(), cx.focus_handle()));
+@@ -10677,4 +11579,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
