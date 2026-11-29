@@ -3131,15 +3131,18 @@ impl Render for LoginView {
                 )
                 .with_priority(1)
             }))
-            .child(
-                div()
+            .child({
+                let bar = div()
                     .absolute()
                     .top_0()
                     .left_0()
                     .w_full()
                     .h(px(32.))
-                    .window_control_area(WindowControlArea::Drag),
-            )
+                    .window_control_area(WindowControlArea::Drag);
+                #[cfg(target_os = "macos")]
+                let bar = bar.child(crate::mac_titlebar::fill_target());
+                bar
+            })
             .child(div().absolute().top_0().right_0().child(window_controls()))
             .into_any_element()
     }

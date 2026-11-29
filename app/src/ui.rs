@@ -6466,13 +6466,16 @@ impl Root {
             }
         });
         let update_button = self.update_button(cx);
-        div()
+        let bar = div()
             .parity("titlebar")
             .relative()
             .flex_none()
             .h(px(32.))
             .w_full()
-            .window_control_area(WindowControlArea::Drag)
+            .window_control_area(WindowControlArea::Drag);
+        #[cfg(target_os = "macos")]
+        let bar = bar.child(crate::mac_titlebar::fill_target());
+        bar
             .child(self.history_button(true, cx))
             .child(self.history_button(false, cx))
             .child(

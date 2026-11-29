@@ -21,6 +21,8 @@ mod inline;
 mod instance;
 mod intl;
 mod logging;
+#[cfg(target_os = "macos")]
+mod mac_titlebar;
 mod login_art;
 mod lottie;
 mod markup_preview;
