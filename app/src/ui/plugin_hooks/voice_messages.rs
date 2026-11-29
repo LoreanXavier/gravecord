@@ -377,6 +377,9 @@ impl Root {
         }) else {
             return;
         };
+        if !self.stores.can_send_messages_to(channel) {
+            return;
+        }
         let (waveform, duration) = match meta {
             Meta::Ready { waveform, duration } => (waveform, duration),
             _ => (DEFAULT_WAVEFORM.to_owned(), DEFAULT_DURATION),

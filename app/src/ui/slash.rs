@@ -947,7 +947,7 @@ impl Root {
 
     /// Enter with the command complete (the composer is empty or holds the last option's text).
     pub(super) fn submit_pending(&mut self, cx: &mut Context<Self>) {
-        if self.screening_pending() {
+        if self.screening_pending() || !self.can_send_here() {
             return;
         }
         self.advance_pending(true, cx);

@@ -3426,6 +3426,32 @@ impl Stores {
         self.guilds.iter().find(|guild| holds(guild))
     }
 
+    /// Whether the account may post to a known guild channel or thread. DM sends follow their own rules.
+    pub fn can_send_messages_to(&self, channel: Id) -> bool {
+        use permissions::{MANAGE_THREADS, SEND_MESSAGES, SEND_MESSAGES_IN_THREADS, VIEW_CHANNEL};
+
+        let Some(guild) = self.guild_of_channel(channel) else {
+            return true;
+        };
+        let Some(me) = self.me() else {
+            return false;
+        };
+        let (channel, required) = match guild.threads.iter().find(|thread| thread.id == channel) {
+            Some(thread) => (
+                thread.parent_id,
+                SEND_MESSAGES_IN_THREADS | if thread.locked { MANAGE_THREADS } else { 0 },
+            ),
+            None => (channel, SEND_MESSAGES),
+        };
+        guild
+            .channels
+            .iter()
+            .find(|known| known.id == channel)
+            .is_some_and(|known| {
+                permissions::can_in_channel(guild, known, me, required | VIEW_CHANNEL)
+            })
+    }
+
     /// Seeds a thread's newest message so its unread state can be told.
     fn note_thread_latest(&mut self, thread: &Thread) {
         if let Some(last) = thread.last_message_id {

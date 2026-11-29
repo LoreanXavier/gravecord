@@ -98,6 +98,13 @@ impl Root {
         });
         cx.subscribe(&composer, move |this, composer, event, cx| {
             if let EditorEvent::Submit(content) = event {
+                if !this.stores.can_send_messages_to(thread) {
+                    composer.update(cx, |editor, cx| {
+                        editor.set_text(content);
+                        cx.notify();
+                    });
+                    return;
+                }
                 let content = crate::plugins::outgoing(content);
                 let Some(side) = this
                     .thread_side
@@ -226,7 +233,11 @@ impl Root {
         paths: Vec<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let Some(side) = self.thread_side.as_mut() else {
+        let Some(side) = self
+            .thread_side
+            .as_mut()
+            .filter(|side| self.stores.can_send_messages_to(side.thread))
+        else {
             return;
         };
         let mut files = std::mem::take(&mut side.pending_files);
@@ -687,7 +698,11 @@ impl Root {
             })
             .child(header)
             .child(gpui::div().flex_1().min_h(px(0.)).child(rows))
-            .child(composer_bar);
+            .child(if self.stores.can_send_messages_to(thread) {
+                composer_bar.into_any_element()
+            } else {
+                self.read_only_composer()
+            });
         Some(
             gpui::div()
                 .relative()

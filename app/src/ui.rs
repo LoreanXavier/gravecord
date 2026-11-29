@@ -1570,6 +1570,12 @@ impl Root {
         });
         cx.subscribe(&composer, |this, composer, event, cx| match event {
             EditorEvent::Submit(_) if this.screening_pending() => {}
+            EditorEvent::Submit(content) if !this.can_send_here() => {
+                composer.update(cx, |editor, cx| {
+                    editor.set_text(content);
+                    cx.notify();
+                });
+            }
             EditorEvent::Submit(_) if this.slash.pending.is_some() => {
                 this.submit_pending(cx);
             }
@@ -5822,7 +5828,7 @@ impl Root {
     }
 
     fn send(&mut self, content: String) {
-        if self.screening_pending() {
+        if self.screening_pending() || !self.can_send_here() {
             return;
         }
         if let Some(ch) = self.channel {
@@ -5839,6 +5845,9 @@ impl Root {
     }
 
     pub(super) fn send_bypass_warning(&mut self, content: String) {
+        if !self.can_send_here() {
+            return;
+        }
         let staged = self.sticker_ui.take_staged();
         if content.is_empty() && self.pending_files.is_empty() && staged.is_none() {
             return;
@@ -5896,6 +5905,9 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.stores.can_send_messages_to(message.channel_id) {
+            return;
+        }
         // A reply to a message of the open thread panel is written in the panel's composer.
         if self.begin_thread_reply(&message, window, cx) {
             return;
@@ -15851,6 +15863,9 @@ impl Render for Root {
                                                             self.verification_gate() =>
                                                         {
                                                             self.verification_composer(gate, cx)
+                                                        }
+                                                        None if !self.can_send_here() => {
+                                                            self.read_only_composer()
                                                         }
                                                         None => self
                                                             .regions

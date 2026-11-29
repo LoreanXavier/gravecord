@@ -664,11 +664,6 @@ impl Root {
             .is_some_and(|channel| self.can_in_channel(&channel, permission))
     }
 
-    /// `canSend`: a DM, or a guild channel the account may write in.
-    pub(in crate::ui) fn can_send_here(&self) -> bool {
-        self.guild.is_none() || self.can_here(dc_state::permissions::SEND_MESSAGES)
-    }
-
     /// `executeAction`.
     fn run_click_action(
         &mut self,

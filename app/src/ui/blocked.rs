@@ -362,6 +362,31 @@ impl Root {
             .into_any_element()
     }
 
+    /// The composer slot for a guild channel the account can read but cannot write in.
+    pub(super) fn read_only_composer(&self) -> AnyElement {
+        div()
+            .flex_none()
+            .mt(px(-16.))
+            .px(px(8.))
+            .pb(px(8.))
+            .child(
+                div()
+                    .parity_with_border("read-only-composer", 1.)
+                    .min_h(px(58.))
+                    .p(px(16.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(color("--border-subtle"))
+                    .bg(color("--background-base-low"))
+                    .flex()
+                    .items_center()
+                    .line_height(px(20.))
+                    .text_color(color("--text-muted"))
+                    .child(dc_intl::t("IYKTTc")),
+            )
+            .into_any_element()
+    }
+
     /// What takes the composer's place in the open DM (module 544990): a system DM's notice before the blocked one,
     /// which a group DM never shows.
     pub(super) fn chat_blocker(&self) -> Option<ChatBlocker> {

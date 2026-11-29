@@ -124,6 +124,9 @@ impl Root {
         let Some(channel) = self.channel else {
             return false;
         };
+        if !self.stores.can_send_messages_to(channel) {
+            return false;
+        }
         let Some(guild) = self.guild else {
             return self
                 .stores

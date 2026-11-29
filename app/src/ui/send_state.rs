@@ -310,6 +310,11 @@ fn notice_value(
 }
 
 impl Root {
+    pub(super) fn can_send_here(&self) -> bool {
+        self.channel
+            .is_some_and(|channel| self.stores.can_send_messages_to(channel))
+    }
+
     /// What the row of this message is: sending, failed, or neither.
     pub(super) fn send_state_of(&self, message: Id) -> Option<SendState> {
         self.send_ui.state_of(message)
@@ -358,6 +363,9 @@ impl Root {
         reply: Option<(Option<Id>, Id, bool)>,
         sticker_ids: Vec<Id>,
     ) {
+        if !self.stores.can_send_messages_to(channel) {
+            return;
+        }
         let nonce = crate::net::nonce();
         let parts = Parts {
             content,
@@ -378,6 +386,9 @@ impl Root {
     /// A GIF's page address from the picker, sent with the composer's context (`chat_input`), as
     /// TRAFFIC/gif-send.json records it.
     pub(super) fn start_local_gif(&mut self, channel: Id, content: String) {
+        if !self.stores.can_send_messages_to(channel) {
+            return;
+        }
         let parts = Parts {
             content,
             context: Some(serde_json::json!({"location": "chat_input"})),
@@ -947,6 +958,12 @@ impl Root {
 
     /// Retry in the hover bar and "Resend message": the row goes and the same message is sent again with its nonce.
     pub(super) fn retry_send(&mut self, id: Id, cx: &mut Context<Self>) {
+        if self
+            .send_ui_send(id)
+            .is_some_and(|send| !self.stores.can_send_messages_to(send.channel))
+        {
+            return;
+        }
         let Some(send) = self.send_ui.remove_send(id) else {
             return;
         };

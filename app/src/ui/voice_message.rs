@@ -1824,13 +1824,16 @@ impl Root {
         if matches!(self.voice_rec.borrow().phase, RecPhase::Recording(_)) {
             return self.voice_record_stop(cx);
         }
+        let Some(channel) = self.voice_rec.borrow().channel.or(self.channel) else {
+            return "voice: no channel".to_owned();
+        };
+        if !self.stores.can_send_messages_to(channel) {
+            return "voice: cannot send in this channel".to_owned();
+        }
         let phase = std::mem::replace(&mut self.voice_rec.borrow_mut().phase, RecPhase::Idle);
         let RecPhase::Recorded(recording) = phase else {
             self.voice_rec.borrow_mut().phase = phase;
             return "voice: nothing to send".to_owned();
-        };
-        let Some(channel) = self.voice_rec.borrow().channel.or(self.channel) else {
-            return "voice: no channel".to_owned();
         };
         if voice_player::engine().status().key.as_deref()
             == Some(RecState::draft_key(channel).as_str())

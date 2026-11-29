@@ -467,6 +467,53 @@ mod tests {
     };
 
     #[test]
+    fn composer_follows_guild_overwrites_and_thread_permissions() {
+        let mut stores = crate::Stores::default();
+        stores.dispatch(
+            "READY",
+            &json!({
+                "user": {"id": "5", "username": "me"},
+                "guilds": [{
+                    "id": "100",
+                    "properties": {"name": "g", "owner_id": "9"},
+                    "roles": [{"id": "100", "permissions": (VIEW_CHANNEL | SEND_MESSAGES | SEND_MESSAGES_IN_THREADS).to_string()}],
+                    "channels": [
+                        {"id": "1", "type": 0, "name": "writable"},
+                        {"id": "2", "type": 0, "name": "read-only", "permission_overwrites": [
+                            {"id": "100", "type": 0, "allow": "0", "deny": SEND_MESSAGES.to_string()}
+                        ]},
+                        {"id": "3", "type": 0, "name": "hidden", "permission_overwrites": [
+                            {"id": "100", "type": 0, "allow": "0", "deny": VIEW_CHANNEL.to_string()}
+                        ]},
+                        {"id": "4", "type": 0, "name": "no thread replies", "permission_overwrites": [
+                            {"id": "100", "type": 0, "allow": "0", "deny": SEND_MESSAGES_IN_THREADS.to_string()}
+                        ]}
+                    ],
+                    "threads": [
+                        {"id": "10", "type": 11, "parent_id": "2", "name": "writable thread"},
+                        {"id": "11", "type": 11, "parent_id": "4", "name": "read-only thread"},
+                        {"id": "12", "type": 11, "parent_id": "1", "name": "locked thread", "thread_metadata": {"locked": true}}
+                    ]
+                }],
+                "private_channels": [{"id": "20", "type": 1, "recipient_ids": ["6"]}]
+            }),
+        );
+        assert!(stores.can_send_messages_to(1));
+        assert!(!stores.can_send_messages_to(2));
+        assert!(!stores.can_send_messages_to(3));
+        assert!(stores.can_send_messages_to(4));
+        assert!(stores.can_send_messages_to(10));
+        assert!(!stores.can_send_messages_to(11));
+        assert!(!stores.can_send_messages_to(12));
+        assert!(stores.can_send_messages_to(20));
+
+        stores.dispatch("CHANNEL_UPDATE", &json!({
+            "id": "2", "guild_id": "100", "type": 0, "name": "writable", "permission_overwrites": []
+        }));
+        assert!(stores.can_send_messages_to(2));
+    }
+
+    #[test]
     fn roles_and_overwrites_combine() {
         let guild = guild();
         assert_eq!(guild.my_roles, vec![200]);
