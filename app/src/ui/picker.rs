@@ -119,6 +119,23 @@ impl Item {
             Item::Custom { id, .. } => cdn::custom_emoji_key(*id, false),
         }
     }
+
+    fn still_asset(&self, tone: u8) -> Option<(String, String)> {
+        match self {
+            Self::Custom { id, .. } => Some(cdn::custom_emoji_asset(*id, false)),
+            Self::Unicode(index) => {
+                let emoji = toned(&EMOJIS[usize::from(*index)], tone);
+                if emoji.sprite.is_some() {
+                    return None;
+                }
+                let file = dc_tokens::emoji_file(emoji.surrogates)?;
+                Some((
+                    format!("emoji:{}", emoji.surrogates),
+                    format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                ))
+            }
+        }
+    }
 }
 
 /// `diversitySurrogate`: an emoji with skin tones shows the chosen one's variant.
@@ -865,33 +882,28 @@ impl Root {
     }
 
     fn request_picker_images(&mut self, sections: &[Section]) {
-        let mut wanted = Vec::new();
-        for item in sections.iter().flat_map(|section| &section.items) {
-            match item {
-                Item::Custom { id, .. } => wanted.push(cdn::custom_emoji_asset(*id, false)),
-                // Unsheeted emoji, and tone variants (which have no sheet cell), load as files.
-                Item::Unicode(index)
-                    if toned(&EMOJIS[usize::from(*index)], self.skin_tone)
-                        .sprite
-                        .is_none() =>
-                {
-                    let surrogates = toned(&EMOJIS[usize::from(*index)], self.skin_tone).surrogates;
-                    if let Some(file) = dc_tokens::emoji_file(surrogates) {
-                        wanted.push((
-                            format!("emoji:{surrogates}"),
-                            format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
-                        ));
-                    }
-                }
-                Item::Unicode(_) => {}
-            }
+        if cfg!(target_os = "macos") {
+            // GPUI builds the visible and nearby rows. Fetch their art as they are built.
+            return;
         }
-        for (key, url) in wanted {
+        let tone = self.skin_tone;
+        for (key, url) in sections
+            .iter()
+            .flat_map(|section| &section.items)
+            .filter_map(|item| item.still_asset(tone))
+        {
             self.request_image(key, url);
         }
     }
 
     fn picker_picture(&self, item: &Item, play: bool) -> Option<std::sync::Arc<gpui::Image>> {
+        let still = self.images.get(&item.image_key(self.skin_tone)).cloned();
+        if cfg!(target_os = "macos")
+            && still.is_none()
+            && let Some((key, url)) = item.still_asset(self.skin_tone)
+        {
+            self.images.want(key, url);
+        }
         if play
             && let Item::Custom {
                 id, animated: true, ..
@@ -906,7 +918,7 @@ impl Root {
                 self.images.want(key, cdn::custom_emoji_url(*id, true));
             }
         }
-        self.images.get(&item.image_key(self.skin_tone)).cloned()
+        still
     }
 
     /// The open picker's sections again, for its current search (after a favourite changed).
@@ -2511,7 +2523,14 @@ impl Root {
         }
         list(
             picker.list.clone(),
-            cx.processor(|this, index, _, cx| this.picker_row(index, cx)),
+            cx.processor(|this, index, _, cx| {
+                let row = this.picker_row(index, cx);
+                // Rows are built after the parent view's image-demand flush.
+                if cfg!(target_os = "macos") {
+                    this.flush_image_demands(cx);
+                }
+                row
+            }),
         )
         .size_full()
         .into_any_element()
@@ -2522,6 +2541,14 @@ impl Root {
 mod tests {
     use super::{EMOJIS, favorite_key, search_unicode};
     use crate::ui::emoji_popout::Kind;
+
+    #[test]
+    fn animated_custom_cells_request_a_still_before_hover() {
+        let item = super::Item::Custom { id: 42, name: "blob".into(), animated: true };
+        let (key, url) = item.still_asset(0).unwrap();
+        assert_eq!(key, item.image_key(0));
+        assert!(url.ends_with("/emojis/42.webp?size=128"));
+    }
 
     #[test]
     fn favorite_keys_follow_module_554375() {
