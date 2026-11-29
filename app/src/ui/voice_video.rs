@@ -1678,6 +1678,18 @@ impl Root {
         else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        match &event {
+            StreamEvent::ScreenCaptureFailed { reason } => {
+                self.put_app_toast(format!("Couldn’t start screen sharing. {reason}"), false, cx);
+                return;
+            }
+            StreamEvent::ScreenAudioUnavailable => {
+                self.put_app_toast(super::av_errors::SCREEN_AUDIO_UNAVAILABLE.into(), false, cx);
+                return;
+            }
+            _ => {}
+        }
         if let StreamEvent::Quality { height, fps } = event {
             live.remote_quality = Some((height, fps));
             cx.notify();

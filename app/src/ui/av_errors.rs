@@ -32,6 +32,10 @@ const MIN_POINTS: usize = 15;
 /// `AV_ERROR_CODES` ("30952914470807", module 652215) through `getArticleURL`.
 const CODES_ARTICLE: &str = "https://support.discord.com/hc/en-us/articles/30952914470807";
 
+#[cfg(target_os = "macos")]
+pub(super) const SCREEN_AUDIO_UNAVAILABLE: &str =
+    "Your screen is sharing without system audio. Check Screen & System Audio Recording in System Settings, then restart the share.";
+
 /// One sample of a connection's video.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Sample {
@@ -147,6 +151,9 @@ impl AvError {
     /// The message of module 275731 or 289552.
     fn message(self) -> &'static str {
         match self {
+            #[cfg(target_os = "macos")]
+            AvError::StreamSoundshareFailed => SCREEN_AUDIO_UNAVAILABLE,
+            #[cfg(not(target_os = "macos"))]
             AvError::StreamSoundshareFailed => dc_intl::t("9lcych"),
             AvError::StreamSendLowFps | AvError::StreamSendHighPacketLoss => dc_intl::t("1f1LHp"),
             AvError::StreamBadNetworkQuality => dc_intl::t("Ic588B"),

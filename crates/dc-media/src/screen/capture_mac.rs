@@ -23,6 +23,7 @@ unsafe extern "C" {
         context: *mut c_void,
         error: *mut c_char,
         error_len: usize,
+        permission_denied: *mut bool,
     ) -> bool;
     fn gc_screen_window_dimensions(id: u32, width: *mut u32, height: *mut u32) -> bool;
     fn gc_screen_thumbnail(
@@ -51,6 +52,7 @@ unsafe extern "C" {
         audio_failed: *mut bool,
         error: *mut c_char,
         error_len: usize,
+        permission_denied: *mut bool,
     ) -> *mut c_void;
     fn gc_screen_stop(handle: *mut c_void);
 }
@@ -106,17 +108,19 @@ extern "C" fn add_source(
 pub(super) fn sources() -> Result<Vec<Source>> {
     let mut sources = SourceList::default();
     let mut error: ErrorBuffer = [0; 512];
-    // SAFETY: Both buffers outlive the synchronous bridge call.
+    let mut permission_denied = false;
+    // SAFETY: All outputs outlive the synchronous bridge call.
     let success = unsafe {
         gc_screen_sources(
             add_source,
             std::ptr::from_mut(&mut sources).cast(),
             error.as_mut_ptr(),
             error.len(),
+            &mut permission_denied,
         )
     };
     if !success {
-        return Err(Error::unavailable(error_text(&error)));
+        return Err(screen_error(&error, permission_denied));
     }
     Ok(assemble(
         sources.displays,
@@ -124,6 +128,14 @@ pub(super) fn sources() -> Result<Vec<Source>> {
         std::process::id(),
         |_| None,
     ))
+}
+
+fn screen_error(error: &ErrorBuffer, permission_denied: bool) -> Error {
+    if permission_denied {
+        Error::ScreenRecordingPermission
+    } else {
+        Error::unavailable(error_text(error))
+    }
 }
 
 pub(super) fn window_dimensions(id: u64) -> Option<(u32, u32)> {
@@ -335,9 +347,10 @@ impl Capture {
             closed: Box::new(on_closed),
         });
         let mut audio_failed = false;
+        let mut permission_denied = false;
         let mut error: ErrorBuffer = [0; 512];
         // SAFETY: The callback box stays live until native capture stops. The bridge only touches
-        // the error and audio_failed buffers before returning.
+        // the error, permission_denied and audio_failed buffers before returning.
         let native = unsafe {
             gc_screen_start(
                 id,
@@ -355,9 +368,13 @@ impl Capture {
                 &mut audio_failed,
                 error.as_mut_ptr(),
                 error.len(),
+                &mut permission_denied,
             )
         };
-        let native = NonNull::new(native).ok_or_else(|| Error::unavailable(error_text(&error)))?;
+        let native = NonNull::new(native).ok_or_else(|| screen_error(&error, permission_denied))?;
+        if audio_failed {
+            tracing::warn!(reason = %error_text(&error), "ScreenCaptureKit started without system audio");
+        }
         Ok((
             Self {
                 native,

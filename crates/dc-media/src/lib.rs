@@ -58,6 +58,10 @@ pub enum Error {
     /// The caller passed settings or an id that cannot work.
     #[error("invalid argument: {0}")]
     Invalid(String),
+    /// macOS requires permission before listing or sharing screens.
+    #[cfg(target_os = "macos")]
+    #[error("Allow Gravecord under System Settings > Privacy & Security > Screen & System Audio Recording.")]
+    ScreenRecordingPermission,
     /// The device or source is gone, busy, or blocked by the system.
     #[error("{0}")]
     Unavailable(String),

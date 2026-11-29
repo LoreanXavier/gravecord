@@ -133,6 +133,12 @@ pub enum StreamEvent {
     Quality { height: Option<u32>, fps: u32 },
     /// Another participant of the stream connection came or went (viewers of a sent stream).
     Participants { count: usize },
+    /// ScreenCaptureKit could not start the sender's capture.
+    #[cfg(target_os = "macos")]
+    ScreenCaptureFailed { reason: String },
+    /// ScreenCaptureKit opened the share with video only after system audio failed.
+    #[cfg(target_os = "macos")]
+    ScreenAudioUnavailable,
     /// The sender's capture or the connection ended. Always the last event, unless the task was aborted.
     Ended { reason: DisconnectReason },
 }
@@ -397,6 +403,7 @@ fn start_capture(
     audio: mpsc::Sender<AudioChunk>,
     clips: dc_clips::Tap,
     dropped: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")] events: &mpsc::UnboundedSender<StreamEvent>,
 ) -> Result<Capture, &'static str> {
     // The clip buffer sees every picture and every chunk of audio the capture makes, before the loop does: it is a
     // second consumer of the stream's own encode (plan section 1.2). It does nothing while clipping is off.
@@ -435,7 +442,13 @@ fn start_capture(
                     worker.set_bitrate(start);
                     Capture::Screen(worker)
                 })
-                .map_err(|_| SCREEN_CAPTURE_FAILED)
+                .map_err(|_error| {
+                    #[cfg(target_os = "macos")]
+                    let _ = events.send(StreamEvent::ScreenCaptureFailed {
+                        reason: _error.to_string(),
+                    });
+                    SCREEN_CAPTURE_FAILED
+                })
         }
         StreamSource::Synthetic {
             width,
@@ -988,17 +1001,31 @@ pub(crate) async fn run(
                         _clip_guard = Some(dc_clips::TapGuard(tap.clone()));
                         #[cfg(feature = "sim")]
                         let simulated = crate::sim::active().then(|| crate::sim::plan(&join.session_id));
+                        #[cfg(target_os = "macos")]
+                        let capture_events = events.clone();
                         capture_task = Some(tokio::task::spawn_blocking(move || {
                             #[cfg(feature = "sim")]
                             if let Some(plan) = simulated {
                                 return start_simulated_capture(plan, source, frames, audio, dropped);
                             }
-                            start_capture(source, frames, audio, tap, dropped)
+                            start_capture(
+                                source,
+                                frames,
+                                audio,
+                                tap,
+                                dropped,
+                                #[cfg(target_os = "macos")]
+                                &capture_events,
+                            )
                         }));
                     }
                     if capture_task.as_ref().is_some_and(|task| task.is_finished()) {
                         let task = capture_task.take().ok_or("Capture task missing")?;
                         let started = task.await.map_err(|_| "Capture task failed")??;
+                        #[cfg(target_os = "macos")]
+                        if started.soundshare_failed() {
+                            let _ = events.send(StreamEvent::ScreenAudioUnavailable);
+                        }
                         shown_locally = started.show_locally(hub.clone(), owner);
                         capture = Some(started);
                     }

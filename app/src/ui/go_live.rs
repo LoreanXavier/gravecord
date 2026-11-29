@@ -594,6 +594,7 @@ pub(super) struct State {
     pub sub: Option<Sub>,
     /// `fetchingSources`: no list has arrived yet.
     pub fetching: bool,
+    listing_error: Option<dc_media::Error>,
     /// Bumped on each open: a refresh loop of an older open stops.
     pub generation: u64,
     pub opened_at: Instant,
@@ -610,6 +611,7 @@ impl State {
             options: false,
             sub: None,
             fetching: !LISTING.with(|listing| listing.borrow().fetched),
+            listing_error: None,
             generation,
             opened_at: Instant::now(),
         }
@@ -638,14 +640,17 @@ impl State {
 // ---- where sources come from ----
 
 #[cfg(not(feature = "capture"))]
-fn list_sources() -> Vec<Source> {
-    screen::sources().unwrap_or_default()
+fn list_sources() -> dc_media::Result<Vec<Source>> {
+    #[cfg(target_os = "macos")]
+    return screen::sources();
+    #[cfg(not(target_os = "macos"))]
+    Ok(screen::sources().unwrap_or_default())
 }
 
 /// Capture runs never list the real screen or real windows: a fixed list with generated thumbnails.
 #[cfg(feature = "capture")]
-fn list_sources() -> Vec<Source> {
-    vec![
+fn list_sources() -> dc_media::Result<Vec<Source>> {
+    Ok(vec![
         Source {
             id: SourceId::Window(1),
             name: "General | gravecord fixture - Discord".to_owned(),
@@ -662,7 +667,7 @@ fn list_sources() -> Vec<Source> {
             refresh_hz: 60,
             icon: None,
         },
-    ]
+    ])
 }
 
 #[cfg(not(feature = "capture"))]
@@ -809,6 +814,8 @@ impl Root {
                     .spawn(async move {
                         let sources = list_sources();
                         let icons: Vec<(SourceId, Arc<RenderImage>)> = sources
+                            .as_deref()
+                            .unwrap_or_default()
                             .iter()
                             .filter(|source| !known.contains(&source.id))
                             .filter_map(|source| {
@@ -820,7 +827,7 @@ impl Root {
                     .await;
                 debug!(
                     "go live: round {round}: {} sources listed in {} ms, {} ms after the picker opened",
-                    sources.len(),
+                    sources.as_ref().map_or(0, Vec::len),
                     started.elapsed().as_millis(),
                     opened.elapsed().as_millis()
                 );
@@ -876,11 +883,19 @@ impl Root {
     fn go_live_listed(
         &mut self,
         generation: u64,
-        sources: Vec<Source>,
+        sources: dc_media::Result<Vec<Source>>,
         icons: Vec<(SourceId, Arc<RenderImage>)>,
         devices: Vec<dc_media::camera::CameraDevice>,
         cx: &mut Context<Self>,
     ) -> Option<Tab> {
+        let state = self
+            .go_live
+            .as_mut()
+            .filter(|state| state.generation == generation)?;
+        let (sources, error) = match sources {
+            Ok(sources) => (sources, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
         let mut dropped = Vec::new();
         LISTING.with(|listing| {
             let mut listing = listing.borrow_mut();
@@ -911,12 +926,17 @@ impl Root {
         for image in dropped {
             cx.drop_image(image, None);
         }
-        let state = self
-            .go_live
-            .as_mut()
-            .filter(|state| state.generation == generation)?;
         state.fetching = false;
+        state.listing_error = error;
         cx.notify();
+        // Stop querying while access is denied. Reopening the picker retries permission and listing.
+        #[cfg(target_os = "macos")]
+        if matches!(
+            &state.listing_error,
+            Some(dc_media::Error::ScreenRecordingPermission)
+        ) {
+            return None;
+        }
         Some(state.tab)
     }
 
@@ -1448,6 +1468,12 @@ impl Root {
 
         let body: AnyElement = if is_game {
             self.game_share_body(window, cx)?
+        } else if let Some(error) = state
+            .listing_error
+            .as_ref()
+            .filter(|_| state.tab != Tab::Devices)
+        {
+            self.go_live_listing_issue(error, cx)
         } else {
             match shown {
                 Content::Loading => div()
@@ -1543,6 +1569,60 @@ impl Root {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+
+    fn go_live_listing_issue(&self, error: &dc_media::Error, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(target_os = "macos")]
+        let permission_denied = matches!(error, dc_media::Error::ScreenRecordingPermission);
+        #[cfg(not(target_os = "macos"))]
+        let permission_denied = false;
+        let (title, detail) = if permission_denied {
+            (
+                "Screen recording permission required",
+                format!("{error} Then reopen this picker."),
+            )
+        } else {
+            (
+                "Couldn’t list screens and windows",
+                format!("{error}\nTrying again…"),
+            )
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .text_center()
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight(600.))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .max_w(px(460.))
+                    .text_color(color("--text-subtle"))
+                    .child(detail),
+            )
+            .when(permission_denied, |panel| {
+                panel.child(
+                    div()
+                        .id("golive-screen-recording-settings")
+                        .cursor_pointer()
+                        .font_weight(FontWeight(600.))
+                        .text_color(color("--text-link"))
+                        .hover(|style| style.underline())
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+                        }))
+                        .child("Open System Settings"),
+                )
+            })
+            .into_any_element()
     }
 
     /// `e9`: no capture device. The camera glyph, the two lines and Learn More.

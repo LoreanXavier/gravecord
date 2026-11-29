@@ -8,8 +8,18 @@ static dispatch_time_t gc_deadline(void) {
     return dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC);
 }
 
-static SCShareableContent *gc_content(char *error, size_t capacity) {
+static void gc_permission_error(bool *permission_denied, NSError *error) {
+    if (permission_denied && [error.domain isEqualToString:SCStreamErrorDomain] &&
+        error.code == SCStreamErrorUserDeclined) {
+        *permission_denied = true;
+    }
+}
+
+static SCShareableContent *gc_content(char *error, size_t capacity, bool *permission_denied) {
     if (!CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess()) {
+        if (permission_denied) {
+            *permission_denied = true;
+        }
         gc_error(error, capacity,
                  @"Allow Gravecord in System Settings > Privacy & Security > Screen & System Audio Recording");
         return nil;
@@ -29,6 +39,7 @@ static SCShareableContent *gc_content(char *error, size_t capacity) {
         return nil;
     }
     if (!content) {
+        gc_permission_error(permission_denied, failure);
         gc_error(error, capacity, failure.localizedDescription ?: @"Could not list shareable screens");
     }
     return content;
@@ -61,9 +72,9 @@ static CGSize gc_pixel_size(SCContentFilter *filter) {
                       round(size.height * filter.pointPixelScale));
 }
 
-bool gc_screen_sources(GCScreenSource emit, void *context, char *error, size_t error_len) {
+bool gc_screen_sources(GCScreenSource emit, void *context, char *error, size_t error_len, bool *permission_denied) {
     @autoreleasepool {
-        SCShareableContent *content = gc_content(error, error_len);
+        SCShareableContent *content = gc_content(error, error_len, permission_denied);
         if (!content) {
             return false;
         }
@@ -166,7 +177,7 @@ static SCStreamConfiguration *gc_configuration(
 bool gc_screen_thumbnail(uint32_t source_id, bool window, uint32_t width, uint32_t height,
                          GCVideoFrame frame, void *context, char *error, size_t error_len) {
     @autoreleasepool {
-        SCShareableContent *content = gc_content(error, error_len);
+        SCShareableContent *content = gc_content(error, error_len, NULL);
         if (!content) {
             return false;
         }
@@ -313,7 +324,7 @@ static void gc_disable_callbacks(GCScreen *capture) {
 static GCScreen *gc_start_stream(SCContentFilter *filter, SCStreamConfiguration *config,
                                  GCWantFrame want, GCVideoFrame frame, GCAudioFrame audio,
                                  GCScreenConcealed concealed,
-                                 void *context, char *error, size_t error_len) {
+                                 void *context, char *error, size_t error_len, bool *permission_denied) {
     GCScreen *capture = [GCScreen new];
     capture.queue = dispatch_queue_create("gravecord.media.screen", DISPATCH_QUEUE_SERIAL);
     capture.wantFrame = want;
@@ -328,6 +339,7 @@ static GCScreen *gc_start_stream(SCContentFilter *filter, SCStreamConfiguration 
         (audio && ![capture.stream addStreamOutput:capture type:SCStreamOutputTypeAudio
                               sampleHandlerQueue:capture.queue error:&nativeError])) {
         gc_disable_callbacks(capture);
+        gc_permission_error(permission_denied, nativeError);
         gc_error(error, error_len, nativeError.localizedDescription ?: @"The screen stream could not open");
         capture.stream = nil;
         return nil;
@@ -342,6 +354,9 @@ static GCScreen *gc_start_stream(SCContentFilter *filter, SCStreamConfiguration 
     bool timedOut = dispatch_semaphore_wait(done, gc_deadline()) != 0;
     if (timedOut || failure) {
         gc_disable_callbacks(capture);
+        if (!timedOut) {
+            gc_permission_error(permission_denied, failure);
+        }
         gc_error(error, error_len, timedOut ? @"The screen stream did not start in time" : failure.localizedDescription);
         [stream stopCaptureWithCompletionHandler:nil];
         capture.stream = nil;
@@ -353,9 +368,9 @@ static GCScreen *gc_start_stream(SCContentFilter *filter, SCStreamConfiguration 
 void *gc_screen_start(uint32_t id, bool window, uint32_t width, uint32_t height, uint32_t fps,
                       bool cursor, GCWantFrame want, GCVideoFrame frame, GCAudioFrame audio,
                       GCScreenConcealed concealed, GCScreenClosed closed, void *context, bool *audio_failed,
-                      char *error, size_t error_len) {
+                      char *error, size_t error_len, bool *permission_denied) {
     @autoreleasepool {
-        SCShareableContent *content = gc_content(error, error_len);
+        SCShareableContent *content = gc_content(error, error_len, permission_denied);
         if (!content) {
             return NULL;
         }
@@ -369,11 +384,14 @@ void *gc_screen_start(uint32_t id, bool window, uint32_t width, uint32_t height,
         config.minimumFrameInterval = CMTimeMake(1, fps);
         // Set the delegate's close callback only after startup succeeds. A failed audio attempt must
         // not mark the Rust worker as closed while its video-only fallback is opening.
-        GCScreen *capture = gc_start_stream(filter, config, want, frame, audio, concealed, context, error, error_len);
+        GCScreen *capture = gc_start_stream(filter, config, want, frame, audio, concealed, context,
+                                             error, error_len, permission_denied);
         if (!capture && audio) {
             *audio_failed = true;
+            *permission_denied = false;
             config.capturesAudio = NO;
-            capture = gc_start_stream(filter, config, want, frame, NULL, concealed, context, error, error_len);
+            capture = gc_start_stream(filter, config, want, frame, NULL, concealed, context,
+                                      error, error_len, permission_denied);
         }
         if (!capture) {
             return NULL;
