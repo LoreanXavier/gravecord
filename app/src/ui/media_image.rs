@@ -217,6 +217,13 @@ pub(super) fn attachment_obscure_kind(
     None
 }
 
+/// Keep concealed media covered on renderers that skip backdrop blur.
+pub(super) fn opaque_spoiler_background() -> gpui::Rgba {
+    let mut background = color("--spoiler-hidden-background");
+    background.a = 1.;
+    background
+}
+
 /// The hidden spoiler of an `ObscureWrapper` of type `attachment` (module 302031 `S`, `880150.css`): a cover over the
 /// whole box (`spoilerContainer` with `--radius-sm` corners) holding the centred "SPOILER" warning, `padding: 8px 12px`,
 /// 20px corners, 15px semibold upper case on `--opacity-black-60` in `--primary-200`; under the pointer
@@ -237,7 +244,9 @@ pub(super) fn spoiler_cover(id: &str, blur: bool) -> gpui::Stateful<gpui::Div> {
         .flex()
         .items_center()
         .justify_center();
-    let cover = if blur {
+    let cover = if cfg!(target_os = "macos") {
+        cover.bg(opaque_spoiler_background())
+    } else if blur {
         let mut tint = color("--spoiler-hidden-background");
         if tint.a > 0.65 {
             tint.a = 0.45;
@@ -616,8 +625,13 @@ impl Root {
                     .absolute()
                     .inset_0()
                     .rounded(px(8.))
-                    .backdrop_blur(px(44.))
-                    .bg(color("--spoiler-hidden-background"))
+                    .when(cfg!(target_os = "macos"), |this| {
+                        this.bg(opaque_spoiler_background())
+                    })
+                    .when(!cfg!(target_os = "macos"), |this| {
+                        this.backdrop_blur(px(44.))
+                            .bg(color("--spoiler-hidden-background"))
+                    })
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
@@ -670,7 +684,11 @@ impl Root {
                 .into_any_element(),
             Some(wrapper) => {
                 let key = format!("attachment:{}", attachment.id);
-                let poster = self.images.get(&key).cloned();
+                let poster = if cfg!(target_os = "macos") {
+                    None
+                } else {
+                    self.images.get(&key).cloned()
+                };
                 div()
                     .id(SharedString::from(format!("attachment-{}", attachment.id)))
                     .relative()
@@ -739,6 +757,7 @@ impl Root {
             .size_full()
             .rounded(px(8.))
             .overflow_hidden()
+            .when(cfg!(target_os = "macos") && hidden, |this| this.invisible())
             .children(image.map(|image| {
                 self.media_image_frozen(image, &key, (w, h), 8., (mosaic_cell, hidden), cx)
             }))

@@ -4,6 +4,7 @@
 //! `design/dom/channel/text-darker-cozy.json` (a GitHub article embed).
 
 use super::embed_layout::{self, Media};
+use super::media_image::opaque_spoiler_background;
 use super::tooltip::{Side, Tip};
 use super::{Root, color, hsla, icon, rgba};
 use crate::parity::Parity;
@@ -610,7 +611,10 @@ impl Root {
             .absolute()
             .inset_0()
             .rounded(px(radius))
-            .backdrop_blur(px(44.))
+            .when(cfg!(target_os = "macos"), |this| {
+                this.bg(opaque_spoiler_background())
+            })
+            .when(!cfg!(target_os = "macos"), |this| this.backdrop_blur(px(44.)))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -651,8 +655,10 @@ impl Root {
             .absolute()
             .inset_0()
             .rounded(px(radius))
-            .backdrop_blur(px(44.))
-            .bg(rgba(0x000000eb))
+            .when(cfg!(target_os = "macos"), |this| this.bg(rgba(0x000000ff)))
+            .when(!cfg!(target_os = "macos"), |this| {
+                this.backdrop_blur(px(44.)).bg(rgba(0x000000eb))
+            })
             .flex()
             .flex_col()
             .items_center()
@@ -1312,6 +1318,11 @@ impl Root {
         let hidden_spoiler = reason == ObscureReason::Spoiler && !visible;
         let hidden_sensitive = reason.is_sensitive() && !visible;
         let allow_min_size = hidden_sensitive && limit >= 146.;
+        let media = if cfg!(target_os = "macos") && !visible {
+            div().flex().invisible().child(media).into_any_element()
+        } else {
+            media
+        };
         let mut wrapper = div()
             .id(SharedString::from(format!("{group}-box")))
             .group(group.clone())
@@ -1418,11 +1429,51 @@ impl Root {
     ) -> Option<AnyElement> {
         let message_id = message.id;
         // 265705: a Spotify link is Spotify's own player, not a card.
+        let reason = self.embed_obscure_reason(message, embed);
         if let Some((url, height)) = super::web_frames::spotify_frame(embed) {
-            return Some(self.web_frame_box(format!("{message_id}:{index}"), url, height));
+            if cfg!(target_os = "macos")
+                && let Some(reason) = reason
+                && !is_embed_revealed(message_id, index)
+            {
+                let group = SharedString::from(format!("embed-spotify-{message_id}-{index}"));
+                let placeholder = div()
+                    .group(group.clone())
+                    .relative()
+                    .w(px(self.content_width.clamp(300., 400.)))
+                    .h(px(height));
+                let placeholder = match reason {
+                    ObscureReason::Spoiler => placeholder.child(
+                        self.spoiler_overlay(&group, message_id, index, 8., false, cx),
+                    ),
+                    _ => placeholder
+                        .child(Self::sensitive_cover(reason, &group, 8.))
+                        .child(self.embed_sensitive_toggle_button(
+                            &group, message_id, index, false, false, cx,
+                        )),
+                };
+                return Some(placeholder.into_any_element());
+            }
+            let player = self.web_frame_box(format!("{message_id}:{index}"), url, height);
+            if cfg!(target_os = "macos") && reason.is_some_and(ObscureReason::is_sensitive) {
+                let group = SharedString::from(format!("embed-spotify-{message_id}-{index}"));
+                // Keep the hide control outside the native WebView's input bounds.
+                return Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w(px(self.content_width.clamp(300., 400.)))
+                        .child(player)
+                        .child(div().relative().h(px(40.)).child(
+                            self.embed_sensitive_toggle_button(
+                                &group, message_id, index, true, false, cx,
+                            ),
+                        ))
+                        .into_any_element(),
+                );
+            }
+            return Some(player);
         }
         let hide_media = self.embed_media_hidden();
-        let reason = self.embed_obscure_reason(message, embed);
         if embed_layout::is_inline(embed, hide_media) {
             return self
                 .inline_media(message, index, embed, reason, cx)
@@ -1763,7 +1814,7 @@ impl Root {
                     })
                 })
                 .when(allow_min_size, |this| this.min_w(px(146.)).min_h(px(212.)))
-                .child(grid)
+                .child(grid.when(cfg!(target_os = "macos"), |this| this.invisible()))
         } else {
             div()
                 .relative()
