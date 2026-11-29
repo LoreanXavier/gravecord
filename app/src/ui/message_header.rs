@@ -365,23 +365,7 @@ impl Root {
         {
             let guild_id = guild.id;
             let key = format!("message-role-icon-{id}");
-            let art: AnyElement = match (
-                picture
-                    .icon_url(role, 40)
-                    .and_then(|url| self.images.get(&role_icon_key(role, &url)).cloned()),
-                picture.unicode_emoji.as_deref(),
-            ) {
-                (Some(image), _) => img(image).size(px(20.)).into_any_element(),
-                (None, Some(emoji)) => self
-                    .images
-                    .get(&format!("emoji:{emoji}"))
-                    .cloned()
-                    .map_or_else(
-                        || div().size(px(20.)).into_any_element(),
-                        |image| img(image).size(px(20.)).into_any_element(),
-                    ),
-                (None, None) => div().size(px(20.)).into_any_element(),
-            };
+            let art = self.role_icon_element(role, &picture, 20.);
             let target = div()
                 .id(SharedString::from(key.clone()))
                 .ml(px(4.))
@@ -654,35 +638,41 @@ impl Root {
         if !shown && !picture.subscription {
             return None;
         }
-        let image = match (picture.icon_url(role, 40), picture.unicode_emoji.as_deref()) {
-            (Some(url), _) => {
-                let key = role_icon_key(role, &url);
-                match self.images.get(&key) {
-                    Some(image) => image.clone(),
-                    None => {
-                        self.images.want(key, url);
-                        return None;
-                    }
-                }
-            }
-            (None, Some(emoji)) => {
-                let key = format!("emoji:{emoji}");
-                match self.images.get(&key) {
-                    Some(image) => image.clone(),
-                    None => {
-                        if let Some(file) = dc_tokens::emoji_file(emoji) {
-                            self.images.want(
-                                key,
-                                format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
-                            );
-                        }
-                        return None;
-                    }
-                }
-            }
-            (None, None) => return None,
-        };
+        let image = self.role_icon_image(role, picture, 40, true)?;
         Some(img(image).size(px(size)).into_any_element())
+    }
+
+    fn role_icon_element(&self, role: Id, picture: &RoleIcon, size: f32) -> AnyElement {
+        self.role_icon_image(role, picture, (size * 2.) as u32, cfg!(target_os = "macos"))
+            .map_or_else(
+                || div().size(px(size)).into_any_element(),
+                |image| img(image).size(px(size)).into_any_element(),
+            )
+    }
+
+    fn role_icon_image(
+        &self,
+        role: Id,
+        picture: &RoleIcon,
+        side: u32,
+        demand: bool,
+    ) -> Option<std::sync::Arc<gpui::Image>> {
+        if let Some(url) = role_icon_url(picture, role, side) {
+            let key = role_icon_key(role, &url);
+            if let Some(image) = self.images.get(&key) {
+                return Some(image.clone());
+            }
+            if demand {
+                self.images.want(key, url);
+            }
+        }
+        let emoji = picture.unicode_emoji.as_deref()?;
+        let key = format!("emoji:{emoji}");
+        let image = self.images.get(&key).cloned();
+        if image.is_none() && demand && let Some(file) = dc_tokens::emoji_file(emoji) {
+            self.images.want(key, format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN));
+        }
+        image
     }
 
     /// The role icons the open channel's authors show.
@@ -706,7 +696,7 @@ impl Root {
             let Some((role, picture)) = icon_role(guild, &member.roles) else {
                 continue;
             };
-            if let Some(url) = picture.icon_url(role, 40) {
+            if let Some(url) = role_icon_url(&picture, role, 40) {
                 wanted.push((role_icon_key(role, &url), url));
             } else if let Some(glyph) = picture.unicode_emoji {
                 emoji.push(glyph);
@@ -1029,23 +1019,7 @@ impl Root {
         let known = self.stores.guild(guild)?;
         let name = known.roles.get(&role)?.clone();
         let picture = known.role_icons.get(&role)?.clone();
-        let art: AnyElement = match (
-            picture
-                .icon_url(role, 80)
-                .and_then(|url| self.images.get(&role_icon_key(role, &url)).cloned()),
-            picture.unicode_emoji.as_deref(),
-        ) {
-            (Some(image), _) => img(image).size(px(40.)).into_any_element(),
-            (None, Some(emoji)) => self
-                .images
-                .get(&format!("emoji:{emoji}"))
-                .cloned()
-                .map_or_else(
-                    || div().size(px(40.)).into_any_element(),
-                    |image| img(image).size(px(40.)).into_any_element(),
-                ),
-            (None, None) => div().size(px(40.)).into_any_element(),
-        };
+        let art = self.role_icon_element(role, &picture, 40.);
         let line = role_icon_line(&name, picture.subscription);
         Some(
             shell()
@@ -1276,6 +1250,11 @@ impl Root {
     }
 }
 
+/// macOS reuses one Retina rendition for the 20-point icon and its 40-point popout.
+fn role_icon_url(picture: &RoleIcon, role: Id, side: u32) -> Option<String> {
+    picture.icon_url(role, if cfg!(target_os = "macos") { 128 } else { side })
+}
+
 /// The picture key of a role's icon: the role and the CDN address it came from.
 pub(super) fn role_icon_key(role: Id, url: &str) -> String {
     format!("role-icon:{role}:{}", url.rsplit('/').next().unwrap_or(url))
@@ -1382,6 +1361,20 @@ mod tests {
             ),
             "role-icon:7:abc.webp?size=40"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn message_role_icon_and_popout_share_the_retina_download() {
+        let picture = RoleIcon {
+            icon: Some("abc".into()),
+            unicode_emoji: None,
+            subscription: false,
+        };
+        let header = role_icon_url(&picture, 7, 40).unwrap();
+        let popout = role_icon_url(&picture, 7, 80).unwrap();
+        assert_eq!(header, popout);
+        assert!(header.contains("?size=128"));
     }
 
     fn crosspost_message() -> Message {
