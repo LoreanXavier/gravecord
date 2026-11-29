@@ -86,6 +86,7 @@ pub enum Update {
     Image {
         key: String,
         bytes: Vec<u8>,
+        source: Option<String>,
     },
     /// PNG images in bulk, such as the cells of the emoji sprite sheet.
     Images(Vec<(String, Vec<u8>)>),
@@ -112,6 +113,7 @@ pub enum Update {
     ImageFailed {
         key: String,
         failure: crate::ui::image_retry::Failure,
+        source: Option<String>,
     },
     /// A settings write ended (`PATCH /users/@me/settings-proto/1`), with the whole settings message the server
     /// answered (base64) when it did.
@@ -3427,7 +3429,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         .map(|bytes| emoji_cell(&bytes, tint))
                     {
                         Ok(Ok(bytes)) => {
-                            let _ = updates.send(Update::Image { key, bytes });
+                            let _ = updates.send(Update::Image { key, bytes, source: None });
                         }
                         Ok(Err(error)) => warn!("sprite failed: {error}"),
                         Err(error) => warn!("sprite failed: {error}"),
@@ -3495,16 +3497,27 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 crate::start_trace::mark("img_first_req");
                 tokio::spawn(async move {
                     let _flight = flight;
+                    let source = crate::ui::image_retry::tracks_thumbnail(&key).then(|| url.clone());
+                    let image = |key, bytes| Update::Image {
+                        key,
+                        bytes,
+                        source: source.clone(),
+                    };
+                    let failed = |key, failure| Update::ImageFailed {
+                        key,
+                        failure,
+                        source: source.clone(),
+                    };
                     // A `data:` picture (UserPFP's uploaded avatars) is decoded here, never fetched.
                     if let Some(bytes) = data_url_bytes(&url) {
-                        let _ = updates.send(Update::Image { key, bytes });
+                        let _ = updates.send(image(key, bytes));
                         return;
                     }
                     // Not in the pinned client: a picture MessageLoggerEnhanced saved, read from its file.
                     if let Some(bytes) =
                         crate::plugins::message_logger_enhanced::saved_image_bytes(&url)
                     {
-                        let _ = updates.send(Update::Image { key, bytes });
+                        let _ = updates.send(image(key, bytes));
                         return;
                     }
                     // A Shop or CDN picture kept on disk is drawn at once; a stale one is fetched again behind it.
@@ -3520,10 +3533,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         .ok()
                         .flatten();
                         if let Some(cached) = cached {
-                            let _ = updates.send(Update::Image {
-                                key: key.clone(),
-                                bytes: cached.bytes,
-                            });
+                            let _ = updates.send(image(key.clone(), cached.bytes));
                             if !cached.stale {
                                 return;
                             }
@@ -3546,10 +3556,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             .ok()
                             .flatten();
                             if let Some(bytes) = decoded {
-                                let _ = updates.send(Update::Image {
-                                    key: key.clone(),
-                                    bytes,
-                                });
+                                let _ = updates.send(image(key.clone(), bytes));
                                 if !cached.stale {
                                     return;
                                 }
@@ -3623,14 +3630,11 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             .await
                             {
                                 Ok(Some(bytes)) => {
-                                    let _ = updates.send(Update::Image { key, bytes });
+                                    let _ = updates.send(image(key, bytes));
                                 }
                                 _ => {
                                     warn!("lottie failed");
-                                    let _ = updates.send(Update::ImageFailed {
-                                        key,
-                                        failure: crate::ui::image_retry::Failure::Transient,
-                                    });
+                                    let _ = updates.send(failed(key, crate::ui::image_retry::Failure::Transient));
                                 }
                             }
                         }
@@ -3652,14 +3656,11 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             .await
                             {
                                 Ok(Some(bytes)) => {
-                                    let _ = updates.send(Update::Image { key, bytes });
+                                    let _ = updates.send(image(key, bytes));
                                 }
                                 _ => {
                                     warn!("rive failed");
-                                    let _ = updates.send(Update::ImageFailed {
-                                        key,
-                                        failure: crate::ui::image_retry::Failure::Transient,
-                                    });
+                                    let _ = updates.send(failed(key, crate::ui::image_retry::Failure::Transient));
                                 }
                             }
                         }
@@ -3679,14 +3680,11 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             .await
                             {
                                 Ok(Some(bytes)) => {
-                                    let _ = updates.send(Update::Image { key, bytes });
+                                    let _ = updates.send(image(key, bytes));
                                 }
                                 _ => {
                                     warn!("lottie failed");
-                                    let _ = updates.send(Update::ImageFailed {
-                                        key,
-                                        failure: crate::ui::image_retry::Failure::Transient,
-                                    });
+                                    let _ = updates.send(failed(key, crate::ui::image_retry::Failure::Transient));
                                 }
                             }
                         }
@@ -3721,13 +3719,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                     tokio::task::spawn_blocking(move || {
                                         crate::ui::shop::art_cache::write(&at, shop_box, &written)
                                     });
-                                    let _ = updates.send(Update::Image { key, bytes });
+                                    let _ = updates.send(image(key, bytes));
                                 }
                                 Err(_) => {
-                                    let _ = updates.send(Update::ImageFailed {
-                                        key,
-                                        failure: crate::ui::image_retry::Failure::Transient,
-                                    });
+                                    let _ = updates.send(failed(key, crate::ui::image_retry::Failure::Transient));
                                 }
                             }
                         }
@@ -3751,13 +3746,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             .flatten();
                             match png {
                                 Some(png) => {
-                                    let _ = updates.send(Update::Image { key, bytes: png });
+                                    let _ = updates.send(image(key, png));
                                 }
                                 None => {
-                                    let _ = updates.send(Update::ImageFailed {
-                                        key,
-                                        failure: crate::ui::image_retry::Failure::Transient,
-                                    });
+                                    let _ = updates.send(failed(key, crate::ui::image_retry::Failure::Transient));
                                 }
                             }
                         }
@@ -3777,13 +3769,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             .await;
                             match fitted {
                                 Ok(bytes) => {
-                                    let _ = updates.send(Update::Image { key, bytes });
+                                    let _ = updates.send(image(key, bytes));
                                 }
                                 Err(_) => {
-                                    let _ = updates.send(Update::ImageFailed {
-                                        key,
-                                        failure: crate::ui::image_retry::Failure::Transient,
-                                    });
+                                    let _ = updates.send(failed(key, crate::ui::image_retry::Failure::Transient));
                                 }
                             }
                         }
@@ -3794,7 +3783,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                     crate::ui::shop::art_cache::write_raw(&at, &written);
                                 });
                             }
-                            let _ = updates.send(Update::Image { key, bytes });
+                            let _ = updates.send(image(key, bytes));
                         }
                         Err((error, status)) => {
                             warn!("image failed: {error}");
@@ -3802,10 +3791,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             if let Ok(mut errors) = IMAGE_ERRORS.lock() {
                                 errors.insert(key.clone(), error.clone());
                             }
-                            let _ = updates.send(Update::ImageFailed {
-                                key,
-                                failure: crate::ui::image_retry::Failure::of_status(status),
-                            });
+                            let _ = updates.send(failed(key, crate::ui::image_retry::Failure::of_status(status)));
                         }
                     }
                 });

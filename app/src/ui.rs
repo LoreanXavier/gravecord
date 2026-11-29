@@ -3811,7 +3811,7 @@ impl Root {
             }
             // Not in the pinned client: MessageLoggerEnhanced's saved attachments
             // (`plugin_hooks/message_logger_enhanced.rs`).
-            Update::Image { key, bytes } if key.starts_with(plugin_hooks::MLE_IMAGE_PREFIX) => {
+            Update::Image { key, bytes, .. } if key.starts_with(plugin_hooks::MLE_IMAGE_PREFIX) => {
                 self.message_logger_enhanced_image(&key, Some(bytes));
             }
             Update::ImageFailed { key, .. } if key.starts_with(plugin_hooks::MLE_IMAGE_PREFIX) => {
@@ -3820,10 +3820,16 @@ impl Root {
             Update::ImageFailed { key, .. } if key.starts_with(notifications::ICON_PREFIX) => {
                 self.notification_icon(&key, None, cx);
             }
-            Update::Image { key, bytes } if key.starts_with(notifications::ICON_PREFIX) => {
+            Update::Image { key, bytes, .. } if key.starts_with(notifications::ICON_PREFIX) => {
                 self.notification_icon(&key, Some(bytes), cx);
             }
-            Update::ImageFailed { key, failure } => {
+            Update::ImageFailed { key, failure, source } => {
+                if source
+                    .as_deref()
+                    .is_some_and(|url| !self.images.current_thumbnail(&key, url))
+                {
+                    return;
+                }
                 if key.starts_with(profile_effects::ART_PREFIX) {
                     self.profile_effect_art_failed(&key, failure, cx);
                 } else if key.starts_with(sticker_player::PREFIX) {
@@ -3837,36 +3843,47 @@ impl Root {
                     self.image_retry_after_failure(key, failure, cx);
                 }
             }
-            Update::Image { key, bytes } if key.starts_with(image_crop::FULL_PREFIX) => {
+            Update::Image { key, bytes, .. } if key.starts_with(image_crop::FULL_PREFIX) => {
                 self.image_crop_full_fetched(&key, bytes, cx);
             }
-            Update::Image { key, bytes } if key.starts_with(profile_effects::ART_PREFIX) => {
+            Update::Image { key, bytes, .. } if key.starts_with(profile_effects::ART_PREFIX) => {
                 self.profile_effect_art_fetched(&key, bytes, cx);
             }
-            Update::Image { key, bytes } if key.starts_with(nameplates::ANIMATION_PREFIX) => {
+            Update::Image { key, bytes, .. } if key.starts_with(nameplates::ANIMATION_PREFIX) => {
                 self.nameplate_animation_fetched(&key, bytes, cx);
             }
-            Update::Image { key, bytes } if key.starts_with(sticker_player::PREFIX) => {
+            Update::Image { key, bytes, .. } if key.starts_with(sticker_player::PREFIX) => {
                 self.sticker_art_fetched(&key, bytes, cx);
             }
-            Update::Image { key, bytes } if key.starts_with(inline_video::PREFIX) => {
+            Update::Image { key, bytes, .. } if key.starts_with(inline_video::PREFIX) => {
                 self.inline_video_fetched(&key, bytes);
             }
-            Update::Image { key, bytes } if key == nitro::home::BACKGROUND_KEY => {
+            Update::Image { key, bytes, .. } if key == nitro::home::BACKGROUND_KEY => {
                 self.image_arrived(&key);
                 self.nitro_background_fetched(bytes, cx);
             }
-            Update::Image { key, bytes } if key == quests::HERO_VIDEO_KEY => {
+            Update::Image { key, bytes, .. } if key == quests::HERO_VIDEO_KEY => {
                 self.quests_hero_video_fetched(bytes, cx);
             }
-            Update::Image { key, bytes } if key.starts_with("text:") => {
+            Update::Image { key, bytes, .. } if key.starts_with("text:") => {
                 self.texts
                     .insert(key, String::from_utf8_lossy(&bytes).into_owned());
                 cx.notify();
             }
-            Update::Image { key, bytes } => {
+            Update::Image { key, bytes, source } => {
+                let superseded = source
+                    .as_deref()
+                    .is_some_and(|url| !self.images.current_thumbnail(&key, url));
+                if superseded
+                    && (self.images.contains_key(&key)
+                        || !source.as_deref().is_some_and(|url| self.images.same_thumbnail(&key, url)))
+                {
+                    return;
+                }
                 let format = image_format(&key, &bytes);
-                self.image_arrived(&key);
+                if !superseded {
+                    self.image_arrived(&key);
+                }
                 let image = Arc::new(Image::from_bytes(format, bytes));
                 self.start_picture_arrived(&key, &image);
                 self.images.insert(key, image);
@@ -4158,20 +4175,24 @@ impl Root {
     }
 
     /// Set before requests can run, including from the cached session before its first render.
-    pub(crate) fn update_image_scale(&self, window: &Window) {
+    pub(crate) fn update_image_scale(&self, window: &Window) -> bool {
         let backing = window.scale_factor();
         self.ui_scale.set(backing);
-        media_image::set_pixel_ratio(backing * self.zoom_factor());
+        let previous = media_image::pixel_ratio();
+        let ratio = backing * self.zoom_factor();
+        media_image::set_pixel_ratio(ratio);
+        ratio > previous
     }
 
     fn request_image(&mut self, key: String, url: String) {
         let url = cdn::shared_guild_icon_request(&key, url);
-        let url = cdn::shared_custom_emoji_request(&key, url);
+        let mut url = cdn::shared_custom_emoji_request(&key, url);
+        let upgrade = self.images.prefer_thumbnail(&key, &mut url);
         self.images.remember_url(&key, &url);
-        if self.requested.insert(key.clone()) {
+        if self.requested.insert(key.clone()) || upgrade {
             self.images.retries.sent(&key, &url);
             let _ = self.requests.send(Request::Image { key, url });
-        } else if !self.images.contains_key(&key) {
+        } else if !self.images.contains_key(&key) || self.images.retries.is_resting(&key) {
             // It failed and rests: asked for again once the rest is over (`image_retry`).
             match self
                 .images
@@ -4259,7 +4280,7 @@ impl Root {
         }
         let now = image_retry::now_ms();
         for key in self.images.take_misses() {
-            if self.images.contains_key(&key) {
+            if self.images.contains_key(&key) && !self.images.has_thumbnail_source(&key) {
                 continue;
             }
             if let Some(url) = self.images.take_evicted_url(&key) {
@@ -4298,7 +4319,7 @@ impl Root {
         failure: image_retry::Failure,
         cx: &mut Context<Self>,
     ) {
-        if self.images.contains_key(&key) {
+        if self.images.contains_key(&key) && !self.images.has_thumbnail_source(&key) {
             return;
         }
         let Some(retry) =
@@ -4316,7 +4337,7 @@ impl Root {
                 .timer(std::time::Duration::from_millis(retry.after_ms))
                 .await;
             let _ = this.update(cx, |this, _| {
-                if this.images.contains_key(&key) {
+                if this.images.contains_key(&key) && !this.images.has_thumbnail_source(&key) {
                     this.images.retries.arrived(&key);
                 } else if let Some(url) = this.images.retries.resend(&key) {
                     let _ = this.requests.send(Request::Image { key, url });
@@ -13918,7 +13939,9 @@ impl Render for Root {
         }
         window.set_ui_zoom(self.zoom_factor(), cx);
         self.sync_client_theme();
-        self.update_image_scale(window);
+        if self.update_image_scale(window) && cfg!(target_os = "macos") {
+            self.request_images();
+        }
         self.account_form_focus(window, cx);
         self.focus_new_dialog(window, cx);
         // The base layer of the layer stack fades while a full-window layer is open (module 596339).

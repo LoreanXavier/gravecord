@@ -294,7 +294,76 @@ pub(super) struct Images {
     wake: Wake,
 }
 
+pub(crate) fn tracks_thumbnail(key: &str) -> bool {
+    cfg!(target_os = "macos") && (key.starts_with("attachment:") || key.starts_with("embed:"))
+}
+
+/// The requested pixel size in a proxy URL.
+fn thumbnail_size(url: &str) -> Option<(u32, u32)> {
+    let (_, query) = url.split_once('?')?;
+    let (mut width, mut height) = (None, None);
+    for option in query.split('&') {
+        if let Some(value) = option.strip_prefix("width=") {
+            width = value.parse::<u32>().ok();
+        } else if let Some(value) = option.strip_prefix("height=") {
+            height = value.parse::<u32>().ok();
+        }
+    }
+    Some((width?, height?)).filter(|(width, height)| *width != 0 && *height != 0)
+}
+
+fn same_thumbnail_path(left: &str, right: &str) -> bool {
+    left.split('?').next() == right.split('?').next()
+}
+
 impl Images {
+    /// Keep the highest requested pixel size until the underlying picture changes.
+    pub(super) fn prefer_thumbnail(&self, key: &str, url: &mut String) -> bool {
+        if !tracks_thumbnail(key) {
+            return false;
+        }
+        let Some(current) = self.urls.get(key) else {
+            return false;
+        };
+        if same_thumbnail_path(url, current)
+            && let Some((width, height)) = thumbnail_size(url)
+            && let Some((current_width, current_height)) = thumbnail_size(current)
+            && u64::from(width) * u64::from(height) < u64::from(current_width) * u64::from(current_height)
+        {
+            // Keep the larger rendition but use the newest link's expiry and signature.
+            let (path, query) = url.split_once('?').expect("thumbnail size comes from the query");
+            let mut preferred = format!("{path}?");
+            for (index, option) in query.split('&').enumerate() {
+                if index != 0 {
+                    preferred.push('&');
+                }
+                if option.starts_with("width=") {
+                    preferred.push_str(&format!("width={current_width}"));
+                } else if option.starts_with("height=") {
+                    preferred.push_str(&format!("height={current_height}"));
+                } else {
+                    preferred.push_str(option);
+                }
+            }
+            *url = preferred;
+        }
+        url != current
+    }
+
+    pub(super) fn current_thumbnail(&self, key: &str, url: &str) -> bool {
+        self.urls.get(key).is_some_and(|current| current == url)
+    }
+
+    pub(super) fn same_thumbnail(&self, key: &str, url: &str) -> bool {
+        self.urls
+            .get(key)
+            .is_some_and(|current| same_thumbnail_path(url, current))
+    }
+
+    pub(super) fn has_thumbnail_source(&self, key: &str) -> bool {
+        tracks_thumbnail(key) && self.urls.contains_key(key)
+    }
+
     /// Records the URL for `key` so it can be loaded again from disk cache or CDN if its encoded bytes are evicted.
     pub(super) fn remember_url(&mut self, key: &str, url: &str) {
         self.evicted.remove(key);
@@ -345,7 +414,11 @@ impl Images {
                     touched.insert(key.as_ref().to_owned(), at_ms);
                 }
             }
-        } else if self.retries.is_resting(key) || self.evicted.contains(key) {
+        }
+        if (self.retries.is_resting(key)
+            && (found.is_none() || self.has_thumbnail_source(key.as_ref())))
+            || self.evicted.contains(key)
+        {
             self.misses.borrow_mut().push(key.as_ref().to_owned());
         }
         found
@@ -551,6 +624,42 @@ pub(crate) fn complete(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_retina_request_replaces_the_thumbnail_source_without_discarding_the_image() {
+        let mut images = Images::default();
+        let key = "attachment:42";
+        let small = "https://media.discordapp.net/attachments/example?width=160&height=90";
+        let mut large = "https://media.discordapp.net/attachments/example?width=320&height=180".to_owned();
+        let old = Arc::new(Image::empty());
+        images.remember_url(key, small);
+        images.insert(key.to_owned(), old.clone());
+
+        assert!(images.prefer_thumbnail(key, &mut large));
+        images.remember_url(key, &large);
+        assert!(Arc::ptr_eq(images.get(key).unwrap(), &old));
+        assert!(images.current_thumbnail(key, &large));
+        assert!(!images.current_thumbnail(key, small));
+
+        let mut reduced = small.to_owned();
+        assert!(!images.prefer_thumbnail(key, &mut reduced));
+        assert_eq!(reduced, large);
+
+        let mut refreshed = format!("{small}&ex=future&hm=new");
+        assert!(images.prefer_thumbnail(key, &mut refreshed));
+        assert_eq!(refreshed, format!("{large}&ex=future&hm=new"));
+        images.remember_url(key, &refreshed);
+        assert!(images.current_thumbnail(key, &refreshed));
+        assert!(!images.current_thumbnail(key, &large));
+        assert!(images.same_thumbnail(key, &large));
+
+        let mut replacement = "https://cdn.discordapp.com/attachments/other".to_owned();
+        assert!(images.prefer_thumbnail(key, &mut replacement));
+        images.remember_url(key, &replacement);
+        assert!(images.current_thumbnail(key, &replacement));
+        assert!(!images.same_thumbnail(key, &refreshed));
+    }
 
     fn failed_in_flight(retries: &mut Retries, key: &str, now: u64, jitter: f64) -> Option<Retry> {
         retries.failed(key, Failure::Transient, now, jitter)

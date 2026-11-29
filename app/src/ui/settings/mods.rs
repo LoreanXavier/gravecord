@@ -1279,7 +1279,7 @@ impl Root {
                 Ok(bytes) => {
                     let key = (*key).to_owned();
                     self.requested.insert(key.clone());
-                    self.update(crate::net::Update::Image { key, bytes }, cx);
+                    self.update(crate::net::Update::Image { key, bytes, source: None }, cx);
                     "image-file: delivered".to_owned()
                 }
                 Err(error) => format!("image-file: {error}"),
