@@ -3,8 +3,7 @@
 
 use super::{
     CAPTCHA_URL, Command, Error, HostEvent, Page, Placement, Px, RELAY_SCRIPT, Rgb, STILL_EVERY,
-    Shown, StillSlot, TRANSPARENT_STYLE_SCRIPT, Waker, WebHost, layout, page_url, relay_event,
-    serve_page,
+    Shown, StillSlot, TRANSPARENT_STYLE_SCRIPT, Waker, WebHost, layout, relay_event,
 };
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
@@ -89,7 +88,7 @@ struct Surface {
     wanted: bool,
     shown: Arc<Mutex<Shown>>,
     still: StillSlot,
-    captcha_html: Option<String>,
+    local_page: Option<(String, String)>,
 }
 
 fn profile_store_identifier(data_dir: &Path) -> [u8; 16] {
@@ -150,22 +149,26 @@ pub(super) fn start(
     if let Some(Rgb(r, g, b)) = background {
         builder = builder.with_background_color((r, g, b, 255));
     }
-    let captcha_html = match &page {
-        Page::Captcha { html, .. } => Some(html.clone()),
-        _ => None,
-    };
-    let ipc_url = match &page {
-        Page::Html(..) => Some(page_url()),
-        Page::Captcha { .. } => Some(CAPTCHA_URL.to_owned()),
-        _ => None,
-    };
+    let mut local_page = None;
     let captures_stills = matches!(&page, Page::Url { .. });
     builder = match page {
-        Page::Html(html, _) => serve_page(builder, html).with_initialization_script(RELAY_SCRIPT),
-        Page::Captcha { user_agent, .. } => match user_agent {
-            Some(user_agent) => builder.with_user_agent(user_agent),
-            None => builder,
-        },
+        Page::Html(html, _) => {
+            // Discord's Embedded App SDK accepts this origin. A unique path confines IPC to the
+            // supplied relay document, and its iframe sends only the origin as the referrer.
+            let url = format!(
+                "http://localhost:3333/__gravecord/activity/{}",
+                Uuid::new_v4()
+            );
+            local_page = Some((url, html));
+            builder.with_initialization_script(RELAY_SCRIPT)
+        }
+        Page::Captcha { html, user_agent } => {
+            local_page = Some((CAPTCHA_URL.to_owned(), html));
+            match user_agent {
+                Some(user_agent) => builder.with_user_agent(user_agent),
+                None => builder,
+            }
+        }
         Page::Site(url) => builder.with_url(url),
         Page::Url { url, referer } => {
             let mut headers = wry::http::HeaderMap::new();
@@ -179,7 +182,8 @@ pub(super) fn start(
                 .with_initialization_script(TRANSPARENT_STYLE_SCRIPT)
         }
     };
-    if let Some(ipc_url) = ipc_url {
+    if let Some((ipc_url, _)) = &local_page {
+        let ipc_url = ipc_url.clone();
         let ipc = sender.clone();
         builder = builder.with_ipc_handler(move |request| {
             if request.uri() == ipc_url.as_str()
@@ -195,8 +199,8 @@ pub(super) fn start(
         })
         .build_as_child(&clip)
         .map_err(|error| Error::Setup(error.to_string()))?;
-    if let Some(html) = &captcha_html {
-        load_captcha(&view, html)?;
+    if let Some((url, html)) = &local_page {
+        load_local_page(&view, url, html)?;
     }
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     SURFACES.with_borrow_mut(|surfaces| {
@@ -211,7 +215,7 @@ pub(super) fn start(
                 wanted: true,
                 shown: shown.clone(),
                 still: still.clone(),
-                captcha_html,
+                local_page,
             },
         );
     });
@@ -234,9 +238,9 @@ pub(super) fn start(
     })
 }
 
-fn load_captcha(view: &WebView, html: &str) -> Result<(), Error> {
-    let url = NSURL::URLWithString(&NSString::from_str(CAPTCHA_URL))
-        .ok_or_else(|| Error::Setup("invalid captcha address".into()))?;
+fn load_local_page(view: &WebView, url: &str, html: &str) -> Result<(), Error> {
+    let url = NSURL::URLWithString(&NSString::from_str(url))
+        .ok_or_else(|| Error::Setup("invalid local page address".into()))?;
     let request = NSURLRequest::requestWithURL(&url);
     // SAFETY: This is WebKit's public API for a supplied main resource, available since macOS 12.
     // The window and webview are used only on the AppKit main thread.
@@ -268,8 +272,8 @@ impl Surface {
                     let _ = self.view.evaluate_script(&script);
                 }
                 Ok(Command::Reload) => {
-                    if let Some(html) = &self.captcha_html {
-                        let _ = load_captcha(&self.view, html);
+                    if let Some((url, html)) = &self.local_page {
+                        let _ = load_local_page(&self.view, url, html);
                     } else {
                         let _ = self.view.reload();
                     }

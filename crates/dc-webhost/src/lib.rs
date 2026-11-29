@@ -32,12 +32,10 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-#[cfg(any(windows, target_os = "macos"))]
-use wry::WebViewBuilder;
 #[cfg(windows)]
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 #[cfg(windows)]
-use wry::{Rect, WebContext, WebView};
+use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 /// The relay page: frames the activity with the attributes the official client gives its iframe (358415 `em`) and
 /// passes messages both ways. Nothing else runs here; every decision is made in Rust.
@@ -341,10 +339,10 @@ Cache-Control: no-store",
 }
 
 /// The scheme the app's own pages are served under. WebView2 shows them at `https://gravecord-page.localhost/`.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 const PAGE_SCHEME: &str = "gravecord-page";
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 fn page_url() -> String {
     format!("{PAGE_SCHEME}://localhost/")
 }
@@ -353,11 +351,9 @@ fn page_url() -> String {
 ///
 /// Not `NavigateToString` (wry's `with_html`): a page loaded that way is `about:blank`, and wry drops every IPC
 /// message whose source address does not parse as a URI with a host, so nothing such a page posts ever arrives.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 fn serve_page(builder: WebViewBuilder<'_>, html: String) -> WebViewBuilder<'_> {
-    #[cfg(windows)]
     use wry::WebViewBuilderExtWindows;
-    #[cfg(windows)]
     let builder = builder.with_https_scheme(true);
     let html = Arc::new(html.into_bytes());
     builder
