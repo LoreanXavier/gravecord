@@ -11492,6 +11492,7 @@ dependencies = [
  "rand 0.9.5",
  "serde_json",
  "sha2",
+ "tempfile",
  "tungstenite",
  "url",
  "windows-sys 0.61.2",

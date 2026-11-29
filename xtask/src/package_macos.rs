@@ -1,7 +1,9 @@
 use crate::package;
-use anyhow::{Context, Result, bail};
-use std::path::Path;
-use std::process::Command;
+use anyhow::{Context, Result, bail, ensure};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 #[path = "../../app/src/notifications/macos_icon.rs"]
 mod macos_icon;
@@ -15,58 +17,164 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<()> {
         ["--debug"] => true,
         _ => bail!("usage: cargo xtask package-macos [--debug]"),
     };
-    let target = repo.join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()));
-    let mut build = Command::new("cargo");
-    build
-        .current_dir(repo)
-        .args(["build", "--locked", "-p", "gravecord", "--target-dir"])
-        .arg(&target);
-    if !debug {
-        build.arg("--release");
-    }
-    run_command(&mut build)?;
+    let binary = build_executable(repo, debug)?;
     let profile = if debug { "debug" } else { "release" };
-    let binary = target.join(profile).join("gravecord");
-    run_command(
-        Command::new("lipo")
-            .args(["-verify_arch", "arm64"])
-            .arg(&binary),
-    )?;
     let version = package::app_version(repo)?;
     let dist = package::dist_dir(repo).join("macos");
-    let staging = dist.join(format!("{profile}-{}", std::env::consts::ARCH));
-    let bundle = staging.join("gravecord.app");
-    if bundle.exists() {
-        std::fs::remove_dir_all(&bundle)?;
-    }
-    stage(repo, &bundle, &binary, &version)?;
+    fs::create_dir_all(&dist)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".gravecord-")
+        .tempdir_in(&dist)?;
+    let staged_bundle = staging.path().join("gravecord.app");
+    stage(repo, &staged_bundle, &binary, &version)?;
+    verify_architecture(&staged_bundle.join("Contents/MacOS/gravecord"))?;
     run_command(
         Command::new("codesign")
             .args(["--force", "--sign", "-"])
-            .arg(&bundle),
+            .arg(&staged_bundle),
     )?;
     run_command(
         Command::new("codesign")
-            .args(["--verify", "--strict"])
-            .arg(&bundle),
+            .args(["--verify", "--strict", "--deep"])
+            .arg(&staged_bundle),
     )?;
 
-    let archive = dist.join(format!(
-        "gravecord-{version}-{}-macos{}.zip",
-        std::env::consts::ARCH,
+    let archive_name = format!(
+        "gravecord-{version}-aarch64-macos{}.zip",
         if debug { "-debug" } else { "" }
-    ));
-    if archive.exists() {
-        std::fs::remove_file(&archive)?;
-    }
+    );
+    let staged_archive = staging.path().join(&archive_name);
     run_command(
         Command::new("ditto")
             .args(["-c", "-k", "--keepParent"])
-            .arg(&bundle)
-            .arg(&archive),
+            .arg(&staged_bundle)
+            .arg(&staged_archive),
     )?;
+    run_command(Command::new("unzip").arg("-tq").arg(&staged_archive))?;
+
+    // Keep the previous release usable if preparation fails or another packager is publishing.
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dist.join(".publish.lock"))?;
+    lock.lock()?;
+    let output_dir = dist.join(format!("{profile}-aarch64"));
+    fs::create_dir_all(&output_dir)?;
+    let bundle = output_dir.join("gravecord.app");
+    let archive = dist.join(&archive_name);
+    let backup = staging.path().join("previous.app");
+    if let Err(error) = publish(&staged_bundle, &staged_archive, &bundle, &archive, &backup) {
+        if backup.try_exists().unwrap_or(true) {
+            let recovered = staging.keep().join("previous.app");
+            return Err(error.context(format!(
+                "previous app bundle retained at {}",
+                recovered.display()
+            )));
+        }
+        return Err(error);
+    }
     println!("{}", bundle.display());
     println!("{}", archive.display());
+    Ok(())
+}
+
+fn build_executable(repo: &Path, debug: bool) -> Result<PathBuf> {
+    let mut build = Command::new("cargo");
+    build.current_dir(repo).args([
+        "build",
+        "--locked",
+        "-p",
+        "gravecord",
+        "--bin",
+        "gravecord",
+        "--message-format=json-render-diagnostics",
+    ]);
+    if !debug {
+        build.arg("--release");
+    }
+    let output = build
+        .stderr(Stdio::inherit())
+        .output()
+        .with_context(|| format!("could not run {build:?}"))?;
+    ensure!(
+        output.status.success(),
+        "{build:?} exited with {}",
+        output.status
+    );
+    executable_artifact(&output.stdout).context("Cargo did not report a gravecord executable")
+}
+
+fn executable_artifact(messages: &[u8]) -> Option<PathBuf> {
+    messages
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .filter(|message| {
+            message["reason"] == "compiler-artifact"
+                && message["target"]["name"] == "gravecord"
+                && message["target"]["kind"]
+                    .as_array()
+                    .is_some_and(|kind| kind.len() == 1 && kind[0] == "bin")
+        })
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+}
+
+fn verify_architecture(binary: &Path) -> Result<()> {
+    // Xcode 16.4 expects the input before the operation. An arm64 slice alone would allow a universal build.
+    let output = Command::new("xcrun")
+        .arg("lipo")
+        .arg(binary)
+        .arg("-archs")
+        .stderr(Stdio::inherit())
+        .output()
+        .context("could not inspect the staged executable with lipo")?;
+    ensure!(
+        output.status.success(),
+        "lipo exited with {}",
+        output.status
+    );
+    let arch = String::from_utf8(output.stdout)?;
+    ensure!(
+        arch.trim() == "arm64",
+        "expected an arm64 executable, got {:?}",
+        arch.trim()
+    );
+    Ok(())
+}
+
+fn publish(
+    staged_bundle: &Path,
+    staged_archive: &Path,
+    bundle: &Path,
+    archive: &Path,
+    backup: &Path,
+) -> Result<()> {
+    let had_bundle = match fs::rename(bundle, backup) {
+        Ok(()) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => return Err(error).context("could not set aside the previous app bundle"),
+    };
+    let mut published_bundle = false;
+    let result = (|| {
+        fs::rename(staged_bundle, bundle).context("could not publish the app bundle")?;
+        published_bundle = true;
+        fs::rename(staged_archive, archive).context("could not publish the ZIP archive")
+    })();
+    if let Err(error) = result {
+        let rollback = (|| -> std::io::Result<()> {
+            if published_bundle {
+                fs::rename(bundle, staged_bundle)?;
+            }
+            if had_bundle {
+                fs::rename(backup, bundle)?;
+            }
+            Ok(())
+        })();
+        return match rollback {
+            Ok(()) => Err(error),
+            Err(recovery) => Err(error.context(format!("publish rollback failed: {recovery}"))),
+        };
+    }
     Ok(())
 }
 
@@ -96,6 +204,56 @@ fn stage(repo: &Path, bundle: &Path, binary: &Path, version: &str) -> Result<()>
     );
     std::fs::remove_file(icon_png)?;
     converted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_executable_reported_for_explicit_targets() {
+        let artifacts = br#"
+{"reason":"compiler-artifact","target":{"name":"gravecord","kind":["lib"]},"executable":null}
+{"reason":"compiler-artifact","target":{"name":"helper","kind":["bin"]},"executable":"/target/debug/helper"}
+{"reason":"compiler-artifact","target":{"name":"gravecord","kind":["bin"]},"executable":"/target/aarch64-apple-darwin/debug/gravecord"}
+{"reason":"build-finished","success":true}
+"#;
+        assert_eq!(
+            executable_artifact(artifacts),
+            Some(PathBuf::from(
+                "/target/aarch64-apple-darwin/debug/gravecord"
+            ))
+        );
+    }
+
+    #[test]
+    fn archive_publish_failure_restores_the_previous_bundle() {
+        let scratch = tempfile::tempdir().unwrap();
+        let bundle = scratch.path().join("gravecord.app");
+        let archive = scratch.path().join("gravecord.zip");
+        let staged_bundle = scratch.path().join("staged.app");
+        let staged_archive = scratch.path().join("staged.zip");
+        let backup = scratch.path().join("previous.app");
+        fs::create_dir(&bundle).unwrap();
+        fs::create_dir(&staged_bundle).unwrap();
+        // A directory at the archive path prevents atomic replacement with a file.
+        fs::create_dir(&archive).unwrap();
+        fs::write(bundle.join("version"), "previous").unwrap();
+        fs::write(staged_bundle.join("version"), "new").unwrap();
+        fs::write(&staged_archive, "archive").unwrap();
+
+        assert!(publish(&staged_bundle, &staged_archive, &bundle, &archive, &backup).is_err());
+        assert_eq!(
+            fs::read_to_string(bundle.join("version")).unwrap(),
+            "previous"
+        );
+        assert_eq!(
+            fs::read_to_string(staged_bundle.join("version")).unwrap(),
+            "new"
+        );
+        assert!(archive.is_dir());
+        assert!(!backup.exists());
+    }
 }
 
 fn run_command(command: &mut Command) -> Result<()> {
