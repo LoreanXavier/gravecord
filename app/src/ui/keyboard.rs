@@ -587,7 +587,12 @@ pub(super) fn parse(bind: &str) -> Option<Combo> {
 impl Combo {
     pub fn matches(&self, keystroke: &Keystroke) -> bool {
         let held = &keystroke.modifiers;
-        if held.platform || held.function || held.control != self.ctrl || held.alt != self.alt {
+        let command_as_control = cfg!(target_os = "macos") && held.platform && !held.control;
+        if (held.platform && !command_as_control)
+            || held.function
+            || (held.control || command_as_control) != self.ctrl
+            || held.alt != self.alt
+        {
             return false;
         }
         let key = keystroke.key.as_str();

@@ -3,9 +3,15 @@
 //! frames it cannot use, one encode thread, a pacing gate before the readback so skipped frames cost nothing, and
 //! rate changes folded into the encode loop. Transport, encryption and the epoch handshakes are not part of this crate.
 
-use super::audio::{AudioCapture, AudioChunk};
-use super::capture::{Capture, Frame, stale_step};
-use super::{LocalSink, Settings, thumbnail_from};
+#[cfg(windows)]
+use super::audio::AudioCapture;
+use super::audio::AudioChunk;
+#[cfg(windows)]
+use super::capture::stale_step;
+use super::capture::{Capture, Frame};
+#[cfg(windows)]
+use super::thumbnail_from;
+use super::{LocalSink, Settings};
 use crate::convert::{Chroma, PixelOrder, Raw, SourceMeta, downscale_rgba, to_yuv420_vec};
 use crate::encode::{Backend, Config, Content, Encoder, Profile};
 use crate::{EncodedFrame, Error, Layout, Picture, Result, h264, rtp_ticks};
@@ -59,6 +65,7 @@ struct State {
 pub struct Worker {
     state: Arc<State>,
     thread: Option<JoinHandle<()>>,
+    #[cfg(windows)]
     _audio: Option<AudioCapture>,
 }
 
@@ -108,7 +115,14 @@ impl Worker {
             .name("dc-media-screen".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&worker, settings, video, &started_send)
+                    run(
+                        &worker,
+                        settings,
+                        video,
+                        #[cfg(target_os = "macos")]
+                        audio,
+                        &started_send,
+                    )
                 }))
                 .unwrap_or_else(|_| Err(Error::failed("screen worker panicked")));
                 if let Err(error) = result {
@@ -121,9 +135,10 @@ impl Worker {
                 worker.finished.store(true, Ordering::Release);
             })
             .map_err(|e| Error::failed(format!("screen worker could not start: {e}")))?;
-        let mut worker = Self {
+        let worker = Self {
             state,
             thread: Some(thread),
+            #[cfg(windows)]
             _audio: None,
         };
         match started.recv_timeout(START_TIMEOUT) {
@@ -136,26 +151,31 @@ impl Worker {
                 return Err(Error::failed("screen worker ended"));
             }
         }
-        if settings.audio {
-            let pid = match settings.source {
-                super::SourceId::Window(handle) => super::enumerate::window_pid(handle),
-                super::SourceId::Display(_) => None,
-            };
-            let own = std::process::id();
-            let started = match soundshare_target(pid, own) {
-                Some(pid) => AudioCapture::start_process(pid, audio),
-                None => AudioCapture::start(audio),
-            };
-            match started {
-                Ok(capture) => worker._audio = Some(capture),
-                Err(_) => {
-                    worker
-                        .state
-                        .soundshare_failed
-                        .store(true, Ordering::Release);
+        #[cfg(windows)]
+        let worker = {
+            let mut worker = worker;
+            if settings.audio {
+                let pid = match settings.source {
+                    super::SourceId::Window(handle) => super::enumerate::window_pid(handle),
+                    super::SourceId::Display(_) => None,
+                };
+                let own = std::process::id();
+                let started = match soundshare_target(pid, own) {
+                    Some(pid) => AudioCapture::start_process(pid, audio),
+                    None => AudioCapture::start(audio),
+                };
+                match started {
+                    Ok(capture) => worker._audio = Some(capture),
+                    Err(_) => {
+                        worker
+                            .state
+                            .soundshare_failed
+                            .store(true, Ordering::Release);
+                    }
                 }
             }
-        }
+            worker
+        };
         Ok(worker)
     }
 
@@ -242,8 +262,11 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.state.stop.store(true, Ordering::Release);
-        // Audio first: its thread calls back into user code.
-        self._audio = None;
+        #[cfg(windows)]
+        {
+            // Audio first: its thread calls back into user code.
+            self._audio = None;
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -253,6 +276,7 @@ impl Drop for Worker {
 /// Whose sound a share sends: for a shared window, only its process tree (the official `soundshareId`, the pid of
 /// the window's process from `getPidFromDesktopSource` in module 253400, used when it is above 1, module 754712);
 /// for a display (pid 1 in the official client) everything but this process tree. `None` means the whole machine.
+#[cfg(windows)]
 fn soundshare_target(window_pid: Option<u32>, own: u32) -> Option<u32> {
     window_pid.filter(|&pid| pid > 1 && pid != own)
 }
@@ -344,6 +368,7 @@ fn run(
     state: &Arc<State>,
     settings: Settings,
     mut video: impl FnMut(EncodedFrame),
+    #[cfg(target_os = "macos")] audio: impl FnMut(AudioChunk) + Send + 'static,
     started: &mpsc::SyncSender<Result<()>>,
 ) -> Result<()> {
     let _unthrottled = crate::throttle::Guard::acquire();
@@ -367,12 +392,12 @@ fn run(
         }
     };
     let closed = state.clone();
-    let on_closed = move || {
-        *closed.error.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some("The shared window or display was closed".into());
+    let set_closed = move |reason: String| {
+        *closed.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
         closed.stop.store(true, Ordering::Release);
     };
     // Dropped when this function returns, which removes the handlers before the channel goes away.
+    #[cfg(windows)]
     let capture = Capture::start(
         settings.source,
         settings.cursor,
@@ -380,8 +405,14 @@ fn run(
         &state.stop,
         want,
         deliver,
-        on_closed,
+        move || set_closed("The shared window or display was closed".into()),
     )?;
+    #[cfg(target_os = "macos")]
+    let (_capture, audio_failed) = Capture::start(settings, want, deliver, set_closed, audio)?;
+    #[cfg(target_os = "macos")]
+    state
+        .soundshare_failed
+        .store(audio_failed, Ordering::Release);
     let _ = started.try_send(Ok(()));
 
     let config = Config {
@@ -404,8 +435,8 @@ fn run(
     let mut last_at: Option<Duration> = None;
     let mut last_out: Option<Duration> = None;
     // The last fresh frame and the stale-source steps taken since.
-    let mut last_fresh = Instant::now();
-    let mut stale_taken = 0u32;
+    #[cfg(windows)]
+    let mut stale = (Instant::now(), 0);
 
     while !state.stop.load(Ordering::Acquire) {
         let timeout = if keyframe_wait.is_some() {
@@ -425,8 +456,10 @@ fn run(
                 // Allow the capture thread to read back the next cadence-admitted frame in parallel with YUV/encode.
                 state.pending.store(false, Ordering::Release);
                 keyframe_wait = None;
-                last_fresh = Instant::now();
-                stale_taken = 0;
+                #[cfg(windows)]
+                {
+                    stale = (Instant::now(), 0);
+                }
                 last_frame = Some(frame);
                 last_frame.as_mut()
             }
@@ -442,12 +475,15 @@ fn run(
                     )?;
                 }
                 // Held frames are skipped on purpose; only a source that stopped delivering is stale.
-                if state.held.load(Ordering::Acquire) {
-                    last_fresh = Instant::now();
-                } else if let Some(step) = stale_step(last_fresh.elapsed(), stale_taken) {
-                    tracing::debug!(?step, "screen share source is stale");
-                    capture.refresh(step);
-                    stale_taken += 1;
+                #[cfg(windows)]
+                {
+                    if state.held.load(Ordering::Acquire) {
+                        stale.0 = Instant::now();
+                    } else if let Some(step) = stale_step(stale.0.elapsed(), stale.1) {
+                        tracing::debug!(?step, "screen share source is stale");
+                        capture.refresh(step);
+                        stale.1 += 1;
+                    }
                 }
                 // A still desktop: repeat the last picture for a keyframe request or to keep the stream alive.
                 let wanted = state.keyframe.load(Ordering::Acquire);
@@ -666,6 +702,7 @@ impl ShareStats {
 }
 
 /// One picture of `source`, for the picker: a single capture frame cut down to fit `max_width` x `max_height`.
+#[cfg(windows)]
 pub(super) fn thumbnail(
     source: super::SourceId,
     max_width: u32,
@@ -770,6 +807,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn soundshare_follows_the_shared_window_s_process() {
         assert_eq!(soundshare_target(Some(4242), 100), Some(4242));
         // A display share, a window without a known process, or one of ours: the whole machine minus this process.

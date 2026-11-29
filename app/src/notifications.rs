@@ -2,12 +2,13 @@
 use crate::{net::Update, storage};
 use dc_state::Id;
 use serde_json::{Value, json};
-use std::sync::{
-    Mutex, OnceLock,
-    mpsc::{SyncSender, sync_channel},
-};
+#[cfg(not(target_os = "macos"))]
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
+#[cfg(target_os = "macos")]
+use tokio::sync::mpsc::{Sender as SyncSender, channel as sync_channel};
 
 pub enum SoundAction {
     Play,
@@ -52,6 +53,8 @@ impl SoundThrottle {
 mod app_id;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 #[cfg(windows)]
 pub(crate) mod native_icon;
 #[cfg(windows)]
@@ -96,6 +99,8 @@ pub fn refresh_window_icons(window: &gpui::Window) {
     }
     #[cfg(windows)]
     window_hook::refresh_icons(window);
+    #[cfg(target_os = "macos")]
+    macos::refresh_icon();
     #[cfg(not(windows))]
     let _ = window;
 }
@@ -106,7 +111,11 @@ pub fn restore_window(window: &gpui::Window) {
     }
     #[cfg(windows)]
     window_hook::restore(window);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if let Some(window) = macos::native_window(window) {
+        macos::restore(&window);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     window.activate_window();
 }
 
@@ -135,6 +144,13 @@ pub struct Runtime {
     binding: Option<window_hook::Binding>,
     #[cfg(windows)]
     taskbar_generation: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(target_os = "macos")]
+    pending: Option<(
+        tokio::sync::mpsc::Receiver<Command>,
+        UnboundedSender<Update>,
+    )>,
+    #[cfg(target_os = "macos")]
+    _worker: Option<gpui::Task<()>>,
 }
 impl Runtime {
     pub fn new(updates: UnboundedSender<Update>) -> Self {
@@ -150,6 +166,10 @@ impl Runtime {
                 binding: None,
                 #[cfg(windows)]
                 taskbar_generation,
+                #[cfg(target_os = "macos")]
+                pending: None,
+                #[cfg(target_os = "macos")]
+                _worker: None,
             };
         }
         let (sender, receiver) = sync_channel(20);
@@ -185,7 +205,7 @@ impl Runtime {
                 badge: None,
             };
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let _ = (receiver, updates);
         Self {
             sender: Some(sender),
@@ -195,9 +215,13 @@ impl Runtime {
             binding: None,
             #[cfg(windows)]
             taskbar_generation,
+            #[cfg(target_os = "macos")]
+            pending: Some((receiver, updates)),
+            #[cfg(target_os = "macos")]
+            _worker: None,
         }
     }
-    pub fn attach(&mut self, window: &gpui::Window) {
+    pub fn attach(&mut self, window: &gpui::Window, _cx: &gpui::App) {
         if self.capture {
             return;
         }
@@ -214,6 +238,10 @@ impl Runtime {
         }
         #[cfg(not(windows))]
         let _ = window;
+        #[cfg(target_os = "macos")]
+        if let Some((commands, updates)) = self.pending.take() {
+            self._worker = Some(macos::start(_cx, commands, updates));
+        }
     }
     pub fn badge(&mut self, count: i64) {
         let set = crate::branding::selected();
@@ -263,6 +291,15 @@ impl Runtime {
         }
         if let Some(sender) = &self.sender {
             let _ = sender.try_send(Command::Clear(channel));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if self._worker.take().is_some() {
+            macos::clear_badge();
         }
     }
 }

@@ -18,6 +18,10 @@ rav1d.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+# The published rav1d 1.1.0 source is missing the ARM assembly offset header.
+[target.'cfg(any(target_arch = "x86", target_arch = "x86_64"))'.dependencies]
+rav1d = { workspace = true, features = ["asm"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
 windows = { version = "0.62", features = [

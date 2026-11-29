@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 /// `Constants.APP_PROTOCOL`.
 pub const PROTOCOL: &str = "discord";
 
+#[cfg(target_os = "macos")]
+pub const BUNDLE_ID: &str = "com.gravecord.app";
+
 /// Hosts whose links the app opens itself (`isDiscordHostname` for the web app's own address).
 const WEB_HOSTS: [&str; 4] = [
     "discord.com",
@@ -459,7 +462,7 @@ pub fn register_protocol() -> std::io::Result<()> {
 
 /// The desktop entry that hands `<protocol>://` links to `exe` on Linux: what a package's `.desktop` file declares
 /// (`MimeType=x-scheme-handler/<protocol>`), with the same `--url -- <link>` arguments as the Windows command.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn desktop_entry(protocol: &str, exe: &Path) -> String {
     let dir = exe.parent().unwrap_or(Path::new(""));
     format!(
@@ -472,13 +475,13 @@ pub fn desktop_entry(protocol: &str, exe: &Path) -> String {
 }
 
 /// The desktop entry's file name under `applications`.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub const DESKTOP_FILE: &str = "gravecord.desktop";
 
 /// Writes [`desktop_entry`] for the running executable to `$XDG_DATA_HOME/applications` (else
 /// `~/.local/share/applications`) and makes it the handler of the scheme with `xdg-mime`. Never called from a capture
 /// run or a test.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn register_protocol() -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let data = std::env::var_os("XDG_DATA_HOME")
@@ -498,6 +501,60 @@ pub fn register_protocol() -> std::io::Result<()> {
         .arg(&dir)
         .status();
     Ok(())
+}
+
+/// The packaged application declares its scheme in Info.plist. This explicit command sets it as the user's default.
+#[cfg(target_os = "macos")]
+pub fn register_protocol() -> std::io::Result<()> {
+    use objc2::rc::Retained;
+    use objc2_foundation::{NSBundle, NSString};
+    use std::ffi::c_void;
+
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn LSRegisterURL(url: *const c_void, update: u8) -> i32;
+        fn LSSetDefaultHandlerForURLScheme(scheme: *const c_void, handler: *const c_void) -> i32;
+    }
+
+    let bundle = NSBundle::mainBundle();
+    let id = NSString::from_str(BUNDLE_ID);
+    if bundle.bundleIdentifier().as_deref() != Some(&*id) {
+        return Err(std::io::Error::other(
+            "run from the Gravecord.app bundle to register a URL scheme",
+        ));
+    }
+    let url = bundle.bundleURL();
+    let scheme = NSString::from_str(PROTOCOL);
+    // NSURL/NSString and CFURL/CFString are toll-free bridged. The arguments stay retained for both calls.
+    let mut status = unsafe { LSRegisterURL(Retained::as_ptr(&url).cast(), 1) };
+    if status == 0 {
+        status = unsafe {
+            LSSetDefaultHandlerForURLScheme(
+                Retained::as_ptr(&scheme).cast(),
+                Retained::as_ptr(&id).cast(),
+            )
+        };
+    }
+    if status != 0 {
+        return Err(std::io::Error::other(format!(
+            "Launch Services returned {status}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn setup_macos(app: &gpui::Application) -> tokio::sync::mpsc::Receiver<String> {
+    let (sender, receiver) = tokio::sync::mpsc::channel(16);
+    // GPUI receives Launch Services' URLs even if they arrive before the first window is created.
+    app.on_open_urls(move |urls| {
+        for url in urls {
+            if url.len() <= MAX_LINK && parse_protocol(&url).is_some() {
+                let _ = sender.try_send(url);
+            }
+        }
+    });
+    receiver
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -794,7 +851,7 @@ mod tests {
         assert_eq!(url_from_args(args(&["g.exe", "--start-minimized"])), None);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn the_desktop_entry_hands_the_scheme_to_the_executable() {
         let entry = desktop_entry("discord", Path::new("/opt/gravecord/gravecord"));

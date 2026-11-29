@@ -6,7 +6,7 @@
 //! editor and the toast are in `ui::clips`. What follows module 489496 `yd` (the save), module 419490 (the store's counters and its handling of
 //! `CLIPS_SAVE_CLIP_*` and `CLIPS_LOAD_DIRECTORY_SUCCESS`) and module 596339 (the keybind).
 use super::*;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::net::Update;
 use dc_clips::{Clip, ClipMetadata, SnapshotError, SourceInfo};
 use dc_voice::sound::Output;
@@ -64,20 +64,20 @@ pub(in crate::ui) struct Engine {
     pub last_error: Option<String>,
     /// The account is listed for Clips (Nitro): the settings the recorder gets depend on it.
     listed: std::cell::Cell<bool>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     hook: Option<dc_hotkey::Hook>,
     /// What the engine did, newest last: dispatches, sounds and the texts of the notifications.
     pub trace: Vec<String>,
     /// `getVisibleGame()` with its `windowHandle`: the game the decoupled path records.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub game: Option<crate::clips_capture::Game>,
     /// The running capture of that game.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub capture: Option<crate::clips_capture::GameCapture>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub capture_starting: bool,
     /// What the capture runs with, so a change of the page's quality restarts it: height, frame rate, percent.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub capture_quality: Option<(u32, u32, u32)>,
     /// The one-second loop that keeps the capture in step with the game, the settings and the stream runs.
     pub ticking: bool,
@@ -86,12 +86,12 @@ pub(in crate::ui) struct Engine {
     /// The Quick Bar state and picture cache (`ui::clips`).
     pub ui: crate::ui::clips::State,
     /// When the visible game became the visible one, and how long it is left alone before its window is captured.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub game_since: Option<std::time::Instant>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub game_delay: Duration,
     /// When each running game's process was first detected (`RUNNING_GAMES_CHANGE` `added`), by pid.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub detected: std::collections::HashMap<u32, std::time::Instant>,
 }
 
@@ -221,7 +221,7 @@ impl Root {
     }
 
     /// The game the decoupled path records changed (`getVisibleGame()`): `None` when there is none or it has no window.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(in crate::ui) fn clips_game_changed(
         &mut self,
         game: Option<crate::clips_capture::Game>,
@@ -281,7 +281,7 @@ impl Root {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
                     .update(cx, |this, cx| {
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "macos"))]
                         this.clips_sync_capture(cx);
                         this.clips_ui_tick(cx);
                     })
@@ -298,7 +298,7 @@ impl Root {
     /// window and no stream of ours feeds the buffer, the game's window is captured with the page's quality. It stops
     /// when the game goes, Clipping is turned off, a stream takes the buffer (its sender feeds the same clips: one
     /// capture serves both) or the quality changes (it restarts).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(in crate::ui) fn clips_sync_capture(&mut self, cx: &mut Context<Self>) {
         self.clips_sync_engine();
         let quality = &self.clips.store.settings.clips_quality;
@@ -415,7 +415,7 @@ impl Root {
         self.clips_sync_engine();
         let application_id = match source_id {
             dc_media::screen::SourceId::Window(hwnd) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 {
                     self.clips
                         .engine
@@ -441,7 +441,7 @@ impl Root {
                                 .and_then(|game| game.id.clone())
                         })
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "macos")))]
                 {
                     let _ = hwnd;
                     self.detect
@@ -508,7 +508,7 @@ impl Root {
             && !self.clips.recording
             && self.clips_enabled()
             && !self.clips.keybind.is_empty();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             if !wanted {
                 if let Some(hook) = self.clips.engine.hook.take() {
@@ -532,7 +532,7 @@ impl Root {
                 }
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = wanted;
     }
 
@@ -559,9 +559,9 @@ impl Root {
         // The native module is part of this client, so it is always loaded. A source: the account is clipping and
         // streaming (`F`), or clipping with a visible game whose window is being captured (`B`).
         let streaming = self.own_stream_active();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let decoupled = self.clips.engine.game.is_some() && self.clips.engine.capture.is_some();
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let decoupled = false;
         if !self.clips_enabled() || !(streaming || decoupled) {
             return noop(self, NoOp::NoEligibleSource);

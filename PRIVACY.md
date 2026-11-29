@@ -9,8 +9,7 @@ code of this repository. If you find something this page does not mention, pleas
   sent to the project or to anyone working on it, so there is nothing for us to collect, keep or sell.
 - **Discord gets what the official app sends it, minus the background analytics.** Your messages, actions and
   presence go to Discord, because that is how Discord works.
-- **Your token stays between your PC and Discord.** It is kept in Windows Credential Manager and sent only to
-  Discord.
+- **Your token stays between your computer and Discord.** Windows Credential Manager or macOS Keychain stores it.
 - **Other sites get none of your Discord identity.** The requests gravecord makes to hosts that are not Discord's
   carry no token, no client information, no language or time zone and no Discord referer. They see your IP address
   and what was asked for. The Spotify connection that keeps Discord's origin, and the web view players that send
@@ -74,7 +73,7 @@ which opens GitHub's issue form.
 - an advertising or tracking service
 
 This page covers the connections gravecord's own code makes. Pages shown inside a web view (the Spotify and
-video players, the captcha, Activities) run in Microsoft's WebView2 and behave as those pages do in a browser,
+video players, the captcha, Activities) run in WebView2 on Windows or WKWebView on macOS,
 including whatever they load themselves.
 
 Noise suppression (DeepFilterNet) runs on your PC with its model built in, and downloads nothing.
@@ -144,21 +143,20 @@ metrics and crash reports.
 ## Your token
 
 - **Where it is kept:**
-  - In Windows Credential Manager, under the name `gravecord`.
-  - Windows encrypts it for your Windows account, so it is tied to that account.
+  - In Windows Credential Manager or macOS Keychain, under the service name `gravecord`.
   - gravecord never writes it to a settings file, cache, log or backup.
-  - With Switch Accounts, each account's token gets its own Credential Manager entry.
+  - Switch Accounts uses a separate entry for each account.
 - **Where it is sent:**
   - only to Discord, in the requests that need it and when connecting to the gateway
   - never with picture or file downloads, never to plugin services, and never to GitHub
-- **Who can read it:** like any saved Windows credential, programs running under your own Windows account can read
-  it. That is also true of the official app's saved login. Don't run programs you don't trust.
-- **Logging out** removes the saved login from Credential Manager. An account kept in Switch Accounts keeps its own
+- **Who can read it:** the operating system controls access to saved login credentials.
+- **Logging out** removes the saved login from the operating system's credential store. An account kept in Switch Accounts keeps its own
   entry until you remove that account from the list.
 
 ## What stays on your PC
 
-Everything below is in `%LOCALAPPDATA%\gravecord` and is never uploaded unless the table says so.
+The client stores this data in `%LOCALAPPDATA%\gravecord` on Windows and in
+`~/Library/Application Support/gravecord` on macOS. The table identifies uploads.
 
 | What | Contents |
 | - | - |

@@ -2,12 +2,14 @@
 use crate::{branding::IconSet, net::Update};
 use tokio::sync::mpsc::UnboundedSender;
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
 /// Whether this platform has a tray icon. Without one the window is never hidden to it: closing the main window quits
 /// and `--start-minimized` opens the window as usual.
-pub const AVAILABLE: bool = cfg!(windows);
+pub const AVAILABLE: bool = cfg!(any(windows, target_os = "macos"));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Voice {
@@ -184,7 +186,7 @@ impl State {
 }
 
 /// Wait before attaching again after the window could not be hooked.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const ATTACH_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub struct Runtime {
@@ -193,45 +195,54 @@ pub struct Runtime {
     observed: Option<State>,
     #[cfg(windows)]
     binding: Option<windows::Binding>,
+    #[cfg(target_os = "macos")]
+    binding: Option<macos::Binding>,
     /// When a failed attach may be tried again; `attach` is called from render and must not retry every frame.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     attach_after: Option<std::time::Instant>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     sender: UnboundedSender<Update>,
 }
 impl Runtime {
     pub fn new(sender: UnboundedSender<Update>) -> Self {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = sender;
         Self {
             capture: crate::storage::is_capture_run(),
             state: State::default(),
             observed: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             binding: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             attach_after: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             sender,
         }
     }
-    pub fn attach(&mut self, window: &gpui::Window) {
+    pub fn attach(&mut self, window: &gpui::Window, _cx: &gpui::App) {
         if self.capture {
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.binding.is_none()
             && self
                 .attach_after
                 .is_none_or(|after| std::time::Instant::now() >= after)
         {
-            self.binding = windows::Binding::new(window, self.sender.clone(), self.state);
+            #[cfg(windows)]
+            {
+                self.binding = windows::Binding::new(window, self.sender.clone(), self.state);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                self.binding = macos::Binding::new(window, _cx, self.sender.clone(), self.state);
+            }
             self.attach_after = self
                 .binding
                 .is_none()
                 .then(|| std::time::Instant::now() + ATTACH_RETRY);
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = window;
     }
     #[cfg_attr(not(windows), allow(clippy::needless_return))]
@@ -244,7 +255,7 @@ impl Runtime {
             }
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(binding) = &self.binding {
             binding.refresh(state);
         }

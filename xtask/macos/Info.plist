@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>gravecord</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.gravecord.app</string>
+    <key>CFBundleExecutable</key>
+    <string>gravecord</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>__VERSION__</string>
+    <key>CFBundleVersion</key>
+    <string>__VERSION__</string>
+    <key>CFBundleIconFile</key>
+    <string>gravecord.icns</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>15.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.social-networking</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLName</key>
+            <string>com.gravecord.app.discord</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>discord</string>
+            </array>
+        </dict>
+    </array>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>gravecord uses your microphone during voice calls, microphone tests, and clips that include your voice.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>gravecord uses your camera when you turn it on in a call or preview it in settings.</string>
+    <key>NSCameraUseContinuityCameraDeviceType</key>
+    <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>gravecord captures system audio when you share a screen or window with sound.</string>
+</dict>
+</plist>

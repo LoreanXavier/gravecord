@@ -7,7 +7,7 @@
 <a href="https://www.patreon.com/loreanxavier"><img src="https://img.shields.io/badge/Support%20gravecord%20on%20Patreon-F96854?style=for-the-badge&logo=patreon&logoColor=white" alt="Support gravecord on Patreon"></a>
 
 ![Status](https://img.shields.io/badge/status-pre--1.0-e0a030?style=for-the-badge)
-![Platform](https://img.shields.io/badge/platform-Windows-5865F2?style=for-the-badge&logo=windows&logoColor=white)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Apple%20Silicon-5865F2?style=for-the-badge)
 ![Built with](https://img.shields.io/badge/Rust%20%2B%20GPUI-2b2b2b?style=for-the-badge&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-2b2b2b?style=for-the-badge)
 
@@ -23,9 +23,8 @@
 
 ## What it is
 
-The official Discord desktop app is a web application inside Electron. gravecord rebuilds that client as one native
-Windows program. It is Rust throughout and drawn on the GPU with [GPUI](https://github.com/zed-industries/zed), the UI
-framework of the Zed editor. No web page sits behind the interface.
+gravecord is a native Rust app for Windows and Apple Silicon Macs. It draws the interface on the GPU with
+[GPUI](https://github.com/zed-industries/zed), the UI framework of the Zed editor.
 
 The goal is not a Discord-like app with its own ideas. Each screen is meant to match a pinned official build (desktop
 1.0.9267, web build 667580), and each control is meant to do what it does there:
@@ -33,8 +32,7 @@ The goal is not a Discord-like app with its own ideas. Each screen is meant to m
 - **Pixel by pixel:** screens are compared element by element against captures of that build.
 - **Same behaviour:** stores, actions, routes and strings keep their official names and come from that build.
 
-Web content that has to stay web content (Activities, the captcha, embedded video players) runs in a separate
-WebView2 host. Everything else is native.
+Activities, captcha and embedded video run in WebView2 on Windows and WKWebView on macOS.
 
 ## Your account and your data
 
@@ -64,8 +62,8 @@ analytics service, so there is nothing of yours that we receive, keep or could s
   - What the official app's protocol also sends: the experiments request before login, gateway heartbeats that say
     whether the app is in use, and which GIF you picked from the picker. [PRIVACY.md](PRIVACY.md) lists them.
 - **Your token:**
-  - **Where it is kept:** in Windows Credential Manager, encrypted by Windows for your user account. It is never
-    kept in gravecord's own files, logs or backups.
+  - **Where it is kept:** Windows Credential Manager or macOS Keychain. Tokens are excluded from gravecord files,
+    logs and backups on both platforms.
   - **Where it goes:** only to Discord. Picture and file downloads, plugin services and update checks never carry it.
 - **Plugins:**
   - Every plugin is off until you turn it on, except MessageClickActions, which talks only to Discord.
@@ -439,7 +437,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 
 ## Status
 
-gravecord is **pre-1.0 and Windows only**. 0.3.0 is its first public release.
+gravecord is **pre-1.0**. This fork adds macOS 15 and later on Apple Silicon.
 
 - **Parity:** no screen is formally green yet. Pixel differences and layout probes are measured per screen; matching
   probes alone do not count as full parity.
@@ -460,7 +458,8 @@ gravecord is **pre-1.0 and Windows only**. 0.3.0 is its first public release.
 - **Other UI:**
   - Deep links for invites, gifts and templates are recognised but open nothing yet.
   - There is no screen reader support yet.
-- **Platforms:** macOS and Linux are not supported.
+- **macOS:** Game Overlay, automatic updates and security-key or passkey sign-in are currently Windows features.
+  Sign in on macOS with a password or QR code. Linux support is experimental.
 
 ## Screenshots
 
@@ -526,13 +525,23 @@ Developer and Log Out:
 - A tray icon with voice indicators and a manual update check.
 - Taskbar badges and flashing, and Windows notifications.
 - One instance at a time, and spellcheck.
-- The login token is kept in Windows Credential Manager, never in a file.
+- Windows Credential Manager and macOS Keychain store sign-in tokens.
 - Branding: Gravecord artwork by default, with an Original option under Settings > Appearance. The executable and
   installer keep the Gravecord icon.
 
 ## Install
 
-### Installer
+### macOS
+
+Use the arm64 build from a successful [Apple Silicon macOS workflow](https://github.com/MagiqueDeveloper/gravecord/actions/workflows/macos.yml)
+or [build it from source](#apple-silicon-macos). Extract the ZIP and move `gravecord.app` into Applications.
+The build is ad hoc signed. A copy downloaded from GitHub may require approval in System Settings under
+Privacy & Security before the first launch.
+
+Settings and caches are in `~/Library/Application Support/gravecord`. macOS asks for access when you first use
+the microphone, camera, screen sharing or system-wide keybinds. You can manage access in Privacy & Security.
+
+### Windows installer
 
 1. Download `gravecord-setup.exe` from the repository's
    [Releases](https://github.com/LoreanXavier/gravecord/releases) page.
@@ -589,12 +598,11 @@ official releases, and the official builds will refuse theirs.
 
 ## Building from source
 
-**Requirements**
+**Windows requirements**
 
 - Windows, x64.
 - Git.
-- Rust through `rustup`. The toolchain is pinned in `rust-toolchain.toml` (1.98.1, `x86_64-pc-windows-msvc`, with
-  rustfmt and clippy); rustup installs it on the first build.
+- Rust through `rustup`. The repository pins the native Rust 1.98.1 toolchain with rustfmt and clippy.
 - The MSVC build tools (Visual Studio Build Tools with the C++ workload), as Zed's Windows build requires.
 - For BoringSSL, which the connections to Discord are built on: CMake, NASM and LLVM (for `libclang`; set
   `LIBCLANG_PATH` to its `bin` folder if it is not on `PATH`). CMake picks the wrong runtime settings for a NASM
@@ -622,6 +630,21 @@ cargo build --release -p gravecord
 
 Run `target\release\gravecord.exe` from the repository root, so it finds `app\assets`.
 
+### Apple Silicon macOS
+
+Use macOS 15 or later, full Xcode with the Metal Toolchain selected, Git, Rust through `rustup`, and CMake.
+Prepare the pinned GPUI checkout above, then run:
+
+```bash
+export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+export GRAVECORD_DIST_DIR="$PWD/target/artifacts"
+cargo xtask package-macos
+open "$GRAVECORD_DIST_DIR/macos/release-aarch64/gravecord.app"
+```
+
+The package command produces an arm64 `.app` and ZIP. Add `--debug` to package a debug build. Run the app bundle
+for macOS integration including Launch Services links, media permissions and start at login.
+
 **Linux (experimental, [#2](https://github.com/LoreanXavier/gravecord/issues/2))**
 
 The workspace builds on x86_64 Linux and the app has run there under X11; Wayland and Vulkan rendering, which gpui
@@ -633,11 +656,10 @@ available there yet. On Ubuntu 24.04:
 sudo apt-get install build-essential clang libclang-dev cmake nasm pkg-config libxkbcommon-dev \
   libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libvulkan-dev libasound2-dev libdbus-1-dev \
   libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev libglib2.0-dev libspeechd-dev
-RUSTUP_TOOLCHAIN=1.98.1 cargo build --release -p gravecord
+cargo build --release -p gravecord
 ```
 
-`rust-toolchain.toml` names the Windows toolchain, so `RUSTUP_TOOLCHAIN=1.98.1` picks the same Rust release for
-Linux. `cargo xtask package-linux` writes a tarball (the binary, `app/assets`, a desktop entry and `install.sh`)
+`cargo xtask package-linux` writes a tarball (the binary, `app/assets`, a desktop entry and `install.sh`)
 to `gravecord-dist/linux`. The sign-in token is kept in the Secret Service (GNOME Keyring, KWallet); without one it
 is kept in a file only the user can read.
 
@@ -646,6 +668,7 @@ is kept in a file only the user can read.
 | command | what it does |
 | - | - |
 | `package` | Builds the installer `gravecord-setup.exe` and a portable folder in `gravecord-dist` next to the repository. `--channel nightly` builds a tester build. |
+| `package-macos` | Builds and ad hoc signs an Apple Silicon app bundle and archives it as a ZIP. |
 | `parity [--screen X]` | Layout-tree and pixel comparison of a screen against the official captures. |
 | `drift` | Re-captures screens and compares them with the official ones. |
 | `plugins-off` | Proves that the app with its plugins off matches the app without plugin code. |

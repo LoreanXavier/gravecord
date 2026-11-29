@@ -21,8 +21,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod format;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "macos")]
+use mac as platform;
+#[cfg(windows)]
+use windows as platform;
 
 pub const WIDTH: usize = 640;
 pub const HEIGHT: usize = 480;
@@ -45,7 +51,7 @@ pub const NOT_FOUND: &str = "No camera was detected";
 /// How long [`Camera::start`] waits for the device to open before giving up.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// A capture device. `id` goes back into [`Camera::start`]; it is `mf:<symbolic link>` or `dshow:<moniker>`.
+/// A capture device. Pass its platform-specific `id` to [`Camera::start`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CameraDevice {
     pub id: String,
@@ -64,6 +70,8 @@ pub struct CameraFrame {
 pub(crate) enum DeviceRef<'a> {
     MediaFoundation(&'a str),
     DirectShow(&'a str),
+    #[cfg(target_os = "macos")]
+    AvFoundation(&'a str),
 }
 
 const MAX_ID_BYTES: usize = 4096;
@@ -74,6 +82,10 @@ pub(crate) fn parse_device_id(id: &str) -> Result<DeviceRef<'_>> {
         return Err(Error::invalid(
             "camera device id is too long or holds a NUL",
         ));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(rest) = id.strip_prefix("avf:").filter(|rest| !rest.is_empty()) {
+        return Ok(DeviceRef::AvFoundation(rest));
     }
     if let Some(rest) = id.strip_prefix("mf:").filter(|rest| !rest.is_empty()) {
         Ok(DeviceRef::MediaFoundation(rest))
@@ -86,14 +98,13 @@ pub(crate) fn parse_device_id(id: &str) -> Result<DeviceRef<'_>> {
     }
 }
 
-/// Lists capture devices (Media Foundation first, then DirectShow-only ones such as virtual cameras). Enumeration never
-/// opens a capture stream.
+/// Lists capture devices without opening a capture stream.
 pub fn devices() -> Result<Vec<CameraDevice>> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        windows::devices()
+        platform::devices()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     Err(Error::Unsupported("camera capture"))
 }
 
@@ -127,7 +138,7 @@ impl Camera {
         if let Some(id) = device_id {
             parse_device_id(id)?;
         }
-        if !cfg!(windows) {
+        if !cfg!(any(windows, target_os = "macos")) {
             return Err(Error::Unsupported("camera capture"));
         }
         let state = Arc::new(State::default());
@@ -351,7 +362,7 @@ impl Pipeline {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn run(
     state: &State,
     device: Option<&str>,
@@ -360,7 +371,7 @@ fn run(
 ) -> Result<()> {
     let mut pipeline = Pipeline::new()?;
     let device = device.map(parse_device_id).transpose()?;
-    windows::run(
+    platform::run(
         &state.stop,
         device,
         &mut || {
@@ -379,7 +390,7 @@ fn run(
     )
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn run(
     _state: &State,
     _device: Option<&str>,

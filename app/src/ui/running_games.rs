@@ -58,7 +58,7 @@ pub(super) struct Games {
     menu: RefCell<Option<String>>,
     /// The name inputs of games that are not in the database, by game key.
     editors: RefCell<HashMap<String, NameInput>>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pending_window_pid: Option<u32>,
 }
 
@@ -93,7 +93,7 @@ impl Games {
             connected: false,
             menu: RefCell::new(None),
             editors: RefCell::new(HashMap::new()),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             pending_window_pid: None,
         }
     }
@@ -272,7 +272,7 @@ impl Root {
     pub(in crate::ui) fn detect_changed(&mut self, cx: &mut Context<Self>) {
         self.persist_detect_store();
         // The clip path records the visible game's window (module 489496: `getVisibleGame()?.windowHandle`).
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             // When each running game was first seen: a newly added game's clips wait from then (module 516130).
             let now = std::time::Instant::now();
@@ -289,7 +289,7 @@ impl Root {
                 detected.entry(pid).or_insert(now);
             }
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if !self.clips.engine.test_game {
             let resolve = |game: &Game| {
                 let pid = game.pid?;

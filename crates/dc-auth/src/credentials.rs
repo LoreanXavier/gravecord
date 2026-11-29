@@ -1,5 +1,5 @@
-//! The OS credential store holds the login token. Windows Credential Manager, generic credentials; on Linux the Secret
-//! Service, or a sealed file when the session has none (`credentials/linux.rs`).
+//! The OS credential store holds the login token. Windows uses Credential Manager, macOS uses Keychain, and Linux
+//! uses the Secret Service or a sealed file when the session has none (`credentials/linux.rs`).
 //!
 //! Adapted from Serein (MIT OR Apache-2.0): `apps/desktop/src/credentials.rs` and `crates/platform/src/login_keyring.rs`.
 //! Kept from there: one worker thread orders every read, write and delete, each waits at most five seconds, a late
@@ -257,7 +257,39 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as native;
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod native {
+    use super::CredentialError;
+    use security_framework::passwords::{
+        delete_generic_password, get_generic_password, set_generic_password,
+    };
+
+    // errSecItemNotFound from Security/SecBase.h.
+    const ITEM_NOT_FOUND: i32 = -25300;
+    const ACCOUNT: &str = "gravecord";
+
+    pub fn read(target: &str) -> Result<Option<Vec<u8>>, CredentialError> {
+        match get_generic_password(target, ACCOUNT) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
+            Err(_) => Err(CredentialError::Unavailable),
+        }
+    }
+
+    pub fn write(target: &str, secret: &[u8]) -> Result<(), CredentialError> {
+        set_generic_password(target, ACCOUNT, secret).map_err(|_| CredentialError::Unavailable)
+    }
+
+    pub fn delete(target: &str) -> Result<(), CredentialError> {
+        match delete_generic_password(target, ACCOUNT) {
+            Ok(()) => Ok(()),
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
+            Err(_) => Err(CredentialError::Unavailable),
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod native {
     use super::CredentialError;
 
@@ -347,10 +379,11 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    /// Real Credential Manager round trip under a test-only service name, deleted at the end.
-    #[cfg(windows)]
+    /// Real credential store round trip under a test-only service name, deleted at the end.
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn credential_manager_round_trip() {
+    #[cfg_attr(target_os = "macos", ignore = "requires an unlocked login Keychain")]
+    fn native_store_round_trip() {
         let service = format!("gravecord-test-{}", std::process::id());
         let store = Store::new(service);
         let name = account_entry("test-entry");

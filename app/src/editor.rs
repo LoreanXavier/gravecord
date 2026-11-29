@@ -874,15 +874,20 @@ impl Editor {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
-        let (control, shift) = (stroke.modifiers.control, stroke.modifiers.shift);
+        let modifiers = stroke.modifiers;
+        let shortcut = modifiers.secondary(cx);
+        let mac = cx.platform_info().is_mac();
+        let word = if mac { modifiers.alt } else { modifiers.control };
+        let line = mac && modifiers.platform;
+        let shift = modifiers.shift;
         // While the input method composes, it owns these keys.
         if self.buffer.marked().is_some() {
             return;
         }
         let vertical = matches!(stroke.key.as_str(), "up" | "down")
-            && !control
-            && !stroke.modifiers.alt
-            && !stroke.modifiers.platform;
+            && !modifiers.control
+            && !modifiers.alt
+            && !modifiers.platform;
         if !vertical {
             self.vertical = None;
         }
@@ -922,8 +927,9 @@ impl Editor {
             "escape" => cx.emit(EditorEvent::Cancel),
             // A void goes as one unit (Slate deletes a void node whole).
             "backspace" => {
-                if control && buffer.selection().is_empty() {
-                    let at = atoms::snap(&voids, buffer.word_left(), Bias::Start);
+                if (word || line) && buffer.selection().is_empty() {
+                    let target = if line { buffer.line_start() } else { buffer.word_left() };
+                    let at = atoms::snap(&voids, target, Bias::Start);
                     buffer.select_to(at);
                 }
                 if let Some(void) = buffer
@@ -950,18 +956,20 @@ impl Editor {
                 buffer.delete();
             }
             "left" => {
-                let at = match (control, shift) {
-                    (true, _) => buffer.word_left(),
-                    (false, true) => buffer.char_left(),
-                    (false, false) => buffer.left(),
+                let at = match (line, word, shift) {
+                    (true, _, _) => buffer.line_start(),
+                    (_, true, _) => buffer.word_left(),
+                    (_, _, true) => buffer.char_left(),
+                    _ => buffer.left(),
                 };
                 move_to(buffer, atoms::snap(&voids, at, Bias::Start));
             }
             "right" => {
-                let at = match (control, shift) {
-                    (true, _) => buffer.word_right(),
-                    (false, true) => buffer.char_right(),
-                    (false, false) => buffer.right(),
+                let at = match (line, word, shift) {
+                    (true, _, _) => buffer.line_end(),
+                    (_, true, _) => buffer.word_right(),
+                    (_, _, true) => buffer.char_right(),
+                    _ => buffer.right(),
                 };
                 move_to(buffer, atoms::snap(&voids, at, Bias::End));
             }
@@ -973,19 +981,21 @@ impl Editor {
                 let at = buffer.line_end();
                 move_to(buffer, at);
             }
-            "a" if control => buffer.select_all(),
-            "z" if control && shift => buffer.redo(),
-            "z" if control => buffer.undo(),
-            "y" if control => buffer.redo(),
-            "c" | "x" if control && masked => {}
-            "c" if control && !buffer.selection().is_empty() => {
+            "up" if line => move_to(buffer, 0),
+            "down" if line => move_to(buffer, buffer.text().len()),
+            "a" if shortcut => buffer.select_all(),
+            "z" if shortcut && shift => buffer.redo(),
+            "z" if shortcut => buffer.undo(),
+            "y" if shortcut => buffer.redo(),
+            "c" | "x" if shortcut && masked => {}
+            "c" if shortcut && !buffer.selection().is_empty() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.unwrap_or_default()));
             }
-            "x" if control && !buffer.selection().is_empty() => {
+            "x" if shortcut && !buffer.selection().is_empty() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.unwrap_or_default()));
                 buffer.backspace();
             }
-            "v" if control => {
+            "v" if shortcut => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     buffer.insert(&text);
                 }

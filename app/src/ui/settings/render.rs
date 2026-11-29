@@ -216,7 +216,7 @@ fn label_block_toggling(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.setting_choices.insert(key, Choice::On(!on));
             this.voice_setting_changed(key);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if super::clips::is_clips_setting(key) {
                 this.clips_sync_capture(cx);
             }
@@ -299,7 +299,7 @@ fn switch(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.setting_choices.insert(key, Choice::On(!on));
                     this.voice_setting_changed(key);
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     if super::clips::is_clips_setting(key) {
                         this.clips_sync_capture(cx);
                     }

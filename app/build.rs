@@ -42,6 +42,8 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     } else if target.contains("windows-gnu") {
         println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608");
+    } else if target.ends_with("apple-darwin") {
+        println!("cargo:rustc-link-arg-bins=-Wl,-stack_size,0x800000");
     }
 }
 

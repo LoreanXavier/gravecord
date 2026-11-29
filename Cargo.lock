@@ -1845,6 +1845,7 @@ dependencies = [
  "rand_core 0.6.4",
  "reqwest",
  "rsa",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2",
@@ -1897,6 +1898,11 @@ dependencies = [
 name = "dc-detect"
 version = "0.0.0"
 dependencies = [
+ "core-foundation 0.10.1",
+ "core-graphics",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "regex",
  "serde_json",
  "windows-sys 0.61.2",
@@ -2114,6 +2120,12 @@ dependencies = [
 name = "dc-webhost"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "rand 0.9.5",
  "raw-window-handle",
  "serde",
@@ -3706,6 +3718,9 @@ dependencies = [
  "image",
  "md-5",
  "notify-rust",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "openh264",
  "percent-encoding",
  "png 0.18.1",
@@ -5764,6 +5779,7 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
@@ -8011,6 +8027,29 @@ dependencies = [
  "pkcs8",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "security-framework"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
+dependencies = [
+ "bitflags 2.13.2",
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
+ "libc",
+ "security-framework-sys",
+]
+
+[[package]]
+name = "security-framework-sys"
+version = "2.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
 ]
 
 [[package]]

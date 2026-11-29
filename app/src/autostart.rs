@@ -8,7 +8,7 @@
 //! [--start-minimized]"` because Squirrel owns its install; gravecord has no launcher, so its value runs the exe with
 //! the same two arguments directly. The value name is gravecord's own, never Discord's.
 //!
-//! On Linux the entry is a desktop file in the XDG autostart folder, as the official Linux module writes it.
+//! On Linux the entry is a desktop file in the XDG autostart folder. On macOS it is a LaunchAgent that runs at login.
 //!
 //! A capture run never touches the registry (`allowed`), and the tests work on a scratch key and value name.
 
@@ -31,6 +31,7 @@ pub const ARG_MINIMIZED: &str = "--start-minimized";
 #[derive(Clone, Debug)]
 pub struct Entry {
     run_key: String,
+    #[cfg(not(unix))]
     approved_key: String,
     name: String,
 }
@@ -47,7 +48,7 @@ impl Entry {
 
     /// The XDG autostart folder (`$XDG_CONFIG_HOME/autostart`, else `~/.config/autostart`); the entry is
     /// `gravecord.desktop` in it.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     pub fn real() -> Self {
         let config = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|value| !value.is_empty())
@@ -56,8 +57,18 @@ impl Entry {
             .unwrap_or_default();
         let dir = config.join("autostart").to_string_lossy().into_owned();
         Self {
-            run_key: dir.clone(),
-            approved_key: dir,
+            run_key: dir,
+            name: VALUE_NAME.to_owned(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn real() -> Self {
+        Self {
+            run_key: crate::storage::home_dir()
+                .map(|home| home.join("Library/LaunchAgents"))
+                .and_then(|dir| dir.into_os_string().into_string().ok())
+                .unwrap_or_default(),
             name: VALUE_NAME.to_owned(),
         }
     }
@@ -70,8 +81,7 @@ impl Entry {
             .to_string_lossy()
             .into_owned();
         Self {
-            run_key: dir.clone(),
-            approved_key: dir,
+            run_key: dir,
             name: "gravecord-test-value".to_owned(),
         }
     }
@@ -277,7 +287,7 @@ mod registry {
 /// The autostart entry (desktop bootstrap's Linux `autoStart`, module 53657): a desktop file in the XDG autostart
 /// folder. Its `Exec` line plays the Run value; `Hidden=true` or `X-GNOME-Autostart-enabled=false`, which session
 /// settings write when the user turns the entry off, read as not installed.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod registry {
     use super::{Entry, VALUE_NAME};
     use std::path::{Path, PathBuf};
@@ -337,6 +347,10 @@ mod registry {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[path = "autostart/macos.rs"]
+mod registry;
+
 #[cfg(not(any(windows, unix)))]
 mod registry {
     use super::Entry;
@@ -362,7 +376,14 @@ pub fn is_installed(entry: &Entry) -> bool {
 
 /// `autoStart.install`: writes the value for `exe`.
 pub fn install(entry: &Entry, exe: &Path, start_minimized: bool) -> std::io::Result<()> {
-    registry::write_run(entry, &command_line(exe, start_minimized))
+    registry::write_run(entry, &startup_entry(entry, exe, start_minimized)?)
+}
+
+fn startup_entry(_entry: &Entry, exe: &Path, start_minimized: bool) -> std::io::Result<String> {
+    #[cfg(target_os = "macos")]
+    return registry::launch_agent(_entry, exe, start_minimized);
+    #[cfg(not(target_os = "macos"))]
+    Ok(command_line(exe, start_minimized))
 }
 
 /// `autoStart.uninstall`.
@@ -376,8 +397,9 @@ pub fn refresh(entry: &Entry, exe: &Path, start_minimized: bool) {
     if !is_installed(entry) {
         return;
     }
-    let wanted = command_line(exe, start_minimized);
-    if registry::run_value(entry).as_deref() != Some(wanted.as_str()) {
+    if let Ok(wanted) = startup_entry(entry, exe, start_minimized)
+        && registry::run_value(entry).as_deref() != Some(wanted.as_str())
+    {
         let _ = registry::write_run(entry, &wanted);
     }
 }
@@ -521,7 +543,20 @@ pub fn set_topmost(window: &gpui::Window, on: bool) {
     };
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn set_topmost(window: &gpui::Window, on: bool) {
+    use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel};
+
+    if let Some(window) = crate::notifications::macos::native_window(window) {
+        window.setLevel(if on {
+            NSFloatingWindowLevel
+        } else {
+            NSNormalWindowLevel
+        });
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_topmost(_: &gpui::Window, _: bool) {}
 
 /// The launch arguments: `--start-minimized` and `--start-inactive`.
@@ -684,7 +719,7 @@ mod tests {
         assert!(is_installed(&entry));
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn the_autostart_file_reads_back_and_a_switched_off_entry_reads_as_off() {
         let (entry, _cleanup) = scratch("desktop");
@@ -718,5 +753,24 @@ mod tests {
         assert!(is_installed(&entry));
         uninstall(&entry);
         assert!(!file.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_launch_agent_preserves_bundle_paths_and_refreshes_startup_arguments() {
+        let (entry, _cleanup) = scratch("launch-agent");
+        let exe = Path::new("/Applications/Grave & Cord.app/Contents/MacOS/gravecord");
+        assert!(!is_installed(&entry));
+        install(&entry, exe, true).unwrap();
+        assert!(is_installed(&entry));
+        let agent = registry::run_value(&entry).unwrap();
+        assert!(agent.contains("<string>/Applications/Grave &amp; Cord.app</string>"));
+        assert!(agent.contains("<string>--start-minimized</string>"));
+        refresh(&entry, exe, false);
+        let agent = registry::run_value(&entry).unwrap();
+        assert!(agent.contains("<string>--start-inactive</string>"));
+        assert!(!agent.contains("--start-minimized"));
+        uninstall(&entry);
+        assert!(!is_installed(&entry));
     }
 }

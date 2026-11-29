@@ -2,8 +2,8 @@
 //! encoding and decoding. No network and no Discord code lives here; the caller owns every thread that touches a
 //! network and decides when a device is opened.
 //!
-//! Windows only for now. Elsewhere the same names exist and return [`Error::Unsupported`], so the workspace builds on
-//! every target. Adapted from Serein (`vendor/serein`, MIT OR Apache-2.0); every adapted part names its source file.
+//! Capture is implemented on Windows and macOS. Other platforms retain the same API and report unsupported captures.
+//! Adapted from Serein (`vendor/serein`, MIT OR Apache-2.0); every adapted part names its source file.
 
 // Per-pixel loops over tight 4-byte pixels read better with `chunks_exact(4)` than with `as_chunks`.
 #![allow(clippy::chunks_exact_to_as_chunks)]
@@ -35,6 +35,9 @@ mod quality;
 pub use convert::fit_size;
 pub use encode::Backend;
 pub use picture::{Colour, Layout, Picture, shrink_packed};
+
+#[cfg(target_os = "macos")]
+mod apple;
 
 /// One encoded H.264 access unit in Annex B form, as the encoders hand it over.
 #[derive(Clone, Debug, PartialEq, Eq)]

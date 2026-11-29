@@ -1,9 +1,9 @@
-//! Spell checking on the system checker (`ISpellCheckerFactory` / `ISpellChecker`), as the desktop client's Chromium
-//! does on Windows. The web side is module 334604 (`Spellchecker`: which languages, how a misspelling and its
+//! Spell checking with Windows' `ISpellChecker` and macOS' `NSSpellChecker`.
+//! The web side is module 334604 (`Spellchecker`: which languages, how a misspelling and its
 //! suggestions reach the menu) and module 638128 (`SpellcheckStore`: the switch and the learned words, kept on the
 //! device); module 413756 is the menu section, module 787564 decides which text the editor leaves unchecked.
 //!
-//! COM lives on one worker thread. Callers send jobs and read the answer from a channel, so the interface thread never
+//! The system checker lives on one worker thread. Callers send jobs and read the answer from a channel, so the interface thread never
 //! waits on the checker. A check that is still queued when a newer one arrives is dropped (its channel closes without an
 //! answer), which is how a text change cancels the check of the old text.
 
@@ -400,7 +400,7 @@ fn worker(queue: Receiver<Job>) {
             pending.push(more);
         }
         for job in coalesce(pending) {
-            match job {
+            let answer = || match job {
                 Job::Languages(reply) => {
                     let _ = reply.send(engine.supported());
                 }
@@ -428,13 +428,83 @@ fn worker(queue: Receiver<Job>) {
                 Job::Ignore(word, reply) => {
                     let _ = reply.send(engine.ignore(&word));
                 }
-            }
+            };
+            #[cfg(target_os = "macos")]
+            objc2::rc::autoreleasepool(|_| answer());
+            #[cfg(not(target_os = "macos"))]
+            answer();
         }
     }
 }
 
+/// A word is misspelled if every active language flags it. The native checkers report UTF-16 offsets.
+#[cfg(any(windows, target_os = "macos"))]
+fn check_segments(
+    text: &str,
+    segments: &[Range<usize>],
+    mut errors: impl FnMut(&str) -> Vec<Vec<Range<usize>>>,
+) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    for segment in segments {
+        let piece = &text[segment.clone()];
+        if piece.trim().is_empty() {
+            continue;
+        }
+        let common = errors(piece).into_iter().reduce(|mut common, found| {
+            common.retain(|range| {
+                found
+                    .iter()
+                    .any(|other| other.start < range.end && range.start < other.end)
+            });
+            common
+        });
+        for range in common.unwrap_or_default() {
+            if let (Some(start), Some(end)) = (
+                utf16_to_byte(piece, range.start),
+                utf16_to_byte(piece, range.end),
+            ) {
+                out.push(segment.start + start..segment.start + end);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn utf16_to_byte(text: &str, target: usize) -> Option<usize> {
+    let mut units = 0;
+    for (at, c) in text.char_indices() {
+        if units == target {
+            return Some(at);
+        }
+        units += c.len_utf16();
+        if units > target {
+            return None;
+        }
+    }
+    (units == target).then_some(text.len())
+}
+
+/// Interleave the languages' lists, best first, without repeats.
+#[cfg(any(windows, target_os = "macos"))]
+fn merge_suggestions(lists: Vec<Vec<String>>) -> Vec<String> {
+    let mut out = Vec::new();
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    for position in 0..longest {
+        for list in &lists {
+            if let Some(item) = list.get(position)
+                && !out.contains(item)
+            {
+                out.push(item.clone());
+            }
+        }
+    }
+    out
+}
+
 #[cfg(windows)]
 mod platform {
+    use super::{check_segments, merge_suggestions};
     use std::collections::HashMap;
     use std::ops::Range;
     use windows::Win32::Globalization::{
@@ -587,38 +657,13 @@ mod platform {
             if checkers.is_empty() {
                 return Vec::new();
             }
-            let mut out = Vec::new();
-            for segment in segments {
-                let piece = &text[segment.clone()];
-                if piece.trim().is_empty() {
-                    continue;
-                }
+            check_segments(text, segments, |piece| {
                 let units: Vec<u16> = piece.encode_utf16().collect();
-                let mut common: Option<Vec<Range<usize>>> = None;
-                for checker in &checkers {
-                    let found = errors(checker, &units);
-                    common = Some(match common {
-                        None => found,
-                        Some(previous) => previous
-                            .into_iter()
-                            .filter(|range| {
-                                found
-                                    .iter()
-                                    .any(|other| other.start < range.end && range.start < other.end)
-                            })
-                            .collect(),
-                    });
-                }
-                for range in common.unwrap_or_default() {
-                    if let (Some(start), Some(end)) = (
-                        utf16_to_byte(piece, range.start),
-                        utf16_to_byte(piece, range.end),
-                    ) {
-                        out.push(segment.start + start..segment.start + end);
-                    }
-                }
-            }
-            out
+                checkers
+                    .iter()
+                    .map(|checker| errors(checker, &units))
+                    .collect()
+            })
         }
 
         pub fn suggest(&mut self, word: &str) -> Vec<String> {
@@ -634,19 +679,7 @@ mod platform {
                     lists.push(found);
                 }
             }
-            // Interleave the languages' lists, best first, without repeats.
-            let mut out: Vec<String> = Vec::new();
-            let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
-            for position in 0..longest {
-                for list in &lists {
-                    if let Some(item) = list.get(position)
-                        && !out.contains(item)
-                    {
-                        out.push(item.clone());
-                    }
-                }
-            }
-            out
+            merge_suggestions(lists)
         }
 
         fn first_checker(&mut self) -> Option<ISpellChecker> {
@@ -715,23 +748,163 @@ mod platform {
         }
         out
     }
+}
 
-    fn utf16_to_byte(text: &str, target: usize) -> Option<usize> {
-        let mut units = 0;
-        for (at, c) in text.char_indices() {
-            if units == target {
-                return Some(at);
-            }
-            units += c.len_utf16();
-            if units > target {
-                return None;
-            }
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::{check_segments, merge_suggestions, resolve_languages};
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2_app_kit::NSSpellChecker;
+    use objc2_foundation::{
+        NSDataDetector, NSLocale, NSMatchingOptions, NSRange, NSString, NSTextCheckingType,
+    };
+    use std::ops::Range;
+
+    pub fn system_languages() -> Vec<String> {
+        NSLocale::preferredLanguages()
+            .iter()
+            .map(|language| language.to_string())
+            .collect()
+    }
+
+    pub struct Engine {
+        checker: Retained<NSSpellChecker>,
+        active: Vec<Retained<NSString>>,
+        document: isize,
+        links: Option<Retained<NSDataDetector>>,
+    }
+
+    impl Engine {
+        pub fn new() -> Self {
+            autoreleasepool(|_| Self {
+                checker: NSSpellChecker::sharedSpellChecker(),
+                active: Vec::new(),
+                document: NSSpellChecker::uniqueSpellDocumentTag(),
+                links: NSDataDetector::dataDetectorWithTypes_error(NSTextCheckingType::Link.bits())
+                    .ok(),
+            })
         }
-        (units == target).then_some(text.len())
+
+        pub fn supported(&mut self) -> Vec<String> {
+            self.checker
+                .availableLanguages()
+                .iter()
+                .map(|language| language.to_string())
+                .collect()
+        }
+
+        pub fn select(&mut self, tags: &[String]) -> Vec<String> {
+            let applied = resolve_languages(tags, &self.supported());
+            self.active = applied.iter().map(|tag| NSString::from_str(tag)).collect();
+            applied
+        }
+
+        pub fn check(&mut self, text: &str, segments: &[Range<usize>]) -> Vec<Range<usize>> {
+            if self.active.is_empty() {
+                return Vec::new();
+            }
+            check_segments(text, segments, |piece| {
+                let piece = NSString::from_str(piece);
+                let links: Vec<NSRange> = self
+                    .links
+                    .as_ref()
+                    .map(|detector| {
+                        detector
+                            .matchesInString_options_range(
+                                &piece,
+                                NSMatchingOptions::empty(),
+                                NSRange::new(0, piece.length()),
+                            )
+                            .iter()
+                            .map(|link| link.range())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.active
+                    .iter()
+                    .map(|language| self.errors(&piece, language, &links))
+                    .collect()
+            })
+        }
+
+        fn errors(
+            &self,
+            text: &NSString,
+            language: &NSString,
+            links: &[NSRange],
+        ) -> Vec<Range<usize>> {
+            let mut out = Vec::new();
+            let length = text.length();
+            let mut offset = 0;
+            while offset < length {
+                // SAFETY: No word count is needed and AppKit accepts a null output pointer.
+                let range = unsafe {
+                    self.checker.checkSpellingOfString_startingAt_language_wrap_inSpellDocumentWithTag_wordCount(
+                        text, offset as isize, Some(language), false, self.document, std::ptr::null_mut(),
+                    )
+                };
+                let Some(end) = range.location.checked_add(range.length) else {
+                    break;
+                };
+                if range.length == 0 || range.location < offset || end > length {
+                    break;
+                }
+                if !links
+                    .iter()
+                    .any(|link| link.location < end && range.location < link.location + link.length)
+                {
+                    out.push(range.location..end);
+                }
+                offset = end;
+            }
+            out
+        }
+
+        pub fn suggest(&mut self, word: &str) -> Vec<String> {
+            let word = NSString::from_str(word);
+            let range = NSRange::new(0, word.length());
+            let lists = self
+                .active
+                .iter()
+                .filter_map(|language| {
+                    self.checker
+                        .guessesForWordRange_inString_language_inSpellDocumentWithTag(
+                            range,
+                            &word,
+                            Some(language),
+                            self.document,
+                        )
+                        .map(|guesses| guesses.iter().map(|word| word.to_string()).collect())
+                })
+                .collect();
+            merge_suggestions(lists)
+        }
+
+        pub fn add(&mut self, word: &str) -> bool {
+            self.checker.learnWord(&NSString::from_str(word));
+            true
+        }
+
+        pub fn remove(&mut self, word: &str) -> bool {
+            self.checker.unlearnWord(&NSString::from_str(word));
+            true
+        }
+
+        pub fn ignore(&mut self, word: &str) -> bool {
+            self.checker
+                .ignoreWord_inSpellDocumentWithTag(&NSString::from_str(word), self.document);
+            true
+        }
+    }
+
+    impl Drop for Engine {
+        fn drop(&mut self) {
+            self.checker.closeSpellDocumentWithTag(self.document);
+        }
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use std::ops::Range;
 
@@ -810,10 +983,7 @@ mod tests {
     fn english() -> Option<&'static Service> {
         let service = service();
         let available = wait(service.supported_languages())?;
-        let tag = available
-            .iter()
-            .find(|tag| tag.starts_with("en-"))
-            .cloned()?;
+        let tag = resolve_languages(&["en-US".to_owned()], &available).pop()?;
         let applied = wait(service.use_languages(vec![tag]))?;
         (!applied.is_empty()).then_some(service)
     }

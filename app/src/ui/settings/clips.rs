@@ -498,7 +498,12 @@ fn videos_folder() -> Option<PathBuf> {
     known_folder(&windows::Win32::UI::Shell::FOLDERID_Videos)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn videos_folder() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| Path::new(&home).join("Movies"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn videos_folder() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| Path::new(&home).join("Videos"))
 }
@@ -509,7 +514,12 @@ fn documents_folder() -> Option<PathBuf> {
     known_folder(&windows::Win32::UI::Shell::FOLDERID_Documents)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn documents_folder() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| Path::new(&home).join("Documents"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn documents_folder() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| Path::new(&home).join(dc_intl::tr("Documents")))
 }
@@ -829,12 +839,12 @@ fn icon_button(id: &'static str, icon: &'static str, disabled: bool) -> gpui::St
 
 impl Root {
     /// `sw` in module 734066: the entry is listed for Nitro (`TIER_2`; Nitro Basic and Classic rank below it) on a
-    /// platform whose engine can clip, which is Windows here.
+    /// platform with a clip capture back end.
     pub(in crate::ui) fn clips_listed(&self) -> bool {
         if storage::is_capture_run() || cfg!(test) {
-            cfg!(windows) && self.premium() == PremiumType::Nitro
+            cfg!(any(windows, target_os = "macos")) && self.premium() == PremiumType::Nitro
         } else {
-            cfg!(windows)
+            cfg!(any(windows, target_os = "macos"))
         }
     }
 
@@ -1222,7 +1232,7 @@ impl Root {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.clips_choose(select, index);
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "macos"))]
                         this.clips_sync_capture(cx);
                         cx.notify();
                     }))
@@ -1571,7 +1581,7 @@ impl Root {
             return;
         };
         self.clips_set_percent(drag.percent);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.clips_sync_capture(cx);
         self.tip = None;
         cx.notify();
@@ -1582,7 +1592,7 @@ impl Root {
         let current = i32::from(self.clips.store.settings.clips_quality.bitrate_percent);
         let next = (current + direction).clamp(QUALITY_MIN as i32, QUALITY_MAX as i32);
         self.clips_set_percent(next as u8);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.clips_sync_capture(cx);
         cx.notify();
     }
@@ -1742,7 +1752,7 @@ impl Root {
         self.clips.store.settings.storage_location = path.to_string_lossy().into_owned();
         self.clips.save();
         self.clips_reload_directory(cx);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.clips_sync_capture(cx);
     }
 
@@ -1934,7 +1944,7 @@ impl Root {
                 self.clips.store.set_enabled(true);
                 self.clips.save();
                 self.clips_sync_engine();
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 self.clips_sync_capture(cx);
                 cx.notify();
                 "enabled".to_owned()
@@ -1949,14 +1959,14 @@ impl Root {
             }
             // Gives the clip path a visible game without the scan (which would also send presence): the harness
             // window of a stand-in process, or none.
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             ["game", "off"] => {
                 self.clips.engine.test_game = true;
                 self.clips_game_changed(None, cx);
                 "game off".to_owned()
             }
             // A test game without a window: the pattern source stands in for the capture.
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             ["game", "test", name @ ..] => {
                 self.clips.engine.test_game = true;
                 let game = crate::clips_capture::Game {
@@ -1968,7 +1978,7 @@ impl Root {
                 self.clips_game_changed(Some(game), cx);
                 "game test".to_owned()
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             ["game", pid, name @ ..] => {
                 let Ok(pid) = pid.parse::<u32>() else {
                     return format!("bad pid {pid}");
@@ -2003,7 +2013,7 @@ impl Root {
                 }
                 self.clips.save();
                 self.clips_sync_engine();
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 self.clips_sync_capture(cx);
                 cx.notify();
                 format!("{what} = {value}")

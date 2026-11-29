@@ -47,7 +47,18 @@ pub fn system_idle_ms() -> Option<u64> {
     Some(u64::from(info.ms_since_user_input))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub fn system_idle_ms() -> Option<u64> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
+    }
+    // The combined login session's last keyboard, mouse or tablet input.
+    let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+    seconds.is_finite().then(|| (seconds * 1000.0) as u64)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn system_idle_ms() -> Option<u64> {
     None
 }

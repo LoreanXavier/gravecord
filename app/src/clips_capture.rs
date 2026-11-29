@@ -1,14 +1,15 @@
 //! The clip path of a game without a stream (module 489496 `yd`, the decoupled branch: clips on, a visible game with a
 //! `windowHandle`, and a capture source for it). The game's window is captured and encoded by the same worker Go Live
-//! uses (`dc_media::screen::Worker`, Windows Graphics Capture and a hardware H.264 encoder) and its pictures go to the
-//! clip buffer (`dc_clips::Tap`) instead of a network sender. The game's own sound is the process loopback of its
-//! process tree, so nothing else on the machine ends up in a clip.
+//! uses (`dc_media::screen::Worker`). The video goes to the clip buffer (`dc_clips::Tap`) and the audio comes from
+//! the Windows process loopback or from the screen stream's window filter on macOS.
 //!
 //! The picture settings are the Clips page's: height (0 = the window's own size), frame rate and the bitrate percent
 //! (`setClipsQualitySettings(width, height, fps, bitratePercent)`, module 516130 `applyNativeClipsSettings`).
 
 use dc_clips::{SourceInfo, Tap, TapGuard, Track};
-use dc_media::screen::{self, AudioCapture, Resolution, Settings, SourceId, Worker};
+use dc_media::screen::{self, Resolution, Settings, SourceId, Worker};
+#[cfg(windows)]
+use dc_media::screen::AudioCapture;
 use dc_media::synthetic::Synthetic;
 
 /// The window handle of a test game: no window is captured (Windows Graphics Capture reports a zero size for a window
@@ -21,7 +22,7 @@ const TEST_WINDOW_SIZE: (u32, u32) = (1920, 1080);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
     pub pid: u32,
-    /// The game's main window (an HWND value).
+    /// The game's native main window identifier.
     pub window: u64,
     pub name: String,
     /// The detectable game's application id, when the process matched one.
@@ -96,7 +97,7 @@ pub fn settings_for(
         fps,
         bitrate: target_bitrate(percent),
         cursor: false,
-        audio: false,
+        audio: cfg!(target_os = "macos"),
         max_resolution: Some((out_width, out_height)),
         overrides: dc_media::screen::Overrides::default(),
     })
@@ -188,6 +189,7 @@ enum Source {
 pub struct GameCapture {
     pub game: Game,
     source: Source,
+    #[cfg(windows)]
     _audio: Option<AudioCapture>,
     tap: Tap,
     _guard: TapGuard,
@@ -262,15 +264,20 @@ impl GameCapture {
                 .map_err(|error| error.to_string())?,
             )
         } else {
+            let sound_tap = tap.clone();
+            let audio = move |chunk: screen::AudioChunk| {
+                sound_tap.push_audio(Track::Application, &chunk.samples);
+            };
             Source::Window(
-                Worker::start(settings, move |frame| video_tap.push_video(&frame), |_| {})
+                Worker::start(settings, move |frame| video_tap.push_video(&frame), audio)
                     .map_err(|error| error.to_string())?,
             )
         };
-        let sound_tap = tap.clone();
+        #[cfg(windows)]
         let (audio, audio_error) = if game.window == TEST_WINDOW {
             (None, Some("a test game has no sound".to_owned()))
         } else {
+            let sound_tap = tap.clone();
             match AudioCapture::start_process(game.pid, move |chunk| {
                 sound_tap.push_audio(Track::Application, &chunk.samples);
             }) {
@@ -278,9 +285,18 @@ impl GameCapture {
                 Err(error) => (None, Some(error.to_string())),
             }
         };
+        #[cfg(target_os = "macos")]
+        let audio_error = match &source {
+            Source::Window(worker) if worker.soundshare_failed() => {
+                Some("The window's audio could not be captured".to_owned())
+            }
+            Source::Test(_) => Some("a test game has no sound".to_owned()),
+            _ => None,
+        };
         Ok(Self {
             game,
             source,
+            #[cfg(windows)]
             _audio: audio,
             tap,
             _guard: guard,

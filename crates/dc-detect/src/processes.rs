@@ -421,7 +421,11 @@ mod native {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+#[path = "processes/macos.rs"]
+mod native;
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod native {
     use super::Process;
     use std::collections::HashSet;

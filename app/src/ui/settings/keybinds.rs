@@ -12,7 +12,7 @@ use super::voice::{
     KEYBOARD_KEY, MOUSE_BUTTON, WINDOWS, modifier_codes, shortcut_down, shortcut_text, windows_code,
 };
 use super::{Page, Root, color, mask_icon};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::net::Update;
 use crate::storage;
 use crate::ui::keyboard::help::{Section, combo, sections};
@@ -463,7 +463,7 @@ impl Root {
                 None => hook.stop(),
             }
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         for (id, shortcut) in &wanted {
             if kept.iter().any(|(kept_id, _)| kept_id == id) {
                 continue;
@@ -480,7 +480,7 @@ impl Root {
                 Err(error) => tracing::warn!("keybind hook not started: {error}"),
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = &wanted;
         self.settings_extra.kb.hooks = kept;
     }

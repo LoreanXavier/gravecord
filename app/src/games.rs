@@ -20,6 +20,12 @@ use tokio::sync::mpsc::UnboundedSender;
 /// ten seconds (`SCAN_INTERVAL` in `apps/desktop/src/game_activity.rs`).
 const SCAN_INTERVAL: Duration = Duration::from_secs(10);
 
+const DETECTABLE_OS: &str = if cfg!(target_os = "macos") {
+    "darwin"
+} else {
+    dc_detect::matcher::WINDOWS
+};
+
 /// `detectableGamesTtl` (module 760751): the lists are refetched after a day.
 const LIST_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -473,8 +479,7 @@ impl Runtime {
                         cached_lists = guard.lists.clone();
                         seen_generation = guard.generation;
                         drop(guard);
-                        cached_index =
-                            dc_detect::Index::build(&cached_lists, dc_detect::matcher::WINDOWS);
+                        cached_index = dc_detect::Index::build(&cached_lists, DETECTABLE_OS);
                     }
                     let scan = scan_with(&cached_lists, &cached_index);
                     if updates
@@ -572,8 +577,8 @@ fn scan_with(lists: &Detectables, index: &dc_detect::Index) -> GameScan {
         return GameScan::default();
     };
     let windows = dc_detect::visible_window_pids();
-    let scan = lists.scan_with_index(&processes, dc_detect::matcher::WINDOWS, index);
-    let candidates = lists.candidates(&processes, &windows, &scan, dc_detect::matcher::WINDOWS);
+    let scan = lists.scan_with_index(&processes, DETECTABLE_OS, index);
+    let candidates = lists.candidates(&processes, &windows, &scan, DETECTABLE_OS);
     let streamer_tools = scan
         .observed
         .iter()

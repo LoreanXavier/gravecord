@@ -6,7 +6,7 @@
 mod autostart;
 mod branding;
 mod clipboard_image;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod clips_capture;
 mod deep_link;
 mod editor;
@@ -111,8 +111,16 @@ fn development_run() -> bool {
     cfg!(debug_assertions) || storage::is_capture_run()
 }
 
-/// `app/assets` beside the exe, or for development runs up from the working directory.
+/// Assets in the macOS bundle, next to a portable executable, or above the development working directory.
 fn assets_in(exe: Option<&Path>, cwd: Option<&Path>, development: bool) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = exe.and_then(Path::parent)
+        && dir.ends_with("Contents/MacOS")
+        && let Some(contents) = dir.parent()
+    {
+        let resources = contents.join("Resources/app/assets");
+        return resources.is_dir().then_some(resources);
+    }
     let beside = exe
         .and_then(Path::parent)
         .map(|dir| dir.join("app/assets"))
@@ -152,7 +160,26 @@ pub(crate) fn native_message(title: &str, text: &str) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) fn native_message(title: &str, text: &str) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertStyle, NSApplication};
+    use objc2_foundation::{NSBundle, NSString};
+
+    eprintln!("{title}: {text}");
+    if let Some(mtm) = MainThreadMarker::new()
+        && NSBundle::mainBundle().bundleIdentifier().is_some()
+    {
+        NSApplication::sharedApplication(mtm).activate();
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Critical);
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(text));
+        alert.runModal();
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn native_message(title: &str, text: &str) {
     eprintln!("{title}: {text}");
 }
@@ -405,7 +432,52 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+#[cfg(target_os = "macos")]
+gpui::actions!(gravecord, [Quit, Hide, HideOthers, ShowAll, CloseWindow]);
+
+#[cfg(target_os = "macos")]
+fn mac_app_menu(cx: &mut App) {
+    use gpui::{KeyBinding, Menu, MenuItem};
+
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &CloseWindow, cx| {
+        if let Some(active) = cx.active_window()
+            && let Ok(Some(native)) = active.update(cx, |_, window, _| {
+                notifications::macos::native_window(window)
+            })
+        {
+            // performClose calls GPUI's should-close handler, which needs to borrow the app again.
+            cx.foreground_executor()
+                .spawn(async move { native.performClose(None) })
+                .detach();
+        }
+    });
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("cmd-alt-h", HideOthers, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+    ]);
+    cx.set_menus([
+        Menu::new("Gravecord").items([
+            MenuItem::action("Hide Gravecord", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("Quit Gravecord", Quit),
+        ]),
+        Menu::new("Window").items([MenuItem::action("Close Window", CloseWindow)]),
+    ]);
+}
+
 fn run() -> Result<()> {
+    // GPUI reads this when its renderer starts. Set it before spawning any threads.
+    if std::env::var_os("GRAVECORD_TEXT_GAMMA").is_none() {
+        unsafe { std::env::set_var("GRAVECORD_TEXT_GAMMA", TEXT_GAMMA) };
+    }
     start_trace::init();
     dc_proto::replay::set_stage_hook(start_trace::mark_ago);
     #[cfg(feature = "capture")]
@@ -423,10 +495,6 @@ fn run() -> Result<()> {
     perf::start_heap_profile();
     #[cfg(feature = "capture")]
     perf::checkpoint("main");
-    // Read once by gpui's renderer. Set before any other thread exists.
-    if std::env::var_os("GRAVECORD_TEXT_GAMMA").is_none() {
-        unsafe { std::env::set_var("GRAVECORD_TEXT_GAMMA", TEXT_GAMMA) };
-    }
     // The installer's call: register `discord://` for this executable and exit. A capture run never does.
     if std::env::args().any(|arg| arg == deep_link::ARG_REGISTER) {
         if !storage::is_capture_run() {
@@ -474,7 +542,7 @@ fn run() -> Result<()> {
     }
     notifications::configure_process();
     let assets_root = find_assets().context(
-        "The program files are incomplete: the app/assets folder was not found next to gravecord.exe. Reinstall gravecord.",
+        "The program files are incomplete: the app/assets folder was not found. Reinstall gravecord.",
     )?;
     let capture = capture_args();
 
@@ -525,9 +593,26 @@ fn run() -> Result<()> {
         && !storage::is_capture_run()
         && matches!(start, shell::Start::Token(_));
 
-    application()
-        .with_assets(Assets { root: assets_root })
+    let app = application();
+    #[cfg(target_os = "macos")]
+    let mut mac_urls = deep_link::setup_macos(&app);
+    #[cfg(target_os = "macos")]
+    let mac_main_window = {
+        let window = std::rc::Rc::new(std::cell::Cell::new(
+            None::<gpui::WindowHandle<shell::Shell>>,
+        ));
+        let reopened = window.clone();
+        app.on_reopen(move |cx| {
+            if let Some(window) = reopened.get() {
+                let _ = window.update(cx, |_, window, _| notifications::restore_window(window));
+            }
+        });
+        window
+    };
+    app.with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {
+            #[cfg(target_os = "macos")]
+            mac_app_menu(cx);
             // Chromium draws this UI with grayscale antialiasing.
             cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
             // Keeps the decoded pictures within their budget (`ui/image_cache.rs`).
@@ -546,7 +631,16 @@ fn run() -> Result<()> {
                     None => {
                         // The fonts are public files: no login is needed (or known) yet.
                         let font_client = dc_http::Client::new(Token::new(""), Identity::new())?;
-                        font_handle.block_on(fonts::load_core(&font_client))?
+                        font_handle.block_on(async {
+                            let download = fonts::load_core(&font_client);
+                            if cfg!(target_os = "macos") {
+                                tokio::time::timeout(std::time::Duration::from_secs(8), download)
+                                    .await
+                                    .context("font download timed out")?
+                            } else {
+                                download.await
+                            }
+                        })?
                     }
                 };
                 start_trace::mark("fonts_read");
@@ -571,8 +665,9 @@ fn run() -> Result<()> {
                         window_min_size: Some(size(px(940.), px(500.))),
                         titlebar: Some(TitlebarOptions {
                             title: Some(
-                        crate::ui::plugin_hooks::title::window_base_title("gravecord").into(),
-                    ),
+                                crate::ui::plugin_hooks::title::window_base_title("gravecord")
+                                    .into(),
+                            ),
                             appears_transparent: true,
                             ..Default::default()
                         }),
@@ -596,6 +691,9 @@ fn run() -> Result<()> {
                         // Ensure core fonts are registered before GPUI's initial paint runs.
                         match fonts_added.join() {
                             Ok(Ok(())) => {}
+                            #[cfg(target_os = "macos")]
+                            Ok(Err(error)) => tracing::warn!(%error, "using system fonts"),
+                            #[cfg(not(target_os = "macos"))]
                             Ok(Err(error)) => panic!("gg sans must load: {error:#}"),
                             Err(_) => panic!("gg sans must load"),
                         }
@@ -604,7 +702,9 @@ fn run() -> Result<()> {
                     },
                 )
                 .expect("the window must open");
-            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            #[cfg(target_os = "macos")]
+            mac_main_window.set(Some(window));
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             {
                 // The desktop main-window close handler quits even when popouts remain.
                 // Close-to-tray intercepts the native close before the window is removed.
@@ -680,6 +780,24 @@ fn run() -> Result<()> {
                 let target = shell.clone();
                 cx.spawn(async move |cx| open_link_when_ready(target, url, cx).await)
                     .detach();
+            }
+            #[cfg(target_os = "macos")]
+            if !storage::is_capture_run() {
+                let target = shell.clone();
+                cx.spawn(async move |cx| {
+                    while let Some(url) = mac_urls.recv().await {
+                        if window
+                            .update(cx, |_, window, _| notifications::restore_window(window))
+                            .is_err()
+                        {
+                            break;
+                        }
+                        let target = target.clone();
+                        cx.spawn(async move |cx| open_link_when_ready(target, url, cx).await)
+                            .detach();
+                    }
+                })
+                .detach();
             }
             if let Some(mut requests) = restore_requests {
                 let link_target = shell.clone();
@@ -837,6 +955,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn app_bundle_loads_its_own_resources() {
+        let base = scratch("bundle");
+        let contents = base.join("gravecord.app/Contents");
+        let resources = contents.join("Resources/app/assets");
+        let executable = contents.join("MacOS/gravecord");
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::create_dir_all(base.join("app/assets")).unwrap();
+        assert_eq!(assets_in(Some(&executable), None, false), Some(resources));
+        std::fs::remove_dir_all(contents.join("Resources")).unwrap();
+        assert_eq!(assets_in(Some(&executable), Some(&base), true), None);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

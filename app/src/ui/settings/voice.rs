@@ -1537,7 +1537,7 @@ impl Root {
             return;
         }
         let shortcut = stored.shortcut.clone();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         match &self.ptt_hook {
             Some(hook) => hook.set_shortcut(shortcut),
             None => {
@@ -1551,7 +1551,7 @@ impl Root {
                 }
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = shortcut;
     }
 

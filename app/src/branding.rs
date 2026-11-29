@@ -128,12 +128,33 @@ pub fn badge_pixels(set: IconSet, index: usize) -> Option<Vec<u8>> {
 pub fn tray_pixels(set: IconSet, icon: crate::tray::Icon, size: u32) -> Option<(u32, Vec<u8>)> {
     tray_at(&crate::find_assets()?, set, icon, size)
 }
+
+#[cfg(target_os = "macos")]
+pub fn tray_png(set: IconSet, icon: crate::tray::Icon, size: u32) -> Option<Vec<u8>> {
+    let (_, path) = tray_path(&crate::find_assets()?, set, icon, size);
+    std::fs::read(path).ok()
+}
+
 fn tray_at(
     root: &Path,
     set: IconSet,
     icon: crate::tray::Icon,
     size: u32,
 ) -> Option<(u32, Vec<u8>)> {
+    let (size, path) = tray_path(root, set, icon, size);
+    let image = image::open(path).ok()?.into_rgba8();
+    if image.dimensions() != (size, size) {
+        return None;
+    }
+    Some((size, premultiplied(image)))
+}
+
+fn tray_path(
+    root: &Path,
+    set: IconSet,
+    icon: crate::tray::Icon,
+    size: u32,
+) -> (u32, std::path::PathBuf) {
     // Voice state uses the call indicator rather than an application-logo badge (desktop core systemtray/win32).
     let set = match icon {
         crate::tray::Icon::Default | crate::tray::Icon::Unread => set,
@@ -164,11 +185,7 @@ fn tray_at(
         icon.file(),
         suffix
     ));
-    let image = image::open(path).ok()?.into_rgba8();
-    if image.dimensions() != (size, size) {
-        return None;
-    }
-    Some((size, premultiplied(image)))
+    (size, path)
 }
 /// The taskbar's count badge. Both icon sets show the official client's badges (`images/badges` of desktop core):
 /// the set chooses the app's own icon, and a count drawn in another weight and size reads as another program's.

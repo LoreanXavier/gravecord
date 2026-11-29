@@ -5566,9 +5566,9 @@ impl Root {
         if self.autocomplete_key(keys, window, cx) {
             return true;
         }
-        // Ctrl+V with a picture or files on the clipboard attaches them; text is the field's own paste.
+        // Pasting a picture or file attaches it. The field handles plain text.
         if keys.key == "v"
-            && keys.modifiers.control
+            && keys.modifiers.secondary(cx)
             && !keys.modifiers.alt
             && !keys.modifiers.shift
             && let Some(item) = cx.read_from_clipboard()
@@ -6659,13 +6659,13 @@ impl Root {
                         }))
                     })
                     .children(update_button)
-                    .child(
-                        div()
+                    .when(!cfg!(target_os = "macos"), |bar| {
+                        bar.child(div()
                             .w(px(1.))
                             .h(px(20.))
                             .mr(px(8.))
-                            .bg(color("--background-mod-subtle")),
-                    )
+                            .bg(color("--background-mod-subtle")))
+                    })
                     .child(window_controls()),
             )
     }
@@ -13744,6 +13744,7 @@ fn code_lines(language: Option<&str>, text: &str) -> Vec<AnyElement> {
 }
 
 /// Minimize, maximize and close. They sit in the official `systemBar`, above every layer and its scrim.
+#[cfg(not(target_os = "macos"))]
 fn window_controls() -> impl IntoElement {
     let control = |id: &'static str, name: &str, area: WindowControlArea| {
         let close = id == "close";
@@ -13793,6 +13794,12 @@ fn window_controls() -> impl IntoElement {
         .child(control("min", "minimize", WindowControlArea::Min))
         .child(control("max", "maximize", WindowControlArea::Max))
         .child(control("close", "close", WindowControlArea::Close))
+}
+
+#[cfg(target_os = "macos")]
+fn window_controls() -> impl IntoElement {
+    // The NSWindow provides its own close, minimize and zoom buttons.
+    div()
 }
 
 /// How a downloaded picture is decoded: by its key for the vector kinds, else by its first bytes.
@@ -13997,7 +14004,7 @@ impl Render for Root {
         if changed(&mut self.prepared.badge, self.data_revision) {
             self.refresh_notification_badge_soon(cx);
         }
-        self.tray_runtime.attach(window);
+        self.tray_runtime.attach(window, cx);
         self.restore_slowmode_draft(cx);
         set_saturation(self.saturation_factor());
         // The composer styles typed markdown unless the legacy input is on or the preview is off (module 814390).
@@ -16287,9 +16294,9 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
         let initial_active = window.is_window_active();
         this.notification_focused = initial_active;
         this.start_inventory_idle_timer(cx);
-        this.notification_runtime.attach(window);
+        this.notification_runtime.attach(window, cx);
         this.refresh_notification_badge();
-        this.tray_runtime.attach(window);
+        this.tray_runtime.attach(window, cx);
         let mut activation = ActivationTracker::new(initial_active, Instant::now());
         cx.observe_window_activation(window, move |this, window, cx| {
             let active = window.is_window_active();

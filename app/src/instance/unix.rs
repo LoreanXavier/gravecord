@@ -1,4 +1,4 @@
-//! One instance per profile on Linux: the first launch listens on a Unix socket named after the data folder, a later
+//! One instance per profile on Unix: the first launch listens on a Unix socket named after the data folder, a later
 //! launch connects, asks for the window and waits for the running instance to answer that it restored it.
 
 use super::Launch;
@@ -61,6 +61,13 @@ impl Drop for Instance {
 
 /// The runtime folder (`$XDG_RUNTIME_DIR`, private to the user), else the temporary folder.
 fn runtime_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        // Darwin's socket path is limited to 103 bytes. The system's per-user temporary directory has a short
+        // path, unlike the Application Support directory or an arbitrary XDG runtime path.
+        std::env::temp_dir()
+    }
+    #[cfg(not(target_os = "macos"))]
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -70,10 +77,12 @@ fn runtime_dir() -> PathBuf {
 fn socket_path(dir: &Path, profile: &Path) -> PathBuf {
     let normalized = profile.to_string_lossy();
     let normalized = normalized.trim_end_matches('/');
-    dir.join(format!(
-        "gravecord.{:x}.sock",
-        Md5::digest(normalized.as_bytes())
-    ))
+    let digest = Md5::digest(normalized.as_bytes());
+    #[cfg(target_os = "macos")]
+    let name = format!("gc.{digest:x}.sock");
+    #[cfg(not(target_os = "macos"))]
+    let name = format!("gravecord.{digest:x}.sock");
+    dir.join(name)
 }
 
 pub fn claim() -> anyhow::Result<Launch> {
@@ -171,8 +180,7 @@ mod tests {
     use super::*;
 
     fn temp(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("gravecord-instance-{}-{tag}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gc-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("i.sock")
     }
