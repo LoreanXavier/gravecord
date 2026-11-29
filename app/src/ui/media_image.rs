@@ -275,24 +275,32 @@ pub(super) fn spoiler_cover(id: &str, blur: bool) -> gpui::Stateful<gpui::Div> {
 }
 
 pub(super) fn attachment_url(attachment: &Attachment, width: u32, height: u32) -> String {
+    let source = attachment_source(attachment);
+    if is_external_avif_url(source) {
+        return source.to_owned();
+    }
+    let animated = attachment.is_animated() || is_avif_url(source) || is_avif_url(&attachment.url);
     // Not in the pinned client: FixImagesQuality's full-resolution picture (`plugin_hooks.rs`).
     if let Some(url) = super::plugin_hooks::fixed_image_url(
-        &attachment.proxy_url,
+        source,
         (
             attachment.width.unwrap_or(0),
             attachment.height.unwrap_or(0),
         ),
-        attachment.is_animated(),
+        animated,
         false,
     ) {
         return url;
     }
-    scaled_image_url(
-        &attachment.proxy_url,
-        attachment.is_animated(),
-        width,
-        height,
-    )
+    scaled_image_url(source, animated, width, height)
+}
+
+pub(super) fn attachment_source(attachment: &Attachment) -> &str {
+    if attachment.proxy_url.is_empty() && is_external_avif_url(&attachment.url) {
+        &attachment.url
+    } else {
+        &attachment.proxy_url
+    }
 }
 
 /// `window.devicePixelRatio` (module 835517) as the main window last drew: f32 bits, 1.0 until the first frame.
@@ -330,11 +338,39 @@ fn scaled_image_url_at(base: &str, animated: bool, width: u32, height: u32, rati
     image_url(base, animated, target_w as u32, target_h as u32)
 }
 
+fn is_avif_path(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, extension)| {
+        extension.eq_ignore_ascii_case("avif") || extension.eq_ignore_ascii_case("avifs")
+    })
+}
+
+pub(super) fn is_avif_url(base: &str) -> bool {
+    cfg!(target_os = "macos") && reqwest::Url::parse(base).is_ok_and(|url| is_avif_path(url.path()))
+}
+
+pub(super) fn is_external_avif_url(base: &str) -> bool {
+    cfg!(target_os = "macos")
+        && reqwest::Url::parse(base).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && is_avif_path(url.path())
+                && url.host_str().is_some_and(|host| !dc_http::plain::is_discord_host(host))
+        })
+}
+
 /// The proxy address with exactly these pixel dimensions (the viewer asks for the original size).
 pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> String {
     let Ok(mut url) = reqwest::Url::parse(base) else {
         return base.to_owned();
     };
+    let avif = cfg!(target_os = "macos") && is_avif_path(url.path());
+    if avif
+        && url.host_str().is_none_or(|host| {
+            host == "cdn.discordapp.com" || !dc_http::plain::is_discord_host(host)
+        })
+    {
+        // Third-party converters and signed file URLs own their query parameters.
+        return base.to_owned();
+    }
     // A proxy URL may already describe a thumbnail. Replace its sizing parameters instead of sending two
     // widths (the proxy can keep the first), while retaining the attachment's signed query.
     let retained: Vec<(String, String)> = url
@@ -343,7 +379,7 @@ pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> 
             !matches!(
                 key.as_ref(),
                 "width" | "height" | "size" | "quality" | "format"
-            )
+            ) && (!avif || key != "animated")
         })
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
@@ -351,7 +387,9 @@ pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> 
     {
         let mut query = url.query_pairs_mut();
         query.extend_pairs(retained);
-        if !animated {
+        if avif {
+            query.append_pair("animated", "true");
+        } else if !animated {
             query
                 .append_pair("format", "webp")
                 .append_pair("quality", "lossless");
@@ -389,7 +427,7 @@ impl Root {
         self.media_image_frozen(image, key, size, radius, (cover, false), cx)
     }
 
-    fn media_image_frozen(
+    pub(super) fn media_image_frozen(
         &self,
         image: Arc<Image>,
         key: &str,
@@ -1566,6 +1604,29 @@ mod tests {
         let animated = image_url(&result, true, 960, 480);
         assert!(!animated.contains("format="));
         assert!(!animated.contains("quality="));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn avif_requests_keep_external_urls_and_preserve_proxy_animation() {
+        let direct = "https://converter.example/convert.avif?url=https://video.example/clip.mp4&width=original&signature=ab%2F%2B&";
+        assert_eq!(scaled_image_url_at(direct, false, 400, 300, 2.0), direct);
+        assert_eq!(image_url(direct, false, 800, 600), direct);
+
+        let proxy = "https://images-ext-1.discordapp.net/external/a/https/example.com/clip.AVIF?hm=signature&format=webp&quality=low&animated=false";
+        let url = reqwest::Url::parse(&image_url(proxy, false, 800, 600)).unwrap();
+        let params: HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(params["hm"], "signature");
+        assert_eq!(params["animated"], "true");
+        assert_eq!(params["width"], "800");
+        assert_eq!(params["height"], "600");
+        assert!(!params.contains_key("format"));
+        assert!(!params.contains_key("quality"));
+
+        let mut attachment = sample_attachment("clip.avif", 0, "");
+        attachment.content_type = Some("image/avif".to_owned());
+        attachment.url = direct.to_owned();
+        assert_eq!(attachment_url(&attachment, 400, 300), direct);
     }
 
     fn sample_attachment(filename: &str, flags: u64, proxy_url: &str) -> Attachment {

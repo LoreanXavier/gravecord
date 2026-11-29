@@ -85,8 +85,12 @@ pub(super) fn should_play(visible: bool, focused: bool, wanted: bool) -> bool {
 }
 
 /// Whether `bytes` is a picture with more than one frame: an animated WebP (`VP8X` with its animation flag), a GIF,
-/// or an animated PNG (an `acTL` chunk before the first `IDAT`).
+/// an animated PNG (an `acTL` chunk before the first `IDAT`), or an AVIF sequence on macOS.
 pub(super) fn animated(bytes: &[u8]) -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::avif::is_animated(bytes) {
+        return true;
+    }
     (bytes.len() > 21
         && bytes.starts_with(b"RIFF")
         && &bytes[8..12] == b"WEBP"
@@ -876,12 +880,34 @@ pub(super) struct StreamJob {
     sender: SyncSender<Decoded>,
 }
 
-type Frames = Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>;
+type Frames = Box<dyn Iterator<Item = (Duration, RgbaImage)>>;
 
-fn frames_of(bytes: &[u8]) -> Option<Frames> {
-    if bytes.starts_with(b"GIF8") {
+fn frames_of(bytes: &[u8], size: (u32, u32), cover_fit: bool) -> Option<(Frames, Option<u32>)> {
+    #[cfg(target_os = "macos")]
+    if crate::avif::is_animated(bytes) {
+        let decoder = crate::avif::Decoder::new(bytes)?;
+        let plays = decoder.plays();
+        let limits = if cover_fit {
+            let (width, height) = decoder.dimensions();
+            let scale = (f64::from(size.0) / f64::from(width))
+                .max(f64::from(size.1) / f64::from(height))
+                .min(1.);
+            (
+                (f64::from(width) * scale).ceil().max(1.) as u32,
+                (f64::from(height) * scale).ceil().max(1.) as u32,
+            )
+        } else {
+            size
+        };
+        let frames = (0..decoder.frames()).map_while(move |index| decoder.frame(index, limits));
+        return Some((Box::new(frames), plays));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (size, cover_fit);
+
+    let frames = if bytes.starts_with(b"GIF8") {
         let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes.to_vec())).ok()?;
-        Some(Box::new(decoder.into_frames()))
+        decoder.into_frames()
     } else if bytes.starts_with(b"RIFF") {
         let mut decoder =
             image::codecs::webp::WebPDecoder::new(Cursor::new(bytes.to_vec())).ok()?;
@@ -889,27 +915,31 @@ fn frames_of(bytes: &[u8]) -> Option<Frames> {
             return None;
         }
         let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
-        Some(Box::new(decoder.into_frames()))
+        decoder.into_frames()
     } else {
         let decoder = image::codecs::png::PngDecoder::new(Cursor::new(bytes.to_vec())).ok()?;
         if !decoder.is_apng().ok()? {
             return None;
         }
-        Some(Box::new(decoder.apng().ok()?.into_frames()))
-    }
+        decoder.apng().ok()?.into_frames()
+    };
+    let frames = frames.map_while(|frame| {
+        let frame = frame.ok()?;
+        let (numerator, denominator) = frame.delay().numer_denom_ms();
+        let duration = Duration::from_secs_f64(numerator as f64 / denominator.max(1) as f64 / 1000.);
+        Some((duration, frame.into_buffer()))
+    });
+    Some((Box::new(frames), plays(bytes)))
 }
 
 /// A decoded frame made ready for the renderer: its delay, scaled (and cropped when `cover` is set) to `size`,
 /// `post` applied, blue and red swapped.
 fn prepared(
-    frame: image::Frame,
+    (asked, raw): (Duration, RgbaImage),
     size: (u32, u32),
     cover_fit: bool,
     post: Option<&Post>,
 ) -> (Duration, RgbaImage) {
-    let (numerator, denominator) = frame.delay().numer_denom_ms();
-    let asked = Duration::from_secs_f64(numerator as f64 / denominator.max(1) as f64 / 1000.);
-    let raw = frame.into_buffer();
     let mut buffer = if cover_fit {
         cover(raw, size)
     } else {
@@ -931,7 +961,8 @@ fn poster(
     cover_fit: bool,
     post: Option<&Post>,
 ) -> Option<RgbaImage> {
-    let frame = frames_of(bytes)?.next()?.ok()?;
+    let (mut frames, _) = frames_of(bytes, size, cover_fit)?;
+    let frame = frames.next()?;
     Some(prepared(frame, size, cover_fit, post).1)
 }
 
@@ -939,18 +970,14 @@ fn poster(
 /// ends when the tile drops its end of the channel.
 fn stream(job: StreamJob) {
     let bytes = job.image.bytes();
-    let rounds = plays(bytes);
     let mut round = 0u32;
     loop {
-        let Some(frames) = frames_of(bytes) else {
+        let Some((frames, rounds)) = frames_of(bytes, job.size, job.cover) else {
             let _ = job.sender.send(Decoded::End);
             return;
         };
         let mut any = false;
         for frame in frames {
-            let Ok(frame) = frame else {
-                break;
-            };
             any = true;
             let (delay, buffer) = prepared(frame, job.size, job.cover, job.post.as_ref());
             if job.sender.send(Decoded::Frame(delay, buffer)).is_err() {
@@ -1378,6 +1405,27 @@ mod tests {
         png.extend([0, 0, 0, 8]);
         png.extend(b"acTL");
         assert!(animated(&png));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn avif_tiles_show_a_poster_and_decode_timed_frames() {
+        let bytes = include_bytes!("../../../tests/fixtures/avif_two_frames.avif");
+        assert!(animated(bytes));
+        assert!(!animated(include_bytes!("../../../tests/fixtures/avif_still.avif")));
+
+        let size = (16, 8);
+        let still = poster(bytes, size, false, None).unwrap();
+        let (frames, _) = frames_of(bytes, size, false).unwrap();
+        let frames: Vec<_> = frames
+            .map(|frame| prepared(frame, size, false, None))
+            .collect();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].1, still);
+        assert_eq!(frames[0].0, Duration::from_millis(250));
+        assert_eq!(frames[1].0, Duration::from_millis(250));
+        assert_eq!(frames[1].1.dimensions(), size);
+        assert_ne!(frames[0].1, frames[1].1);
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub(super) struct Item {
     pub key: String,
     /// The original file: what Open in Browser and Save use.
     pub url: String,
-    /// The media proxy address the viewer fetches at its own size, with the query started.
+    /// The media address the viewer fetches at its own size.
     pub proxy: String,
     pub width: u32,
     pub height: u32,
@@ -124,7 +124,12 @@ pub(super) fn items_of(message: &Message) -> Vec<Item> {
         .collect();
     for (index, embed) in message.embeds.iter().enumerate() {
         for (key, image) in super::embed::viewer_pictures(message.id, index, embed) {
-            let base = image.proxy_url.clone().unwrap_or_else(|| image.url.clone());
+            let proxy = if super::media_image::is_external_avif_url(image.src()) {
+                image.src().to_owned()
+            } else {
+                let base = image.proxy_url.as_deref().unwrap_or(&image.url);
+                format!("{base}{}", if base.contains('?') { "&" } else { "?" })
+            };
             let is_gifv = embed.kind == "gifv";
             let gifv_video = is_gifv.then_some(embed.video.as_ref()).flatten();
             let gifv_src = gifv_video
@@ -178,7 +183,7 @@ pub(super) fn items_of(message: &Message) -> Vec<Item> {
                     .clone()
                     .filter(|u| is_gifv && !u.is_empty())
                     .unwrap_or_else(|| image.url.clone()),
-                proxy: format!("{base}{}", if base.contains('?') { "&" } else { "?" }),
+                proxy,
                 width,
                 height,
                 filename: filename_of(&image.url),
@@ -247,7 +252,7 @@ fn attachment_item(attachment: &Attachment) -> Item {
     Item {
         key: format!("attachment:{}", attachment.id),
         url: attachment.url.clone(),
-        proxy: attachment.proxy_url.clone(),
+        proxy: super::media_image::attachment_source(attachment).to_owned(),
         width: attachment.width.unwrap_or(1),
         height: attachment.height.unwrap_or(1),
         filename: attachment.filename.clone(),
@@ -522,23 +527,30 @@ impl Root {
             })
             .map(|delta| {
                 let item = &open.items[step(open.index, open.items.len(), *delta)];
+                let key = format!("lightbox:original:{}", item.key);
+                if super::media_image::is_external_avif_url(&item.proxy) {
+                    return (key, item.proxy.clone());
+                }
                 // Not in the pinned client: FixImagesQuality loads the original file (`plugin_hooks.rs`).
+                let animated = item.animated
+                    || super::media_image::is_avif_url(&item.proxy)
+                    || super::media_image::is_avif_url(&item.url);
                 let fixed = (!item.is_video)
                     .then(|| {
                         super::plugin_hooks::fixed_image_url(
                             &item.proxy,
                             (item.width, item.height),
-                            item.animated,
+                            animated,
                             true,
                         )
                     })
                     .flatten();
                 (
-                    format!("lightbox:original:{}", item.key),
+                    key,
                     fixed.unwrap_or_else(|| {
                         super::media_image::image_url(
                             &item.proxy,
-                            item.animated,
+                            animated,
                             item.width,
                             item.height,
                         )
@@ -732,7 +744,11 @@ impl Root {
                     .is_some_and(|pic| super::gif_tiles::animated(pic.bytes())))
             .then(|| super::gifs::FavoriteTarget {
                 url: item.url.clone(),
-                src: item.proxy.trim_end_matches(['?', '&']).to_owned(),
+                src: if super::media_image::is_external_avif_url(&item.proxy) {
+                    item.proxy.clone()
+                } else {
+                    item.proxy.trim_end_matches(['?', '&']).to_owned()
+                },
                 width: item.width.max(1),
                 height: item.height.max(1),
                 format: 1,

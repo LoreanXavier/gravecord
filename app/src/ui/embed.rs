@@ -289,7 +289,7 @@ pub(super) fn image_key(message: Id, index: usize, part: &str) -> String {
 pub(super) fn media_url(media: &EmbedMedia, width: f64, height: f64) -> String {
     super::media_image::scaled_image_url(
         media.src(),
-        media.is_animated(),
+        media.is_animated() || super::media_image::is_avif_url(&media.url),
         width.round().max(1.) as u32,
         height.round().max(1.) as u32,
     )
@@ -865,6 +865,17 @@ impl Root {
                 if playable {
                     self.media_image(picture, &key, (width, height), 4., cover, cx)
                 } else {
+                    #[cfg(target_os = "macos")]
+                    if crate::avif::is_animated(picture.bytes()) {
+                        return self.media_image_frozen(
+                            picture,
+                            &key,
+                            (width, height),
+                            4.,
+                            (cover, true),
+                            cx,
+                        );
+                    }
                     img(picture)
                         .w(width)
                         .h(height)
@@ -2002,6 +2013,34 @@ mod tests {
                 image_key(message.id, 0, "image"),
                 "https://media.example/preview.webp?width=360&height=300".to_owned()
             )]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn external_avif_embeds_keep_the_source_query_in_chat_and_viewer() {
+        let source = "https://converter.example/convert.avif?url=https://video.example/clip.mp4&signature=ab%2F%2B";
+        let message = Message::from_value(&json!({
+            "id": "1438000000000000000", "channel_id": "5", "content": source,
+            "timestamp": "2026-11-29T12:17:00+00:00",
+            "author": {"id": "10", "username": "a"},
+            "embeds": [{
+                "type": "image", "url": source,
+                "thumbnail": {"url": source, "width": 390, "height": 480}
+            }]
+        }))
+        .unwrap();
+        let requests = wanted(&message, true);
+        assert_eq!(
+            requests,
+            vec![(image_key(message.id, 0, "image"), source.to_owned())]
+        );
+        let items = super::super::lightbox::items_of(&message);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].proxy, source);
+        assert_eq!(
+            super::super::media_image::image_url(&items[0].proxy, items[0].animated, 390, 480),
+            source
         );
     }
 

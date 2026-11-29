@@ -4,6 +4,8 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod autostart;
+#[cfg(target_os = "macos")]
+mod avif;
 mod branding;
 mod clipboard_image;
 #[cfg(any(windows, target_os = "macos"))]

@@ -10,6 +10,7 @@ use dc_proto::op::Op;
 use dc_proto::pin;
 use dc_proto::secrets::Token;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
@@ -3730,21 +3731,25 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                 }
                             }
                         }
-                        Ok(bytes) if is_video_poster(&key, &bytes) => {
+                        Ok(bytes) if is_avif_picture(&bytes) || is_video_poster(&key, &bytes) => {
                             let _decode = IMAGE_DRAWS.acquire().await;
-                            let png = tokio::task::spawn_blocking(move || {
-                                let png = crate::video_clip::mp4_first_frame_png(&bytes)?;
+                            let key_for_decode = key.clone();
+                            let decoded = tokio::task::spawn_blocking(move || {
+                                let decoded = decode_media_picture(&key_for_decode, &bytes)?;
                                 if cache_raw {
                                     crate::ui::shop::art_cache::write_raw(&url, &bytes);
                                 }
-                                Some(png)
+                                Some(match decoded {
+                                    Cow::Borrowed(_) => bytes,
+                                    Cow::Owned(picture) => picture,
+                                })
                             })
                             .await
                             .ok()
                             .flatten();
-                            match png {
-                                Some(png) => {
-                                    let _ = updates.send(image(key, png));
+                            match decoded {
+                                Some(picture) => {
+                                    let _ = updates.send(image(key, picture));
                                 }
                                 None => {
                                     let _ = updates.send(failed(key, crate::ui::image_retry::Failure::Transient));
@@ -4048,11 +4053,43 @@ fn cached_image_bytes(key: &str, bytes: Vec<u8>) -> Option<Vec<u8>> {
     if !crate::ui::image_retry::complete(&bytes) {
         return None;
     }
-    if is_video_poster(key, &bytes) {
-        // A raw cache hit uses the same poster decoder as a download.
-        crate::video_clip::mp4_first_frame_png(&bytes)
+    Some(match decode_media_picture(key, &bytes)? {
+        Cow::Borrowed(_) => bytes,
+        Cow::Owned(picture) => picture,
+    })
+}
+
+fn is_avif_picture(bytes: &[u8]) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::avif::is_avif(bytes)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = bytes;
+        false
+    }
+}
+
+/// Prepare a raw download or cache hit for the image renderer. Keep AVIF sequences encoded for GIF tiles.
+fn decode_media_picture<'a>(key: &str, bytes: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+    #[cfg(target_os = "macos")]
+    if is_avif_picture(bytes) {
+        let decoder = crate::avif::Decoder::new(bytes)?;
+        if crate::avif::is_animated(bytes) && decoder.frames() > 1 {
+            return Some(Cow::Borrowed(bytes));
+        }
+        let (_, picture) = decoder.frame(0, (4096, 4096))?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(picture)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .ok()?;
+        return Some(Cow::Owned(png.into_inner()));
+    }
+    if is_video_poster(key, bytes) {
+        crate::video_clip::mp4_first_frame_png(bytes).map(Cow::Owned)
     } else {
-        Some(bytes)
+        Some(Cow::Borrowed(bytes))
     }
 }
 
@@ -4061,7 +4098,9 @@ fn is_video_poster(key: &str, bytes: &[u8]) -> bool {
     let wants_poster = key.starts_with("gif:")
         || key.starts_with("gif-category:")
         || (mac && key.starts_with("embed:") && key.ends_with(":thumbnail"));
-    wants_poster && (bytes.get(4..8) == Some(b"ftyp") || (mac && crate::video_container::is_ebml(bytes)))
+    wants_poster
+        && !is_avif_picture(bytes)
+        && (bytes.get(4..8) == Some(b"ftyp") || (mac && crate::video_container::is_ebml(bytes)))
 }
 
 /// `name`, or `name (1)`, `name (2)` ... until `taken` says the path is free.
@@ -4453,6 +4492,25 @@ Connection: close
         let poster = super::cached_image_bytes("gif:picker", video.to_vec()).unwrap();
         assert!(poster.starts_with(b"\x89PNG"));
         assert!(image::load_from_memory(&poster).is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn avif_downloads_preserve_sequences_and_convert_still_pictures() {
+        let animated = include_bytes!("../../tests/fixtures/avif_two_frames.avif");
+        assert!(!super::is_video_poster("gif:picker", animated));
+        assert!(!super::is_video_poster("embed:1:0:thumbnail", animated));
+        for key in ["gif:picker", "embed:1:0:image", "attachment:1"] {
+            let original = super::decode_media_picture(key, animated).unwrap();
+            assert!(matches!(original, std::borrow::Cow::Borrowed(_)));
+            assert_eq!(super::cached_image_bytes(key, animated.to_vec()).unwrap(), animated);
+        }
+
+        let still = include_bytes!("../../tests/fixtures/avif_still.avif");
+        let png = super::cached_image_bytes("attachment:1", still.to_vec()).unwrap();
+        assert!(png.starts_with(b"\x89PNG"));
+        let decoded = image::load_from_memory(&png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (32, 16));
     }
     #[test]
     fn a_password_change_answer_gives_up_its_token() {
