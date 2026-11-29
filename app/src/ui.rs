@@ -4157,7 +4157,16 @@ impl Root {
         self.rebuild_rows();
     }
 
+    /// Set before requests can run, including from the cached session before its first render.
+    pub(crate) fn update_image_scale(&self, window: &Window) {
+        let backing = window.scale_factor();
+        self.ui_scale.set(backing);
+        media_image::set_pixel_ratio(backing * self.zoom_factor());
+    }
+
     fn request_image(&mut self, key: String, url: String) {
+        let url = cdn::shared_guild_icon_request(&key, url);
+        let url = cdn::shared_custom_emoji_request(&key, url);
         self.images.remember_url(&key, &url);
         if self.requested.insert(key.clone()) {
             self.images.retries.sent(&key, &url);
@@ -4329,7 +4338,7 @@ impl Root {
         for (id, icon) in guilds {
             self.request_image(
                 format!("guild:{id}"),
-                format!("https://cdn.discordapp.com/icons/{id}/{icon}.webp?size=96"),
+                cdn::shared_guild_icon(id, &icon),
             );
         }
         if let Some(me) = self.stores.current_user.clone() {
@@ -6171,10 +6180,7 @@ impl Root {
                         format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
                     )
                 }),
-                Kind::Emoji { id, .. } => Some((
-                    format!("custom:{id}"),
-                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
-                )),
+                Kind::Emoji { id, .. } => Some(cdn::custom_emoji_asset(*id, false)),
                 _ => None,
             };
             if let Some((key, url)) = wanted
@@ -10344,13 +10350,6 @@ impl Root {
                         burst_colors::burst_look(&reaction.burst_colors, f64::from(saturation()))
                     })
                     .flatten();
-                let image = match reaction.emoji_id {
-                    Some(id) => self.images.get(&format!("emoji-id:{id}")).cloned(),
-                    None => self
-                        .images
-                        .get(&format!("emoji:{}", reaction.name))
-                        .cloned(),
-                };
                 let (channel, id, emoji, add) = (
                     message.channel_id,
                     message.id,
@@ -10375,7 +10374,7 @@ impl Root {
                 );
                 let tip = Tip::body(
                     Body::Reaction {
-                        emoji: format!("emoji:{}", reaction.name),
+                        emoji: reaction_tip::image_key(&reaction.name, reaction.emoji_id),
                         fetch_key: fetch_key.clone(),
                         label: reaction_tip::emoji_label(
                             &reaction.name,
@@ -10394,7 +10393,7 @@ impl Root {
                 })
                 .spaced(8.);
                 let emoji_el = {
-                    let base = self.reaction_emoji(reaction, image);
+                    let base = self.reaction_emoji(reaction, 20., 112.);
                     if (frame.emoji_scale - 1.).abs() > 1e-4 || frame.emoji_opacity < 0.999 {
                         div()
                             .flex_none()
@@ -13919,7 +13918,7 @@ impl Render for Root {
         }
         window.set_ui_zoom(self.zoom_factor(), cx);
         self.sync_client_theme();
-        self.ui_scale.set(window.scale_factor());
+        self.update_image_scale(window);
         self.account_form_focus(window, cx);
         self.focus_new_dialog(window, cx);
         // The base layer of the layer stack fades while a full-window layer is open (module 596339).
@@ -13953,7 +13952,6 @@ impl Render for Root {
             self.prepare_member_avatars(window, cx);
         }
         self.prepare_inline_videos(window, cx);
-        media_image::set_pixel_ratio(window.scale_factor());
         let media_channel = self.channel;
         if self
             .prepared

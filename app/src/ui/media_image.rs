@@ -72,14 +72,12 @@ pub(super) fn wanted(
                         ));
                     }
                 }
-                Kind::Emoji { id, animated, .. } if *animated && animate_emoji => media.push((
-                    format!("custom-animated:{id}"),
-                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96&animated=true"),
-                )),
-                Kind::Emoji { id, .. } => media.push((
-                    format!("custom:{id}"),
-                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96"),
-                )),
+                Kind::Emoji { id, animated, .. } => {
+                    media.push(super::cdn::custom_emoji_asset(
+                        *id,
+                        *animated && animate_emoji,
+                    ));
+                }
                 _ => {}
             }
         }
@@ -96,10 +94,7 @@ pub(super) fn wanted(
                         ));
                     }
                 }
-                Kind::Emoji { id, .. } => media.push((
-                    format!("custom:{id}"),
-                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96"),
-                )),
+                Kind::Emoji { id, .. } => media.push(super::cdn::custom_emoji_asset(*id, false)),
                 _ => {}
             }
         }
@@ -120,14 +115,9 @@ pub(super) fn wanted(
             ));
         }
     }
-    for reaction in &message.reactions {
-        if let Some(file) = dc_tokens::emoji_file(&reaction.name) {
-            media.push((
-                format!("emoji:{}", reaction.name),
-                format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
-            ));
-        }
-    }
+    media.extend(message.reactions.iter().filter_map(|reaction| {
+        super::reaction_tip::image_source(&reaction.name, reaction.emoji_id)
+    }));
     if let Some(copy) = message.forwarded_copy() {
         // `forwarded_block` renders this copy with the forwarding message's cache keys.
         media.extend(wanted(&copy, animate_gifs, animate_emoji));
@@ -1443,6 +1433,26 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loaded_reactions_prefetch_custom_and_unicode_emoji() {
+        let message = Message::from_value(&serde_json::json!({
+            "id": "101", "channel_id": "102",
+            "timestamp": "2026-11-15T12:00:00Z",
+            "author": {"id": "103", "username": "fixture"},
+            "content": "",
+            "reactions": [
+                {"count": 9, "emoji": {"id": "104", "name": "wave", "animated": true}},
+                {"count": 1, "emoji": {"name": "💙"}}
+            ]
+        }))
+        .unwrap();
+        let assets = wanted(&message, true, true);
+        assert!(assets.iter().any(|(key, url)| {
+            key == "custom:104" && url == "https://cdn.discordapp.com/emojis/104.webp?size=128"
+        }));
+        assert!(assets.iter().any(|(key, _)| key == "emoji:💙"));
+    }
 
     #[test]
     fn unloaded_message_assets_include_files_embeds_and_forwarded_pictures() {

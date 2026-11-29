@@ -1291,10 +1291,7 @@ impl Root {
                     &mut out,
                     (
                         format!("guild:{}", guild.id),
-                        format!(
-                            "https://cdn.discordapp.com/icons/{}/{icon}.webp?size=96",
-                            guild.id
-                        ),
+                        super::cdn::shared_guild_icon(guild.id, icon),
                     ),
                 );
             }

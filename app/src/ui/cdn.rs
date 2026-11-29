@@ -40,6 +40,54 @@ pub(crate) fn side_for(drawn: f32, scale: f32) -> u32 {
 
 pub(super) const CDN: &str = "https://cdn.discordapp.com";
 const MEDIA_PROXY: &str = "https://media.discordapp.net/";
+const CUSTOM_EMOJI_SIDE: u32 = 128;
+
+pub(super) fn custom_emoji_key(id: u64, animated: bool) -> String {
+    let kind = if animated {
+        "custom-animated"
+    } else {
+        "custom"
+    };
+    format!("{kind}:{id}")
+}
+
+/// One shared size for chat, reactions, and the picker's 40pt art on Retina displays.
+pub(super) fn custom_emoji_url(id: u64, animated: bool) -> String {
+    let animated = if animated { "&animated=true" } else { "" };
+    format!("{CDN}/emojis/{id}.webp?size={CUSTOM_EMOJI_SIDE}{animated}")
+}
+
+pub(super) fn custom_emoji_asset(id: u64, animated: bool) -> (String, String) {
+    (
+        custom_emoji_key(id, animated),
+        custom_emoji_url(id, animated),
+    )
+}
+
+/// Older auxiliary views also fill the shared cache. Keep their source large enough for the picker.
+pub(super) fn shared_custom_emoji_request(key: &str, url: String) -> String {
+    let Some(id) = key.strip_prefix("custom:") else {
+        return url;
+    };
+    let Some((path, query)) = url.split_once("?size=") else {
+        return url;
+    };
+    let matches_id = path
+        .strip_prefix(CDN)
+        .and_then(|suffix| suffix.strip_prefix("/emojis/"))
+        .and_then(|file| file.split_once('.'))
+        .is_some_and(|(source, _)| source == id);
+    let (size, options) = query.split_at(query.find('&').unwrap_or(query.len()));
+    if matches_id
+        && size
+            .parse::<u32>()
+            .is_ok_and(|size| size < CUSTOM_EMOJI_SIDE)
+    {
+        return format!("{path}?size={CUSTOM_EMOJI_SIDE}{options}");
+    }
+    url
+}
+
 /// 913659 `p`: Spotify's image CDN.
 pub(crate) const SPOTIFY_IMAGES: &str = "https://i.scdn.co/image/";
 /// The largest side an activity card draws its picture at (`live_activity`'s large card).
@@ -68,6 +116,46 @@ pub(super) fn member_avatar(guild: u64, user: u64, hash: &str, side: u32, animat
         ""
     };
     format!("{CDN}/guilds/{guild}/users/{user}/avatars/{hash}.webp?size={side}{animated}")
+}
+
+/// Shared by the 40pt rail icons and other still server icons. Keep one macOS cache entry at a
+/// resolution that covers a 2× display and maximum interface zoom.
+pub(super) fn shared_guild_icon(guild: u64, hash: &str) -> String {
+    if cfg!(target_os = "macos") {
+        // The CDN documents power-of-two sizes. At maximum zoom a Retina rail icon needs 160px.
+        format!("{CDN}/icons/{guild}/{hash}.png?size=256")
+    } else {
+        format!("{CDN}/icons/{guild}/{hash}.webp?size=96")
+    }
+}
+
+/// Other views also populate the shared `guild:{id}` key. Use the same still icon address when
+/// they request a smaller PNG or WebP first, so it cannot replace the rail's Retina source.
+pub(super) fn shared_guild_icon_request(key: &str, url: String) -> String {
+    if !cfg!(target_os = "macos") {
+        return url;
+    }
+    let Some(id) = key.strip_prefix("guild:") else {
+        return url;
+    };
+    let path = url.split('?').next().unwrap_or_default();
+    let Some((guild, filename)) = path
+        .strip_prefix("https://cdn.discordapp.com/icons/")
+        .and_then(|path| path.split_once('/'))
+    else {
+        return url;
+    };
+    let Some((hash, "webp" | "png")) = filename.rsplit_once('.') else {
+        return url;
+    };
+    if guild == id
+        && !hash.is_empty()
+        && !hash.contains('/')
+        && let Ok(guild) = id.parse()
+    {
+        return shared_guild_icon(guild, hash);
+    }
+    url
 }
 
 /// 486020 `k` (`getGameAssetURL`, the icon of an application record, module 327891 `getIconURL`): a PNG, never
@@ -233,6 +321,50 @@ pub(crate) fn message_links_expiring(message: &dc_state::Message, now_ms: u64) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smaller_emoji_requests_cannot_seed_the_shared_cache() {
+        let thumbnail = format!("{CDN}/emojis/42.gif?size=48&quality=lossless");
+        assert_eq!(
+            shared_custom_emoji_request("custom:42", thumbnail.clone()),
+            format!("{CDN}/emojis/42.gif?size=128&quality=lossless")
+        );
+        assert_eq!(
+            shared_custom_emoji_request("custom:431", thumbnail.clone()),
+            thumbnail
+        );
+        let (key, url) = custom_emoji_asset(42, true);
+        assert_eq!(key, "custom-animated:42");
+        assert_eq!(url, format!("{CDN}/emojis/42.webp?size=128&animated=true"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shared_guild_icons_use_one_lossless_retina_url() {
+        let rail = shared_guild_icon(42, "abc");
+        assert_eq!(rail, "https://cdn.discordapp.com/icons/42/abc.png?size=256");
+        for (key, url) in [
+            (
+                "guild:42",
+                "https://cdn.discordapp.com/icons/42/abc.png?size=64",
+            ),
+            (
+                "guild:42",
+                "https://cdn.discordapp.com/icons/42/abc.webp?size=128",
+            ),
+        ] {
+            assert_eq!(shared_guild_icon_request(key, url.into()), rail);
+        }
+        let another = "https://cdn.discordapp.com/icons/43/abc.webp?size=64";
+        assert_eq!(
+            shared_guild_icon_request("guild:42", another.into()),
+            another
+        );
+        assert_eq!(
+            shared_guild_icon_request("guild-live:43", another.into()),
+            another
+        );
+    }
 
     #[test]
     fn signed_links_expire_an_hour_early_as_module_679164_reads_them() {

@@ -1372,13 +1372,11 @@ const EMOJI_SHEET: &str = "https://cdn.discordapp.com/assets/content/c357d57faac
 const DIVERSITY_SHEET: &str = "https://cdn.discordapp.com/assets/content/2f1adbbeee210ebdfaf92e6cdb29be32af98df2f576a85c6f18515eecb49a628.png";
 const SHEET_COLUMNS: u32 = 42;
 const DIVERSITY_COLUMNS: u32 = 10;
-const SHEET_CELL: u32 = 40;
 
-/// Every cell of a sheet as a PNG under `<prefix>:<index>`, scaled to 40px when the sheet is stored larger.
+/// Every cell of a sheet as a PNG under `<prefix>:<index>` at its stored resolution.
 ///
-/// The emoji sheet is stored at 3360 by 3120: decoded whole it took 42 MB, twice over while it was converted. It is
-/// read one row of cells at a time instead, and each cell's PNG is kept at its length (an encoder's buffer grows to
-/// about twice what it holds, and 2,000 cells are kept for the rest of the run).
+/// The 3360-by-3120 sheet provides 80px cells for Retina windows. A row at a time keeps the 42 MB decoded sheet out
+/// of memory; each cell's PNG is kept at its length because the picker retains the whole set.
 fn sheet_cells(
     sheet: &[u8],
     count: u32,
@@ -1386,15 +1384,7 @@ fn sheet_cells(
     prefix: &str,
 ) -> image::ImageResult<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::with_capacity(count as usize);
-    let mut keep = |index: u32, mut cell: image::RgbaImage| -> image::ImageResult<()> {
-        if cell.width() != SHEET_CELL {
-            cell = image::imageops::resize(
-                &cell,
-                SHEET_CELL,
-                SHEET_CELL,
-                image::imageops::FilterType::Triangle,
-            );
-        }
+    let mut keep = |index: u32, cell: image::RgbaImage| -> image::ImageResult<()> {
         let mut bytes = std::io::Cursor::new(Vec::new());
         cell.write_to(&mut bytes, image::ImageFormat::Png)?;
         let mut bytes = bytes.into_inner();
@@ -1402,10 +1392,7 @@ fn sheet_cells(
         out.push((format!("{prefix}:{index}"), bytes));
         Ok(())
     };
-    let cell_size = |width: u32| {
-        let scale = f64::from(width) / f64::from(columns * SHEET_CELL);
-        (f64::from(SHEET_CELL) * scale).round() as u32
-    };
+    let cell_size = |width: u32| (f64::from(width) / f64::from(columns)).round() as u32;
     if let Some(mut rows) = SheetRows::new(sheet) {
         let (width, height) = (rows.width, rows.height);
         let size = cell_size(width);
@@ -4958,15 +4945,14 @@ async fn resolve_redirect(url: &str) -> String {
 
 #[cfg(test)]
 mod sheet_tests {
-    use super::{SHEET_CELL, sheet_cells};
+    use super::sheet_cells;
 
-    /// The cells as they were cut before the sheets were read in bands: the whole sheet decoded, then cropped.
+    /// The whole sheet decoded and then cropped at its original resolution.
     fn cut_whole(sheet: &[u8], count: u32, columns: u32) -> Vec<image::RgbaImage> {
         let sheet = image::load_from_memory_with_format(sheet, image::ImageFormat::Png)
             .unwrap()
             .to_rgba8();
-        let scale = f64::from(sheet.width()) / f64::from(columns * SHEET_CELL);
-        let size = (f64::from(SHEET_CELL) * scale).round() as u32;
+        let size = (f64::from(sheet.width()) / f64::from(columns)).round() as u32;
         let mut out = Vec::new();
         for index in 0..count {
             let (column, row) = (index % columns, index / columns);
@@ -4974,16 +4960,7 @@ mod sheet_tests {
             if x + size > sheet.width() || y + size > sheet.height() {
                 break;
             }
-            let mut cell = image::imageops::crop_imm(&sheet, x, y, size, size).to_image();
-            if size != SHEET_CELL {
-                cell = image::imageops::resize(
-                    &cell,
-                    SHEET_CELL,
-                    SHEET_CELL,
-                    image::imageops::FilterType::Triangle,
-                );
-            }
-            out.push(cell);
+            out.push(image::imageops::crop_imm(&sheet, x, y, size, size).to_image());
         }
         out
     }
@@ -5054,7 +5031,7 @@ mod sheet_tests {
 
     /// The real sheets, when `GRAVECORD_TEST_SHEETS` names their files (`;` between them, each `path,count,columns`).
     #[test]
-    fn the_emoji_sheets_cut_as_before() {
+    fn real_emoji_sheets_keep_the_original_pixels() {
         let Ok(list) = std::env::var("GRAVECORD_TEST_SHEETS") else {
             return;
         };

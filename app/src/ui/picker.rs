@@ -7,7 +7,7 @@ mod nitro_packs;
 
 use super::actions::FRECENCY_KEY;
 use super::motion::{PopKind, PopSide, Popout as _};
-use super::{Root, color, editor_style};
+use super::{Root, cdn, color, editor_style};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use crate::parity::Parity;
@@ -116,7 +116,7 @@ impl Item {
                     None => format!("emoji:{}", emoji.surrogates),
                 }
             }
-            Item::Custom { id, .. } => format!("custom:{id}"),
+            Item::Custom { id, .. } => cdn::custom_emoji_key(*id, false),
         }
     }
 }
@@ -868,13 +868,7 @@ impl Root {
         let mut wanted = Vec::new();
         for item in sections.iter().flat_map(|section| &section.items) {
             match item {
-                Item::Custom { id, animated, .. } => {
-                    let extension = if *animated { "gif" } else { "webp" };
-                    wanted.push((
-                        format!("custom:{id}"),
-                        format!("https://cdn.discordapp.com/emojis/{id}.{extension}?size=48"),
-                    ));
-                }
+                Item::Custom { id, .. } => wanted.push(cdn::custom_emoji_asset(*id, false)),
                 // Unsheeted emoji, and tone variants (which have no sheet cell), load as files.
                 Item::Unicode(index)
                     if toned(&EMOJIS[usize::from(*index)], self.skin_tone)
@@ -895,6 +889,24 @@ impl Root {
         for (key, url) in wanted {
             self.request_image(key, url);
         }
+    }
+
+    fn picker_picture(&self, item: &Item, play: bool) -> Option<std::sync::Arc<gpui::Image>> {
+        if play
+            && let Item::Custom {
+                id, animated: true, ..
+            } = item
+            && !super::motion::reduced()
+        {
+            let key = cdn::custom_emoji_key(*id, true);
+            if let Some(image) = self.images.get(&key) {
+                return Some(image.clone());
+            }
+            if !self.requested.contains(&key) {
+                self.images.want(key, cdn::custom_emoji_url(*id, true));
+            }
+        }
+        self.images.get(&item.image_key(self.skin_tone)).cloned()
     }
 
     /// The open picker's sections again, for its current search (after a favourite changed).
@@ -1254,7 +1266,7 @@ impl Root {
                     .items_start()
                     .children(items[start..end].iter().enumerate().map(|(offset, item)| {
                         let selected = picker.hovered.as_ref() == Some(item);
-                        let picture = self.images.get(&item.image_key(self.skin_tone)).cloned();
+                        let picture = self.picker_picture(item, selected);
                         let hovered_item = item.clone();
                         let chosen = item.clone();
                         let menu_item = item.clone();
@@ -1564,9 +1576,7 @@ impl Root {
                             .or_else(|| self.images.get(&item.image_key(self.skin_tone)))
                             .cloned()
                     }
-                    Item::Custom { .. } => {
-                        self.images.get(&item.image_key(self.skin_tone)).cloned()
-                    }
+                    Item::Custom { .. } => self.picker_picture(&item, true),
                 };
                 let pack = match (&item, pack_store.as_ref()) {
                     (Item::Custom { id, .. }, Some(store)) => {

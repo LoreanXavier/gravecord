@@ -203,6 +203,7 @@ impl Shell {
         }
         let root = cx.new(|cx| Root::new(request_tx, hook_tx, cx));
         root.update(cx, |root, cx| {
+            root.update_image_scale(window);
             // The cached pictures start decoding first, on the background threads, while the rest of the cache is
             // applied here: the first frame has them decoded.
             root.add_start_pictures(pictures);

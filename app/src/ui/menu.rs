@@ -1,7 +1,7 @@
 //! The message menu (`message-actions`, module 761304) and the delete modal. Rows, icons, sizes and colors are from
 //! `design/dom/menus/message-more-darker-cozy.json` (opened from the hover bar's More) and the right-click capture.
 
-use super::{Root, color, parse_block_text};
+use super::{Root, color, parse_block_text, reaction_tip};
 use crate::net::Request;
 use crate::parity::Parity;
 use dc_state::{Id, Message};
@@ -1894,13 +1894,6 @@ impl Root {
                 continue;
             }
             seen.push(route.clone());
-            let image = match reaction.emoji_id {
-                Some(id) => self.images.get(&format!("emoji-id:{id}")).cloned(),
-                None => self
-                    .images
-                    .get(&format!("emoji:{}", reaction.name))
-                    .cloned(),
-            };
             let label = match reaction.emoji_id {
                 Some(_) => format!(":{}:", reaction.name),
                 None => dc_tokens::emoji_data::EMOJIS
@@ -1911,10 +1904,7 @@ impl Root {
                         |emoji| format!(":{}:", emoji.names[0]),
                     ),
             };
-            let leading = div()
-                .size(px(20.))
-                .children(image.map(|image| img(image).size(px(20.))))
-                .into_any_element();
+            let leading = self.reaction_emoji(&reaction, 20., 20.);
             rows.push((
                 self.submenu_item(
                     SharedString::from(format!("remove-reaction-{}", rows.len())),
@@ -2031,12 +2021,8 @@ impl Root {
     ) {
         if op.add {
             let (name, emoji_id) = parse_reaction_route(&op.emoji);
-            match emoji_id {
-                Some(id) => self.request_image(
-                    format!("emoji-id:{id}"),
-                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
-                ),
-                None => self.request_emoji_image(name),
+            if let Some((key, url)) = reaction_tip::image_source(name, emoji_id) {
+                self.request_image(key, url);
             }
         }
         let _ = self.requests.send(Request::React {
@@ -2920,12 +2906,9 @@ impl Root {
             return;
         };
         for reaction in reactions {
-            match reaction.emoji_id {
-                Some(id) => self.request_image(
-                    format!("emoji-id:{id}"),
-                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
-                ),
-                None => self.request_emoji_image(&reaction.name),
+            if let Some((key, url)) = reaction_tip::image_source(&reaction.name, reaction.emoji_id)
+            {
+                self.request_image(key, url);
             }
         }
     }

@@ -185,10 +185,6 @@ impl Root {
             .enumerate()
             .map(|(index, reaction)| {
                 let picked = index == view.selected;
-                let image = self
-                    .images
-                    .get(&format!("emoji:{}", reaction.name))
-                    .cloned();
                 div()
                     .id(SharedString::from(format!("reaction-tab-{index}")))
                     .mb(px(8.))
@@ -214,7 +210,7 @@ impl Root {
                             .pl(px(4.))
                             .pr(px(8.))
                             .py(px(4.))
-                            .children(image.map(|image| img(image).size(px(24.)))),
+                            .child(self.reaction_emoji(reaction, 24., 40.)),
                     )
                     .child(
                         div()

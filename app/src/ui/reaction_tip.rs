@@ -1,7 +1,8 @@
 //! The popout over a reaction pill (module 30492 `e_` for the text, `eT` for the box, CSS `reactionTooltip_5l5ajC`
 //! in module 912842). It names the first three reactors and counts the rest.
 
-use dc_state::User;
+use dc_state::{Id, Reaction, User};
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, StyledImage, div, img, px};
 
 /// How long the pointer rests on a pill before the popout opens (`setTimeout(..., 500)` in module 30492).
 pub(super) const DELAY_MS: u64 = 500;
@@ -89,56 +90,85 @@ impl BurstPrompt {
     }
 }
 
-/// The text the reaction's emoji shows when it has no picture (module 565645): a unicode emoji the client has no file
-/// for is drawn as text (`emoji emoji-text`, its name), and a picture that failed to load leaves its `alt` (the
-/// emoji's name) in the box, as a broken image does. While a picture is on its way the box stays empty.
-pub(super) fn emoji_text_fallback(
-    name: &str,
-    custom: bool,
-    has_file: bool,
-    failed: bool,
-) -> Option<&str> {
-    ((!custom && !has_file) || failed).then_some(name)
+/// Custom emoji share the picker and inline-message cache by ID.
+pub(super) fn image_key(name: &str, id: Option<Id>) -> String {
+    match id {
+        Some(id) => super::cdn::custom_emoji_key(id, false),
+        None => format!("emoji:{name}"),
+    }
+}
+
+fn image_url(name: &str, id: Option<Id>) -> Option<String> {
+    match id {
+        Some(id) => Some(super::cdn::custom_emoji_url(id, false)),
+        None => dc_tokens::emoji_file(name)
+            .map(|file| format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN)),
+    }
+}
+
+pub(super) fn image_source(name: &str, id: Option<Id>) -> Option<(String, String)> {
+    Some((image_key(name, id), image_url(name, id)?))
+}
+
+/// Keep a name in the chip while a custom image loads. Unicode emoji with an asset retain their loading state.
+fn emoji_text_fallback(name: &str, custom: bool, has_file: bool, failed: bool) -> Option<&str> {
+    (custom || !has_file || failed).then_some(name)
+}
+
+fn fallback_element(text: String, side: f32, max_width: f32, custom: bool) -> AnyElement {
+    div()
+        .max_w(px(max_width))
+        .text_size(px(if custom { 12. } else { side }))
+        .line_height(px(side))
+        .truncate()
+        .text_color(super::color("--text-default"))
+        .child(if custom { format!(":{text}:") } else { text })
+        .into_any_element()
 }
 
 impl super::Root {
-    /// A reaction pill's 20px emoji (`.reaction .emoji`), or its text when the picture is missing (`.emoji-text`:
-    /// 20px, `--text-default`, clipped to the box).
+    /// The reaction's picture or name. Queue a draw-side request for reactions that arrived after prefetch.
     pub(super) fn reaction_emoji(
         &self,
-        reaction: &dc_state::Reaction,
-        image: Option<std::sync::Arc<gpui::Image>>,
-    ) -> gpui::AnyElement {
-        use gpui::{IntoElement, ParentElement, Styled, div, img, px};
-        let key = match reaction.emoji_id {
-            Some(id) => format!("emoji-id:{id}"),
-            None => format!("emoji:{}", reaction.name),
+        reaction: &Reaction,
+        side: f32,
+        max_width: f32,
+    ) -> AnyElement {
+        let name = &reaction.name;
+        let id = reaction.emoji_id;
+        let custom = id.is_some();
+        let key = image_key(name, id);
+        let art = if let Some(image) = self.images.get(&key).cloned() {
+            let name = name.clone();
+            Some(
+                img(image)
+                    .size(px(side))
+                    .with_fallback(move || fallback_element(name.clone(), side, max_width, custom))
+                    .into_any_element(),
+            )
+        } else {
+            let url = image_url(name, id);
+            let fallback = emoji_text_fallback(
+                name,
+                id.is_some(),
+                url.is_some(),
+                self.image_has_failed(&key),
+            )
+            .map(|text| fallback_element(text.to_owned(), side, max_width, custom));
+            if !self.requested.contains(&key)
+                && let Some(url) = url
+            {
+                self.images.want(key, url);
+            }
+            fallback
         };
-        let custom = reaction.emoji_id.is_some();
-        let fallback = image
-            .is_none()
-            .then(|| {
-                emoji_text_fallback(
-                    &reaction.name,
-                    custom,
-                    custom || dc_tokens::emoji_file(&reaction.name).is_some(),
-                    self.images.retries.failures(&key) > 0,
-                )
-            })
-            .flatten();
         div()
-            .size(px(20.))
+            .h(px(side))
+            .min_w(px(side))
+            .max_w(px(max_width))
             .flex_none()
             .overflow_hidden()
-            .children(image.map(|image| img(image).size(px(20.))))
-            .children(fallback.map(|text| {
-                div()
-                    .text_size(px(20.))
-                    .line_height(px(20.))
-                    .whitespace_nowrap()
-                    .text_color(super::color("--text-default"))
-                    .child(text.to_owned())
-            }))
+            .children(art)
             .into_any_element()
     }
 }
@@ -155,14 +185,14 @@ mod tests {
     fn a_missing_emoji_picture_leaves_its_name() {
         // A unicode emoji without a file is text from the start.
         assert_eq!(emoji_text_fallback("x", false, false, false), Some("x"));
-        // A picture on its way leaves the box empty; a failed one shows its alt.
+        // Pending Unicode images keep their existing loading state. Custom reactions have a name immediately.
         assert_eq!(emoji_text_fallback("\u{1f499}", false, true, false), None);
         assert_eq!(
             emoji_text_fallback("\u{1f499}", false, true, true),
             Some("\u{1f499}")
         );
         assert_eq!(emoji_text_fallback("blob", true, true, true), Some("blob"));
-        assert_eq!(emoji_text_fallback("blob", true, true, false), None);
+        assert_eq!(emoji_text_fallback("blob", true, true, false), Some("blob"));
     }
 
     #[test]

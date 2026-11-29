@@ -1341,7 +1341,7 @@ index 3741851..b68f3d9 100644
                      element
                  });
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..17819ab 100644
+index 4e2e1a7..804baee 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -2496,14 +2496,15 @@ index 4e2e1a7..17819ab 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6083,48 @@ impl Window {
+@@ -5319,23 +6083,49 @@ impl Window {
              return Ok(());
          }
  
 +        // A still picture drawn much smaller than it is gets a copy scaled down once with an area filter. The
 +        // sampler has no mip levels, so a picture shown at less than about three quarters of its size skips source
 +        // pixels and looks jagged and oversharp (an 80px avatar in a 32px circle).
-+        let fit = self.image_fit(&data, frame_index, image_bounds.size);
++        let device_size = self.snap_bounds(image_bounds).size;
++        let fit = self.image_fit(&data, frame_index, device_size);
          let params = RenderImageParams {
              image_id: data.id,
              frame_index,
@@ -2552,7 +2553,7 @@ index 4e2e1a7..17819ab 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5411,7 +6200,7 @@ impl Window {
+@@ -5411,7 +6201,7 @@ impl Window {
  
          self.invalidator.debug_assert_paint();
  
@@ -2561,7 +2562,7 @@ index 4e2e1a7..17819ab 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6210,61 @@ impl Window {
+@@ -5421,15 +6211,61 @@ impl Window {
          });
      }
  
@@ -2574,7 +2575,7 @@ index 4e2e1a7..17819ab 100644
 +        &mut self,
 +        data: &RenderImage,
 +        frame_index: usize,
-+        shown: Size<Pixels>,
++        shown: Size<ScaledPixels>,
 +    ) -> Option<(u32, u32)> {
 +        if data.frame_count() != 1 || data.transient {
 +            return None;
@@ -2623,7 +2624,7 @@ index 4e2e1a7..17819ab 100644
          }
  
          Ok(())
-@@ -5444,6 +6279,7 @@ impl Window {
+@@ -5444,6 +6280,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -2631,7 +2632,7 @@ index 4e2e1a7..17819ab 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6361,7 @@ impl Window {
+@@ -5525,6 +6362,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -2639,7 +2640,7 @@ index 4e2e1a7..17819ab 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5864,6 +6701,7 @@ impl Window {
+@@ -5864,6 +6702,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -2647,7 +2648,7 @@ index 4e2e1a7..17819ab 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6925,14 +7763,31 @@ impl Window {
+@@ -6925,14 +7764,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -2679,7 +2680,7 @@ index 4e2e1a7..17819ab 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -10677,4 +11532,121 @@ mod inspector_tests {
+@@ -10677,4 +11533,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -2825,6 +2826,32 @@ index 9b98a23..98c1440 100644
                  PrimitiveBatch::Quads(range) => {
                      self.draw_quads(range, instance_bindings, viewport_size, &command_encoder)
                  }
+diff --git a/crates/gpui_apple/src/shaders.metal b/crates/gpui_apple/src/shaders.metal
+index 2b52bb9..ff2e1cb 100644
+--- a/crates/gpui_apple/src/shaders.metal
++++ b/crates/gpui_apple/src/shaders.metal
+@@ -713,10 +713,20 @@ fragment float4 polychrome_sprite_fragment(
+     constant PolychromeSprite *sprites [[buffer(SpriteInputIndex_Sprites)]],
+     texture2d<float> atlas_texture [[texture(SpriteInputIndex_AtlasTexture)]]) {
+   PolychromeSprite sprite = sprites[input.sprite_id];
++  // Linear filtering must stay within the tile, even when it is scaled up.
++  // A sample near the edge would otherwise include a neighbouring atlas tile.
++  float2 tile_origin = float2(sprite.tile.bounds.origin.x, sprite.tile.bounds.origin.y);
++  float2 tile_size = float2(sprite.tile.bounds.size.width, sprite.tile.bounds.size.height);
++  if (any(tile_size <= 0.0)) {
++    return float4(0.0);
++  }
++  float2 atlas_size = float2(atlas_texture.get_width(), atlas_texture.get_height());
++  float2 sample_position = clamp(input.tile_position, (tile_origin + 0.5) / atlas_size,
++                                 (tile_origin + tile_size - 0.5) / atlas_size);
+   constexpr sampler atlas_texture_sampler(mag_filter::linear,
+                                           min_filter::linear);
+   float4 sample =
+-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
++      atlas_texture.sample(atlas_texture_sampler, sample_position);
+   float distance =
+       quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
+
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
 index b24300b..a8ff6de 100644
 --- a/crates/gpui_linux/src/linux/platform.rs
