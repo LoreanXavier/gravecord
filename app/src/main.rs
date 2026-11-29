@@ -374,6 +374,11 @@ fn initial_start() -> shell::Start {
         use dc_auth::credentials::{ACTIVE, Store};
         match Store::app().load(ACTIVE) {
             Ok(Some(token)) => shell::Start::Token(token),
+            #[cfg(target_os = "macos")]
+            Err(error) => {
+                tracing::warn!(?error, "could not read the saved login from Keychain");
+                shell::Start::CredentialProblem(error)
+            }
             _ => shell::Start::Login,
         }
     }

@@ -7,6 +7,8 @@ use crate::net::{self, Update};
 use crate::tray::Action;
 use crate::ui::login::{Art, LoginEvent, LoginView};
 use crate::ui::{Root, RootEvent};
+#[cfg(target_os = "macos")]
+use dc_auth::credentials::CredentialError;
 use dc_auth::credentials::{ACTIVE, Store};
 use dc_proto::identity::Identity;
 use dc_proto::secrets::Token;
@@ -22,6 +24,9 @@ pub enum Start {
     /// A token was found (the credential store; in capture builds also `secrets.toml`).
     Token(Token),
     Login,
+    #[cfg(target_os = "macos")]
+    #[cfg_attr(feature = "capture", allow(dead_code))]
+    CredentialProblem(CredentialError),
     /// A capture of one login state, with no network: `--login <state>` (capture builds only).
     #[cfg_attr(not(feature = "capture"), allow(dead_code))]
     Preview(String),
@@ -31,6 +36,8 @@ enum Screen {
     Empty,
     Login(Entity<LoginView>),
     Main(Entity<Root>),
+    #[cfg(target_os = "macos")]
+    CredentialProblem(CredentialError),
 }
 
 pub struct Shell {
@@ -47,6 +54,8 @@ pub struct Shell {
     persist: bool,
     /// The next session replaces another account's: its main view announces the switch.
     switched: bool,
+    #[cfg(target_os = "macos")]
+    credential_load: Option<Task<()>>,
 }
 
 impl Shell {
@@ -69,10 +78,14 @@ impl Shell {
             _subscriptions: Vec::new(),
             persist: !cfg!(feature = "capture"),
             switched: false,
+            #[cfg(target_os = "macos")]
+            credential_load: None,
         };
         match start {
             Start::Token(token) => this.start_session(token, cached, session, window, cx),
             Start::Login => this.show_login(false, window, cx),
+            #[cfg(target_os = "macos")]
+            Start::CredentialProblem(error) => this.screen = Screen::CredentialProblem(error),
             Start::Preview(state) => {
                 this.show_login(true, window, cx);
                 if let Screen::Login(login) = &this.screen {
@@ -88,7 +101,7 @@ impl Shell {
     pub fn root(&self) -> Option<Entity<Root>> {
         match &self.screen {
             Screen::Main(root) => Some(root.clone()),
-            Screen::Empty | Screen::Login(_) => None,
+            _ => None,
         }
     }
 
@@ -98,7 +111,7 @@ impl Shell {
         match &self.screen {
             Screen::Main(root) => root.read(cx).ready_for_capture(),
             Screen::Login(login) => login.read(cx).has_art(),
-            Screen::Empty => false,
+            _ => false,
         }
     }
 
@@ -164,6 +177,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "macos")]
+        self.credential_load.take();
         // A start with a stored login began its session before the window (`main.rs`); a sign in starts it here.
         let net::Session {
             updates: hook_tx,
@@ -276,6 +291,8 @@ impl Shell {
     /// `offline` (a `--login <state>` capture) starts no controller: nothing reaches the network, and the state shown
     /// is the one the preview set.
     fn show_login(&mut self, offline: bool, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        self.credential_load.take();
         crate::ui::set_theme(dc_tokens::Theme::Darker);
         let login = self.new_login(offline, cx);
         login.update(cx, |login, cx| login.focus_first(window, cx));
@@ -419,7 +436,31 @@ impl Shell {
             return;
         }
         let entry = dc_auth::credentials::account_entry(&id.to_string());
-        let Ok(Some(token)) = self.store.load(&entry) else {
+        #[cfg(target_os = "macos")]
+        self.load_credential(entry, window, cx, move |this, result, window, cx| {
+            if let Err(error) = result {
+                warn!(?error, "could not read the account login from Keychain");
+                if let Screen::Main(root) = &this.screen {
+                    root.update(cx, |root, cx| {
+                        root.switch_credential_failed(credential_message(error), cx);
+                    });
+                }
+            } else {
+                this.finish_switch(id, result.ok().flatten(), window, cx);
+            }
+        });
+        #[cfg(not(target_os = "macos"))]
+        self.finish_switch(id, self.store.load(&entry).ok().flatten(), window, cx);
+    }
+
+    fn finish_switch(
+        &mut self,
+        id: u64,
+        token: Option<Token>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(token) = token else {
             warn!("account {id} has no stored login, staying signed in");
             if let Screen::Main(root) = &self.screen {
                 root.update(cx, |root, cx| root.switch_failed(cx));
@@ -433,6 +474,101 @@ impl Shell {
         crate::ui::start_cache::forget();
         self.switched = true;
         self.signed_in(token, window, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn load_credential(
+        &mut self,
+        entry: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        loaded: impl FnOnce(&mut Self, Result<Option<Token>, CredentialError>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let store = self.store.clone();
+        let read = self.handle.spawn_blocking(move || store.load(&entry));
+        self.credential_load = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = read.await.unwrap_or(Err(CredentialError::Unavailable));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.credential_load.take();
+                loaded(this, result, window, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn retry_saved_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.credential_load.is_some() {
+            return;
+        }
+        self.load_credential(ACTIVE.to_owned(), window, cx, |this, result, window, cx| {
+            match result {
+                Ok(Some(token)) => this.start_session(token, None, None, window, cx),
+                Ok(None) => this.show_login(false, window, cx),
+                Err(error) => {
+                    warn!(?error, "could not read the saved login from Keychain");
+                    this.screen = Screen::CredentialProblem(error);
+                    cx.notify();
+                }
+            }
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    fn credential_problem(&self, error: CredentialError, cx: &mut Context<Self>) -> AnyElement {
+        use crate::ui::color;
+        use gpui::px;
+
+        let checking = self.credential_load.is_some();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(color("--background-base-lowest"))
+            .text_color(color("--text-default"))
+            .child(
+                div()
+                    .w(px(400.))
+                    .max_w_full()
+                    .p(px(24.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(div().text_xl().child("Saved login unavailable"))
+                    .child(credential_message(error))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .id("retry-saved-login")
+                                    .rounded(px(8.))
+                                    .px(px(12.))
+                                    .py(px(8.))
+                                    .bg(color("--brand-500"))
+                                    .text_color(gpui::white())
+                                    .when(!checking, |button| button.cursor_pointer())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.retry_saved_login(window, cx);
+                                    }))
+                                    .child(if checking { "Checking Keychain…" } else { "Try again" }),
+                            )
+                            .child(
+                                div()
+                                    .id("continue-to-sign-in")
+                                    .cursor_pointer()
+                                    .hover(|style| style.underline())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_login(false, window, cx);
+                                    }))
+                                    .child("Sign in"),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// The account's token was renewed (a password change): the stored login and the one kept for this run switch
@@ -466,13 +602,26 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let screen: AnyElement = match &self.screen {
             Screen::Empty => div().into_any_element(),
             Screen::Login(login) => login.clone().into_any_element(),
             Screen::Main(root) => root.clone().into_any_element(),
+            #[cfg(target_os = "macos")]
+            Screen::CredentialProblem(error) => self.credential_problem(*error, _cx),
         };
         div().size_full().child(screen)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn credential_message(error: CredentialError) -> &'static str {
+    match error {
+        CredentialError::Invalid => "Your saved login is invalid. Sign in again to replace it.",
+        CredentialError::TimedOut => "Keychain did not respond in time. Unlock your login keychain and try again.",
+        CredentialError::NoStore | CredentialError::Unavailable => {
+            "Gravecord could not read your saved login. Unlock your login keychain and allow Gravecord access if prompted."
+        }
     }
 }
 

@@ -181,6 +181,11 @@ impl Root {
         self.put_app_toast("Switch failed, sorry :(".to_owned(), false, cx);
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn switch_credential_failed(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.put_app_toast(message.to_owned(), false, cx);
+    }
+
     /// A tap on an account of the list: the shell reconnects with its token. The active account does nothing.
     pub(super) fn switch_account(&mut self, id: u64, cx: &mut Context<Self>) {
         self.account_switcher.manage = false;
