@@ -446,16 +446,21 @@ fn mac_app_menu(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &CloseWindow, cx| {
-        if let Some(active) = cx.active_window()
-            && let Ok(Some(native)) = active.update(cx, |_, window, _| {
+        let Some(active) = cx.active_window() else {
+            return;
+        };
+        // GPUI takes the active window out of its lookup table during action dispatch.
+        cx.defer(move |cx| {
+            let Ok(Some(native)) = active.update(cx, |_, window, _| {
                 notifications::macos::native_window(window)
-            })
-        {
+            }) else {
+                return;
+            };
             // performClose calls GPUI's should-close handler, which needs to borrow the app again.
             cx.foreground_executor()
                 .spawn(async move { native.performClose(None) })
                 .detach();
-        }
+        });
     });
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
