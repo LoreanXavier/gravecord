@@ -19,6 +19,8 @@ use std::time::Duration;
 /// The activity stage's box among the boxes tested for layers over them (`web_frames.rs`).
 const STAGE_ANCHOR: &str = "activity-stage-web";
 const POLL: Duration = Duration::from_millis(40);
+#[cfg(target_os = "macos")]
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct ActivityHost {
     web: WebHost,
@@ -27,6 +29,8 @@ pub(crate) struct ActivityHost {
     url: String,
     launch_id: String,
     ready: bool,
+    #[cfg(target_os = "macos")]
+    started: std::time::Instant,
     visible: bool,
     bounds: Placement,
     /// Commands waiting for an answer: nonce to (command, the token the page handed over).
@@ -131,10 +135,21 @@ pub(super) fn elapsed_text(seconds: u64) -> String {
 }
 
 impl Root {
+    fn activity_stage_slot(&self) -> AnyElement {
+        div()
+            .relative()
+            .size_full()
+            .child(self.anchor_probe("activity-stage"))
+            .child(self.web_frames.probe(STAGE_ANCHOR.to_owned(), None))
+            .into_any_element()
+    }
+
     /// `panel_8eCwJY activityPanel`: the visible game first, otherwise the embedded activity and Leave. It sits
     /// above the call panel (golden: 57px, a 12px pad, the 32px row, a 1px rule).
     pub(super) fn activity_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if let Some(panel) = self.running_game_panel(cx) {
+        if (!cfg!(target_os = "macos") || self.activities.running.is_none())
+            && let Some(panel) = self.running_game_panel(cx)
+        {
             return Some(panel);
         }
         let running = self.activities.running.as_ref()?;
@@ -196,6 +211,32 @@ impl Root {
                 })),
             cx,
         );
+        #[cfg(target_os = "macos")]
+        let open = {
+            let (guild, channel) = (running.guild, running.channel);
+            self.with_tip(
+                "activity-panel-open-tip",
+                Tip::body(Body::Text(pip_open_label(&name).into()), Side::Top),
+                div()
+                    .id("activity-panel-open")
+                    .size(px(32.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color("--interactive-background-hover")))
+                    .child(icon("maximize", 18., "--interactive-icon-default"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_activity_stage(guild, channel, cx);
+                    })),
+                cx,
+            )
+            .into_any_element()
+        };
+        let buttons = div().flex().items_center().gap(px(4.)).child(invite_btn);
+        #[cfg(target_os = "macos")]
+        let buttons = buttons.child(open);
         Some(
             div()
                 .parity_below("activity-panel", 1.)
@@ -249,14 +290,7 @@ impl Root {
                                 ),
                         ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(invite_btn)
-                        .child(leave),
-                )
+                .child(buttons.child(leave))
                 .into_any_element(),
         )
     }
@@ -272,7 +306,11 @@ impl Root {
     ) -> Option<AnyElement> {
         // The video window takes the place first (`pipVideoWindow ?? pipActivityWindow`, module 197808), unless the
         // user switched to Activity via module 6155 (`PictureInPictureStore`).
-        if !self.activities.pip || self.activities.pip_hidden || self.video_pip_shown() {
+        if !self.activities.pip
+            || self.activities.pip_hidden
+            || self.video_pip_shown()
+            || (cfg!(target_os = "macos") && self.activities.stage_seen)
+        {
             return None;
         }
         let running = self.activities.running.as_ref()?;
@@ -357,7 +395,7 @@ impl Root {
         #[cfg(feature = "capture")]
         let controls_always_visible = self.activities.pip_controls_pinned;
         #[cfg(not(feature = "capture"))]
-        let controls_always_visible = false;
+        let controls_always_visible = cfg!(target_os = "macos");
 
         let toolbar_btn = |id: &'static str, glyph: &'static str, tint: &'static str| {
             div()
@@ -381,14 +419,19 @@ impl Root {
                 "--interactive-icon-default",
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.activities.pip = false;
-                if target_guild != 0 {
-                    this.guild = Some(target_guild);
+                #[cfg(target_os = "macos")]
+                this.open_activity_stage(target_guild, target_channel, cx);
+                #[cfg(not(target_os = "macos"))]
+                {
+                    this.activities.pip = false;
+                    if target_guild != 0 {
+                        this.guild = Some(target_guild);
+                    }
+                    if target_channel != 0 {
+                        this.channel = Some(target_channel);
+                    }
+                    cx.notify();
                 }
-                if target_channel != 0 {
-                    this.channel = Some(target_channel);
-                }
-                cx.notify();
             })),
             cx,
         );
@@ -570,7 +613,7 @@ impl Root {
                         },
                     )
                     .child(toolbar)
-                    .child(mute_badge)
+                    .when(!cfg!(target_os = "macos"), |card| card.child(mute_badge))
                     .children(switcher),
             )
             .with_priority(2)
@@ -633,6 +676,107 @@ impl Root {
         ))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn open_activity_stage(&mut self, guild: u64, channel: u64, cx: &mut Context<Self>) {
+        if channel == 0 {
+            return;
+        }
+        self.activities.stage_minimized = false;
+        self.activities.pip_hidden = false;
+        if guild == 0 {
+            self.select_home(Some(channel));
+        } else if self.stores.guild(guild).is_some_and(|guild| {
+            guild.channels.iter().any(|known| {
+                known.id == channel && known.kind == dc_state::ChannelKind::Voice
+            })
+        }) {
+            self.open_voice_view(guild, channel, cx);
+        } else {
+            self.select(guild, Some(channel));
+            self.request_images();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn activity_text_stage_open(&self) -> bool {
+        cfg!(target_os = "macos")
+            && self.activities.expanded_in(self.channel)
+            && !self.voice_view_open()
+    }
+
+    pub(super) fn activity_text_stage(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(running) = self.activities.running.as_ref() else {
+            return div().into_any_element();
+        };
+        self.activities.stage_seen = true;
+        if self.activities.pip {
+            // The next frame has the new stage bounds from the canvas probe.
+            window.request_animation_frame();
+        }
+        let name = if running.name.is_empty() {
+            self.activities
+                .names
+                .get(&running.application_id)
+                .cloned()
+                .unwrap_or_else(|| "Activity".into())
+        } else {
+            running.name.clone()
+        };
+        let control = |id: &'static str, glyph: &str, label: &'static str| {
+            div()
+                .id(id)
+                .size(px(32.))
+                .role(gpui::Role::Button)
+                .aria_label(gpui::SharedString::new_static(label))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|style| style.bg(color("--interactive-background-hover")))
+                .child(icon(glyph, 18., "--interactive-icon-default"))
+        };
+        let minimize = control("text-activity-minimize", "minimize", "Minimize Activity")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.activities.stage_minimized = true;
+                this.activities.stage_seen = false;
+                if let Some(host) = this.activities.host.as_mut() {
+                    host.web.set_visible(false);
+                    host.visible = false;
+                }
+                cx.notify();
+            }));
+        let leave = control("text-activity-close", "close", dc_intl::t("VkMnR2"))
+            .on_click(cx.listener(|this, _, _, cx| this.leave_activity_by_hand(cx)));
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(color("--background-base-lower"))
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(48.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .border_b_1()
+                    .border_color(color("--border-subtle"))
+                    .child(div().flex_1().font_weight(FontWeight(600.)).child(name))
+                    .child(minimize)
+                    .child(leave),
+            )
+            .child(div().flex_1().min_h(px(0.)).relative().child(self.activity_stage_slot()))
+            .into_any_element()
+    }
+
     /// Makes the page match `activities.running`: created once its URL is known and the stage has been painted,
     /// placed on the stage, hidden under overlays, dropped when the activity ends. Called every frame.
     pub(super) fn activity_host_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -641,7 +785,10 @@ impl Root {
             .running
             .as_ref()
             .and_then(|running| Some((running.launch_id.clone(), running.url.clone()?)));
-        let stage_seen = std::mem::take(&mut self.activities.stage_seen);
+        let stage_seen = std::mem::take(&mut self.activities.stage_seen)
+            && (!cfg!(target_os = "macos")
+                || self.vv.fullscreen
+                || self.activities.expanded_in(self.channel));
         self.activities.pip = self.activities.running.is_some() && !stage_seen;
         let Some((launch_id, url)) = wanted else {
             if self.activities.host.take().is_some() {
@@ -661,17 +808,21 @@ impl Root {
         let pip = !stage_seen;
         // On the stage it steps aside for any layer of the app drawn over it (`web_frames.rs`) and for the sign-in
         // page, a web view of its own that no hitbox stands for.
-        let visible = if pip {
+        let visible = if cfg!(target_os = "macos") {
+            !pip && !self.overlay_open(false) && self.web_surface_shown(STAGE_ANCHOR)
+        } else if pip {
             !self.overlay_open(true)
         } else {
             !self.oauth_open() && self.web_surface_shown(STAGE_ANCHOR)
         };
+        let scale = window.scale_factor()
+            * if cfg!(target_os = "macos") { window.ui_zoom() } else { 1. };
         let stage = if pip {
             Some(pip_bounds(window))
         } else {
             self.activity_stage()
         }
-        .map(|bounds| Placement::whole(Area::logical(bounds, window.scale_factor())));
+        .map(|bounds| Placement::whole(Area::logical(bounds, scale)));
         if self.activities.host.is_none() {
             let (Some(bounds), Some(ctx)) = (stage, self.activity_context()) else {
                 return;
@@ -700,6 +851,8 @@ impl Root {
                         url,
                         launch_id,
                         ready: false,
+                        #[cfg(target_os = "macos")]
+                        started: std::time::Instant::now(),
                         visible,
                         bounds,
                         pending: HashMap::new(),
@@ -711,6 +864,8 @@ impl Root {
                 Err(error) => {
                     tracing::warn!("activity page could not be created: {error}");
                     self.activities.host_failed(&error.to_string());
+                    #[cfg(target_os = "macos")]
+                    self.leave_activity(cx);
                 }
             }
             return;
@@ -807,6 +962,12 @@ impl Root {
                     actions.extend(host.bridge.handle(&origin, &data, &host.ctx));
                 }
             }
+        }
+        #[cfg(target_os = "macos")]
+        if failure.is_none() && host.bridge.origin().is_none() && host.started.elapsed() >= START_TIMEOUT {
+            let step = if host.ready { "connect to the app" } else { "load the web view" };
+            tracing::warn!(step, "activity startup timed out");
+            failure = Some(format!("The activity did not {step} in time."));
         }
         if let Some(why) = failure {
             self.activities.host = None;
@@ -1296,13 +1457,7 @@ impl Root {
         state: VoiceAppSurfaceState,
     ) -> AnyElement {
         let stage_inner: AnyElement = match state {
-            VoiceAppSurfaceState::Launched => div()
-                .relative()
-                .size_full()
-                .child(self.anchor_probe("activity-stage"))
-                // Where the page's view sits, tested for layers drawn over it (`web_frames.rs`).
-                .child(self.web_frames.probe(STAGE_ANCHOR.to_owned(), None))
-                .into_any_element(),
+            VoiceAppSurfaceState::Launched => self.activity_stage_slot(),
             VoiceAppSurfaceState::AwaitingLaunch | VoiceAppSurfaceState::Loading => div()
                 .size_full()
                 .flex()

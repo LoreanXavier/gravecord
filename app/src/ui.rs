@@ -15754,6 +15754,8 @@ impl Render for Root {
                                 .unwrap_or_else(|| div().into_any_element())
                         } else if self.guild.is_some() && self.channel.is_none() {
                             self.no_text_channels_view()
+                        } else if self.activity_text_stage_open() {
+                            self.activity_text_stage(window, cx)
                         } else {
                             let gating = self.spoiler_gating_channel();
                             // The New Thread panel sits beside the whole chat column, header included.

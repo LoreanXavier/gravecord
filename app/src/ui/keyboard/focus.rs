@@ -471,6 +471,7 @@ impl Root {
             || self.channel_browser_open
             || self.screening_pending()
             || !self.can_send_here()
+            || self.activity_text_stage_open()
             || self.member_view.is_some()
             || self.voice_view_open()
         {

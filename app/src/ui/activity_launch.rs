@@ -133,6 +133,8 @@ pub(crate) struct Activities {
     pub(super) names: std::collections::HashMap<String, String>,
     /// The call view painted the stage this frame.
     pub(super) stage_seen: bool,
+    /// The user collapsed the macOS stage while this activity is running.
+    pub(super) stage_minimized: bool,
     /// The whole seconds the panel last showed, so a tick repaints it.
     pub(super) shown_seconds: Option<u64>,
     /// The page is in the picture-in-picture window (the call view's stage is not on screen).
@@ -147,6 +149,11 @@ pub(crate) struct Activities {
 }
 
 impl Activities {
+    pub(super) fn expanded_in(&self, channel: Option<Id>) -> bool {
+        !self.stage_minimized
+            && self.running.as_ref().is_some_and(|running| channel == Some(running.channel))
+    }
+
     pub(super) fn dialog_open(&self) -> bool {
         self.dialog.is_some()
     }
@@ -382,6 +389,13 @@ impl Root {
 
     /// A card was chosen: the checks, then the join or the start.
     pub(super) fn launch_activity(&mut self, app: &str, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if let Some(running) = self.activities.running.as_ref().filter(|r| r.application_id == app) {
+            let (guild, channel) = (running.guild, running.channel);
+            self.close_activity_shelf(cx);
+            self.open_activity_stage(guild, channel, cx);
+            return;
+        }
         tracing::info!(
             in_call = self.call.is_some(),
             launching = self.activities.launching.is_some(),
@@ -528,10 +542,14 @@ impl Root {
             "interaction" | "join" => {
                 if body["ok"].as_bool() == Some(true) {
                     // `EMBEDDED_ACTIVITY_LAUNCH_SUCCESS`: the shelf closes and the gateway opens the activity.
-                    self.activities.launching = None;
+                    let _launch = self.activities.launching.take();
                     mark_launched(&app);
                     remember_activity(&app);
                     self.close_activity_shelf(cx);
+                    #[cfg(target_os = "macos")]
+                    if let Some(launch) = _launch.filter(|launch| launch.app == app) {
+                        self.open_activity_stage(launch.guild, launch.channel, cx);
+                    }
                 } else {
                     failed(self, &format!("{step}: status {}", body["status"]), cx);
                 }
@@ -540,6 +558,10 @@ impl Root {
                 let ticket = body["body"]["ticket"].as_str().map(str::to_owned);
                 if body["ok"].as_bool() != Some(true) || ticket.is_none() {
                     failed(self, "proxy ticket", cx);
+                    #[cfg(target_os = "macos")]
+                    if self.activities.running.as_ref().is_some_and(|running| running.application_id == app) {
+                        self.leave_activity(cx);
+                    }
                     return true;
                 }
                 if let Some(running) = self
@@ -626,6 +648,11 @@ impl Root {
                     .map(|(card, _, _)| card.name)
                     .unwrap_or_default();
                 let app = instance.application_id.clone();
+                #[cfg(target_os = "macos")]
+                {
+                    self.activities.stage_minimized = false;
+                    self.activities.pip_hidden = false;
+                }
                 self.activities.running = Some(Running {
                     application_id: app.clone(),
                     name,
@@ -670,6 +697,11 @@ impl Root {
             return;
         };
         self.activities.oauth = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.activities.host = None;
+            self.activities.stage_seen = false;
+        }
         let session = self.stores.session_id.clone().unwrap_or_default();
         let (route, body) = leave_request(&running, &session);
         let _ = self.requests.send(Request::Rest {
@@ -965,6 +997,42 @@ mod tests {
         assert!(!Activities::is_me(&me, 8, "sess"));
     }
 
+    fn running_activity() -> Running {
+        Running {
+            application_id: "880".into(),
+            name: "Fixture".into(),
+            launch_id: "L1".into(),
+            location_id: "LOC".into(),
+            channel: 55,
+            guild: 44,
+            instance: instance(),
+            ticket: None,
+            url: None,
+            frame_id: "f".into(),
+            started: std::time::Instant::now(),
+        }
+    }
+
+    #[test]
+    fn the_expanded_activity_belongs_to_its_channel_until_minimized() {
+        let mut activities = Activities {
+            running: Some(running_activity()),
+            ..Activities::default()
+        };
+        assert!(!activities.expanded_in(None));
+        assert!(!activities.expanded_in(Some(9)));
+        assert!(activities.expanded_in(Some(55)));
+
+        activities.stage_minimized = true;
+        assert!(!activities.expanded_in(Some(55)));
+        assert!(activities.running.is_some());
+        activities.stage_minimized = false;
+        assert!(activities.expanded_in(Some(55)));
+
+        activities.running = None;
+        assert!(!activities.expanded_in(Some(55)));
+    }
+
     #[test]
     fn the_page_url_carries_the_ticket_and_no_account_credential() {
         let url = activity_url(&instance(), Some("tk en"), "frame");
@@ -999,19 +1067,7 @@ mod tests {
             ticket_body(55),
             json!({"use_stateless_ticket": true, "channel_id": "55"})
         );
-        let running = Running {
-            application_id: "880".into(),
-            name: "x".into(),
-            launch_id: "L1".into(),
-            location_id: "LOC".into(),
-            channel: 55,
-            guild: 44,
-            instance: instance(),
-            ticket: None,
-            url: None,
-            frame_id: "f".into(),
-            started: std::time::Instant::now(),
-        };
+        let running = running_activity();
         assert_eq!(
             leave_request(&running, "sess"),
             (
