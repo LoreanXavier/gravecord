@@ -1280,8 +1280,9 @@ fn run(
 }
 
 impl WebHost {
-    /// Makes the surface over `placement` of `window` (device pixels of its client area). Windows uses `data_dir`
-    /// for website storage and macOS uses the app's WebKit store. [`HostEvent::Ready`] says the relay is ready.
+    /// Makes the surface over `placement` of `window` (device pixels of its client area). On Windows, website
+    /// storage lives in `data_dir`. On macOS, WebKit uses a persistent store identified by `data_dir`.
+    /// [`HostEvent::Ready`] says the relay is ready.
     pub fn new(
         window: &impl HasWindowHandle,
         data_dir: PathBuf,
@@ -1367,11 +1368,11 @@ impl WebHost {
     #[cfg(target_os = "macos")]
     fn with_page_kind(
         window: &impl HasWindowHandle,
-        _data_dir: PathBuf,
+        data_dir: PathBuf,
         placement: Placement,
         page: Page,
     ) -> Result<Self, Error> {
-        macos::start(window, placement, page)
+        macos::start(window, &data_dir, placement, page)
     }
 
     #[cfg(windows)]

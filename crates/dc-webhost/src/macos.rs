@@ -22,10 +22,13 @@ use raw_window_handle::{
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebView, WebViewBuilder, WebViewBuilderExtDarwin, WebViewExtMacOS};
 
@@ -89,8 +92,15 @@ struct Surface {
     captcha_html: Option<String>,
 }
 
+fn profile_store_identifier(data_dir: &Path) -> [u8; 16] {
+    // Keep this namespace and the directory's original bytes stable across launches, even before the directory exists.
+    const WEBKIT_STORE_NAMESPACE: Uuid = Uuid::from_u128(0x031f26b5_4ada_455c_88b6_b580d82ea780);
+    *Uuid::new_v5(&WEBKIT_STORE_NAMESPACE, data_dir.as_os_str().as_bytes()).as_bytes()
+}
+
 pub(super) fn start(
     window: &impl HasWindowHandle,
+    data_dir: &Path,
     placement: Placement,
     page: Page,
 ) -> Result<WebHost, Error> {
@@ -120,7 +130,7 @@ pub(super) fn start(
     let still = StillSlot::default();
     let frame = placement.frame.snapped();
     let background = page.opaque();
-    let mut builder = WebViewBuilder::new()
+    let builder = WebViewBuilder::new()
         .with_bounds(Rect {
             position: PhysicalPosition::new(0, 0).into(),
             size: PhysicalSize::new(frame.width().max(1) as u32, frame.height().max(1) as u32)
@@ -131,6 +141,12 @@ pub(super) fn start(
         .with_autoplay(true)
         .with_allow_link_preview(false)
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
+    let mut builder = match &page {
+        Page::Html(..) | Page::Url { .. } => {
+            builder.with_data_store_identifier(profile_store_identifier(data_dir))
+        }
+        Page::Captcha { .. } | Page::Site(_) => builder.with_incognito(true),
+    };
     if let Some(Rgb(r, g, b)) = background {
         builder = builder.with_background_color((r, g, b, 255));
     }
@@ -146,14 +162,11 @@ pub(super) fn start(
     let captures_stills = matches!(&page, Page::Url { .. });
     builder = match page {
         Page::Html(html, _) => serve_page(builder, html).with_initialization_script(RELAY_SCRIPT),
-        Page::Captcha { user_agent, .. } => {
-            let builder = builder.with_incognito(true);
-            match user_agent {
-                Some(user_agent) => builder.with_user_agent(user_agent),
-                None => builder,
-            }
-        }
-        Page::Site(url) => builder.with_incognito(true).with_url(url),
+        Page::Captcha { user_agent, .. } => match user_agent {
+            Some(user_agent) => builder.with_user_agent(user_agent),
+            None => builder,
+        },
+        Page::Site(url) => builder.with_url(url),
         Page::Url { url, referer } => {
             let mut headers = wry::http::HeaderMap::new();
             if let Some(referer) =
