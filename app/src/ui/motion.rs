@@ -2078,7 +2078,16 @@ pub fn system_prefers_reduced_motion() -> bool {
     read.is_ok() && enabled == 0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn system_prefers_reduced_motion() -> bool {
+    #[cfg(feature = "capture")]
+    if let Ok(forced) = std::env::var("GRAVECORD_SYSTEM_REDUCED_MOTION") {
+        return forced == "1";
+    }
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn system_prefers_reduced_motion() -> bool {
     false
 }
