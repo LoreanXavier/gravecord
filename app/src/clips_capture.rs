@@ -391,7 +391,8 @@ mod tests {
         let big = settings_for(7, 2560, 1440, 1080, 60, 75).unwrap();
         assert_eq!((big.width, big.height, big.fps), (1920, 1080, 60));
         assert_eq!(big.source, SourceId::Window(7));
-        assert!(!big.audio, "the game sound has its own capture");
+        // ScreenCaptureKit includes game audio. Windows records it through WASAPI.
+        assert_eq!(big.audio, cfg!(target_os = "macos"));
         assert!(big.validate().is_ok());
         let low = settings_for(7, 2560, 1440, 720, 30, 75).unwrap();
         assert_eq!((low.width, low.height, low.fps), (1280, 720, 30));

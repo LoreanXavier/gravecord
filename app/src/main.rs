@@ -23,6 +23,8 @@ mod intl;
 mod logging;
 #[cfg(target_os = "macos")]
 mod mac_titlebar;
+#[cfg(target_os = "macos")]
+mod macos_bundle_check;
 mod login_art;
 mod lottie;
 mod markup_preview;
@@ -425,6 +427,13 @@ async fn open_link_when_ready(
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--check-macos-bundle")
+    {
+        return macos_bundle_check::run();
+    }
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {

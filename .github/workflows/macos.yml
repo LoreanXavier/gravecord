@@ -31,8 +31,17 @@ jobs:
           git -C vendor/zed apply ../../patches/gpui.patch
       - name: Test macOS platform crates
         run: cargo test --locked -p dc-auth -p dc-detect -p dc-hotkey -p dc-media -p dc-webhost
+      - name: Test macOS app behavior
+        run: >-
+          cargo test --locked -p gravecord --
+          app_bundle_loads_its_own_resources
+          clips_capture::tests::settings_follow_the_page
+          ui::media_image::tests::loaded_reactions_prefetch_custom_and_unicode_emoji
       - name: Package arm64 app
         run: cargo xtask package-macos
+      - name: Check packaged resources and text rendering
+        run: |
+          "$GRAVECORD_DIST_DIR/macos/release-aarch64/gravecord.app/Contents/MacOS/gravecord" --check-macos-bundle
       - uses: actions/upload-artifact@v4
         with:
           name: gravecord-apple-silicon
