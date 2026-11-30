@@ -13864,6 +13864,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        window.set_ui_zoom(self.zoom_factor(), cx);
         self.video.scale.set(window.scale_factor());
         // Autoscroll takes the mouse (Blink's `AutoscrollController`): no message keeps its hover bar while it is on.
         if autoscroll::active(&self.autoscroll) {
@@ -13907,7 +13908,6 @@ impl Render for Root {
         if !regions::is_cached(regions::Kind::Messages) || self.hovered.is_none() {
             hover_bar::begin_frame();
         }
-        window.set_ui_zoom(self.zoom_factor(), cx);
         self.sync_client_theme();
         self.ui_scale.set(window.scale_factor());
         self.account_form_focus(window, cx);
