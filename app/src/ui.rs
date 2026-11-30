@@ -2857,6 +2857,9 @@ impl Root {
                 }
             }
             Update::Fetched { key, body } => {
+                let Some(key) = self.search_response_key(key) else {
+                    return;
+                };
                 self.profile_answered(&key, &body);
                 if let Some(orig) = key.strip_prefix("attachment-refresh:") {
                     // Module 740024 (`679164.AN`): copy refreshed signed attachment CDN URL (or fallback to original).
@@ -8566,22 +8569,7 @@ impl Root {
             .is_some_and(|channel| self.stores.is_system_dm(channel));
         // Module 187360: the bell is slashed while the channel is muted or its resolved level is not All Messages.
         let muted = self.channel_bell_slashed();
-        // Module 586944: "Search in DMs" (`m7OrlR`) in the every-DM context, else "Search {name}" (`LDZtFO`) with the
-        // server's or the conversation's name (the key is the same for both; its Turkish reads "{name} sunucusunu ara").
-        let search = if self.search_all_dms() {
-            dc_intl::t!("m7OrlR").to_owned()
-        } else {
-            dc_intl::t!(
-                "LDZtFO",
-                name = match &dm_user {
-                    Some(user) => user.username.as_str(),
-                    None => self
-                        .current_guild()
-                        .map(|guild| guild.name.as_str())
-                        .unwrap_or_default(),
-                }
-            )
-        };
+        let search = self.search_placeholder();
         // Header icons brighten to `--interactive-text-default` under the pointer.
         // A button whose popout is open shows in `--interactive-text-active`.
         let open_popout = |name: &str| match name {
@@ -14086,21 +14074,7 @@ impl Render for Root {
         let feed_changed = changed(&mut self.prepared.inventory, feed);
         self.prepare_inventory_feed(feed_changed, cx);
         self.prepare_inventory_popout();
-        // The header's search field keeps its own editor; its placeholder names the place.
-        let place = match self
-            .current_dm()
-            .and_then(|channel| self.stores.dm_recipient(channel))
-        {
-            Some(user) => user.username.clone(),
-            None => match self.current_dm().filter(|channel| channel.kind == 3) {
-                Some(channel) => self.private_channel_name(channel),
-                None => self
-                    .current_guild()
-                    .map(|guild| guild.name.clone())
-                    .unwrap_or_default(),
-            },
-        };
-        self.search_field(dc_intl::t!("LDZtFO", name = place), cx);
+        self.search_field(window, cx);
         // The chat column less the message's 72px gutter and its 24 + 16px right padding.
         self.viewport = (
             f32::from(window.viewport_size().width),
@@ -14244,6 +14218,10 @@ impl Render for Root {
                     return;
                 }
                 if !event.is_held && this.voice_key_down(keys, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.inline_search_key(keys, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
