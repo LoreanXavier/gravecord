@@ -4799,8 +4799,7 @@ impl Root {
                     img(self.disconnected_background(width, height))
                         .absolute()
                         .inset_0()
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Fill),
+                        .size_full(),
                 )
             })
             .child(self.call_header(channel, true, None, None, cx))
