@@ -4793,12 +4793,16 @@ impl Root {
         div()
             .absolute()
             .inset_0()
-            .child(
-                img(self.disconnected_background(width, height))
-                    .absolute()
-                    .inset_0()
-                    .size_full(),
-            )
+            .bg(color("--black"))
+            .when(allowed, |view| {
+                view.child(
+                    img(self.disconnected_background(width, height))
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Fill),
+                )
+            })
             .child(self.call_header(channel, true, None, None, cx))
             .child(
                 div()

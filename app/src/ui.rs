@@ -6776,6 +6776,19 @@ impl Root {
 
     fn rail_item(&self, guild: &Guild, cx: &mut Context<Self>) -> impl IntoElement {
         let id = guild.id;
+        let local_call = self.call.as_ref().filter(|call| call.guild == id);
+        let remote_stream = local_call.is_none()
+            && self.stores.current_user.as_ref().is_some_and(|me| {
+                self.stores.voice_states.get(&id).is_some_and(|states| {
+                    states.iter().any(|state| {
+                        state.user_id == me.id
+                            && state.self_stream
+                            && !state.session_id.is_empty()
+                            && self.stores.session_id.as_deref() != Some(state.session_id.as_str())
+                    })
+                })
+            });
+        let stream_badge = remote_stream || (local_call.is_some() && self.in_a_stream());
         let selected = self.guild == Some(id) && !self.in_favorites();
         let counts = self.guild_rail_counts(guild);
         let image = self.images.get(&format!("guild:{id}")).cloned();
@@ -6847,50 +6860,48 @@ impl Root {
                 counts.high_mentions == 0,
                 selected.then_some("rail-mention-badge"),
             ))
-            // The server this client is in a call in carries a green speaker at the icon's top right.
-            .when(
-                self.call.as_ref().is_some_and(|call| call.guild == id),
-                |this| {
-                    this.child(
-                        div()
+            .when(local_call.is_some() || remote_stream, |this| {
+                let badge = div()
+                    .absolute()
+                    .right(px(14.))
+                    .top(px(-2.))
+                    .size(px(14.))
+                    .rounded_full()
+                    .bg(color(if remote_stream {
+                        "--icon-overlay-dark"
+                    } else {
+                        "--status-positive"
+                    }))
+                    .shadow(vec![gpui::BoxShadow {
+                        color: color("--background-base-lowest").into(),
+                        offset: gpui::point(px(0.), px(0.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(2.),
+                        inset: false,
+                    }])
+                    .flex()
+                    .items_center()
+                    .justify_center();
+                let badge = if stream_badge {
+                    // Keep the monitor and stand clear of the disc's rounded edge.
+                    badge.child(
+                        icon("rail_stream_badge", 10., "--white")
                             .absolute()
-                            .right(px(14.))
-                            .top(px(-2.))
-                            .size(px(14.))
-                            .rounded_full()
-                            .bg(color("--status-positive"))
-                            .shadow(vec![gpui::BoxShadow {
-                                color: color("--background-base-lowest").into(),
-                                offset: gpui::point(px(0.), px(0.)),
-                                blur_radius: px(0.),
-                                spread_radius: px(2.),
-                                inset: false,
-                            }])
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            // `getCurrentUserActiveStream` (module 396655): the stream this client sends or
-                            // the one it watches puts the screen on the badge.
-                            .child(if self.in_a_stream() {
-                                icon("rail_stream_badge", 12., "--white").into_any_element()
-                            } else if self.call.as_ref().is_some_and(|call| call.camera) {
-                                icon("rail_camera_badge", 10., "--white").into_any_element()
-                            } else if self.call.as_ref().is_some_and(|call| {
-                                self.stores.guild(call.guild).is_some_and(|guild| {
-                                    guild.channels.iter().any(|channel| {
-                                        channel.id == call.channel
-                                            && channel.kind == ChannelKind::Other(13)
-                                    })
-                                })
-                            }) {
-                                // A Stage's badge carries its own glyph (stage-ann/stage-live).
-                                icon("stage_channel", 10., "--white").into_any_element()
-                            } else {
-                                icon("voice_channel", 10., "--white").into_any_element()
-                            }),
+                            .left(px(2.))
+                            .top(px(2.5)),
                     )
-                },
-            )
+                } else {
+                    let glyph = if local_call.is_some_and(|call| call.camera) {
+                        "rail_camera_badge"
+                    } else if local_call.is_some_and(|call| self.is_stage_voice_channel(id, call.channel)) {
+                        "stage_channel"
+                    } else {
+                        "voice_channel"
+                    };
+                    badge.child(icon(glyph, 10., "--white"))
+                };
+                this.child(badge)
+            })
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
