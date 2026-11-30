@@ -129,6 +129,23 @@ impl Root {
         self.guild_subscriptions.connection_closed(&keep);
     }
 
+    pub(super) fn member_sidebar_status<'a>(
+        &'a self,
+        list: Option<&member_list::MemberList>,
+        index: usize,
+        user: Id,
+        fallback: &'a str,
+    ) -> &'a str {
+        if list.is_some_and(|list| list.is_offline_row(index)) {
+            "offline"
+        } else {
+            self.stores
+                .presence
+                .get(user, self.guild)
+                .map_or(fallback, |presence| presence.status.as_str())
+        }
+    }
+
     /// The heights the member list draws its rows at, in order.
     pub(super) fn member_row_heights(&self, list: Option<&member_list::MemberList>) -> Vec<f32> {
         let hide_headers = super::plugin_hooks::no_role_headers::is_enabled();
@@ -143,8 +160,12 @@ impl Root {
                     return 0.;
                 }
                 match row {
-                    member_list::Row::Member { user, .. }
+                    member_list::Row::Member { user, status, .. }
                         if list.and_then(|list| list.group_at(index)).is_none()
+                            && !matches!(
+                                self.member_sidebar_status(list, index, user.id, status),
+                                "offline" | "invisible"
+                            )
                             && self.has_presence_line(user, self.guild) =>
                     {
                         44.

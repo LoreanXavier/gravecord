@@ -4386,6 +4386,20 @@ impl Root {
                         .map(|m| m.author.id),
                 );
             }
+            if let Some(channel) = self.current_channel()
+                && dc_state::permissions::is_private(guild, channel)
+            {
+                users.extend(
+                    channel
+                        .overwrites
+                        .iter()
+                        .filter(|entry| {
+                            entry.kind == 1
+                                && entry.allow & dc_state::permissions::VIEW_CHANNEL != 0
+                        })
+                        .map(|entry| entry.id),
+                );
+            }
             self.request_display_members(id, users);
         }
         self.request_stored_app_icon();
@@ -4907,11 +4921,8 @@ impl Root {
                 MemberRow::Member {
                     user, nick, status, ..
                 } => {
-                    let status = self
-                        .stores
-                        .presence
-                        .get(user.id, self.guild)
-                        .map_or(status.as_str(), |p| p.status.as_str());
+                    let status = self.member_sidebar_status(list, row_index, user.id, status);
+                    let offline = matches!(status, "offline" | "invisible");
                     let name = self
                         .smyn_first_name(
                             user,
@@ -4923,14 +4934,14 @@ impl Root {
                                 .unwrap_or_else(|| user.display_name().to_owned())
                         });
                     // Module 110574 draws module 342312's `ActivityStatus` here (BetterActivities patches it).
-                    let activity = self.activity_status_line(
+                    let activity = (!offline).then(|| self.activity_status_line(
                         user,
                         self.guild,
                         16.,
                         "--channels-default",
                         "member",
                         cx,
-                    );
+                    )).flatten();
                     let height = if activity.is_some() { 42. } else { 40. };
                     let has_nameplate =
                         user.nameplate.is_some() && !plugin_hooks::declutter::hides_nameplate();
@@ -4975,6 +4986,7 @@ impl Root {
                             member_selected,
                             |this| this.bg(color("--interactive-background-selected")),
                         )
+                        .when(offline, |row| row.opacity(0.42).hover(|style| style.opacity(1.)))
                         .children(member_banner)
                         .children(nameplate)
                         .child(self.member_avatar(
@@ -6863,8 +6875,8 @@ impl Root {
             .when(local_call.is_some() || remote_stream, |this| {
                 let badge = div()
                     .absolute()
-                    .right(px(14.))
-                    .top(px(-2.))
+                    .right(px(9.))
+                    .top(px(-5.))
                     .size(px(14.))
                     .rounded_full()
                     .bg(color(if remote_stream {
@@ -6888,7 +6900,7 @@ impl Root {
                         icon("rail_stream_badge", 10., "--white")
                             .absolute()
                             .left(px(2.))
-                            .top(px(2.5)),
+                            .top(px(2.)),
                     )
                 } else {
                     let glyph = if local_call.is_some_and(|call| call.camera) {

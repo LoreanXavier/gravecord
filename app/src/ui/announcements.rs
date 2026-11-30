@@ -103,17 +103,104 @@ impl Root {
         })
     }
 
+    fn private_channel_access(
+        &self,
+        guild: &dc_state::Guild,
+        channel: &Channel,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        channel
+            .overwrites
+            .iter()
+            .filter(|entry| entry.id != guild.id && entry.allow & permissions::VIEW_CHANNEL != 0)
+            .filter_map(|entry| {
+                let (name, mark) = match entry.kind {
+                    0 => {
+                        let name = guild.roles.get(&entry.id)?.clone();
+                        let tint = guild
+                            .role_info
+                            .get(&entry.id)
+                            .map(|role| role.color)
+                            .filter(|color| *color != 0)
+                            .map_or_else(|| color("--text-muted"), |rgb| gpui::rgb(rgb).into());
+                        let dot = div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(tint)
+                            .into_any_element();
+                        (name, dot)
+                    }
+                    1 => {
+                        let member = self.stores.members.get(guild.id, entry.id);
+                        let user = self
+                            .stores
+                            .users
+                            .get(&entry.id)
+                            .or_else(|| member.map(|member| &member.user))
+                            .or_else(|| {
+                                self.stores
+                                    .current_user
+                                    .as_ref()
+                                    .filter(|user| user.id == entry.id)
+                            })?;
+                        let name = member
+                            .and_then(|member| member.nick.clone())
+                            .unwrap_or_else(|| user.display_name().to_owned());
+                        let (key, url) = self.guild_avatar_source_in(user, Some(guild.id));
+                        let mark = if let Some(picture) = self.images.get(&key) {
+                            img(picture.clone())
+                                .size(px(16.))
+                                .rounded_full()
+                                .into_any_element()
+                        } else {
+                            self.want_image(key, url, cx);
+                            icon("member_add_role", 14., "--text-muted").into_any_element()
+                        };
+                        (name, mark)
+                    }
+                    _ => return None,
+                };
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .px(px(7.))
+                        .h(px(24.))
+                        .rounded(px(6.))
+                        .bg(color("--background-mod-subtle"))
+                        .text_size(px(12.))
+                        .text_color(color("--text-default"))
+                        .child(mark)
+                        .child(name)
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
     /// The first row of a server text or announcement channel (strings `Szye2K` and `jRNiwM` of module 818418): the
     /// 68px circle with the channel's glyph at 42px, "Welcome to #name!", "This is the start of the #name channel."
     /// and, with Manage Channels, the Edit Channel button. Measured in capture stage-ann/ann-view: icon at (391, 350),
     /// title box 40 high 8px under it, sentence 8px under that, button 12px under that.
     pub(super) fn channel_welcome(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.current_channel()?;
-        let guild = self.guild?;
+        let guild = self.current_guild()?;
         let name = channel.name.clone();
         let target = channel.id;
         // The hash for every kind: the capture of an announcement channel (stage-ann/ann-view) shows it too.
-        let glyph = "text_channel";
+        let private = permissions::is_private(guild, channel);
+        let glyph = if private {
+            "text_channel_lock"
+        } else {
+            "text_channel"
+        };
+        let access = if private {
+            self.private_channel_access(guild, channel, cx)
+        } else {
+            Vec::new()
+        };
+        let guild = guild.id;
         let can_edit = self.my_permission(guild, Some(channel), permissions::MANAGE_CHANNELS);
         Some(
             div()
@@ -149,31 +236,82 @@ impl Root {
                                 .text_size(px(16.))
                                 .line_height(px(22.))
                                 .text_color(color("--text-default"))
-                                .child(format!("This is the start of the #{name} channel.")),
+                                .child(if private {
+                                    format!("This is the start of the private #{name} channel.")
+                                } else {
+                                    format!("This is the start of the #{name} channel.")
+                                }),
                         )
                         .when(can_edit, |column| {
                             column.child(
-                                div().mt(px(12.)).flex().child(
-                                    div()
-                                        .id("channel-welcome-edit")
-                                        .h(px(32.))
-                                        .px(px(11.))
-                                        .rounded(px(8.))
-                                        .bg(rgba(0x97979f1f))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.))
-                                        .cursor_pointer()
-                                        .text_size(px(14.))
-                                        .line_height(px(18.))
-                                        .font_weight(FontWeight(500.))
-                                        .text_color(color("--text-strong"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.open_channel_settings(target, window, cx)
-                                        }))
-                                        .child(icon("settings_edit_pencil", 16., "--text-strong"))
-                                        .child("Edit Channel"),
-                                ),
+                                div()
+                                    .mt(px(12.))
+                                    .flex()
+                                    .gap(px(8.))
+                                    .when(private, |actions| {
+                                        actions.child(
+                                            div()
+                                                .id("channel-welcome-add-access")
+                                                .h(px(32.))
+                                                .px(px(11.))
+                                                .rounded(px(8.))
+                                                .bg(rgba(0x97979f1f))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.))
+                                                .cursor_pointer()
+                                                .text_size(px(14.))
+                                                .font_weight(FontWeight(500.))
+                                                .text_color(color("--text-strong"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.open_grant_channel_access(
+                                                        guild, target, false, cx,
+                                                    )
+                                                }))
+                                                .child(icon(
+                                                    "member_add_role",
+                                                    16.,
+                                                    "--text-strong",
+                                                ))
+                                                .child(dc_intl::t("dMJ3Y6")),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id("channel-welcome-edit")
+                                            .h(px(32.))
+                                            .px(px(11.))
+                                            .rounded(px(8.))
+                                            .bg(rgba(0x97979f1f))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .cursor_pointer()
+                                            .text_size(px(14.))
+                                            .line_height(px(18.))
+                                            .font_weight(FontWeight(500.))
+                                            .text_color(color("--text-strong"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_channel_settings(target, window, cx)
+                                            }))
+                                            .child(icon(
+                                                "settings_edit_pencil",
+                                                16.,
+                                                "--text-strong",
+                                            ))
+                                            .child("Edit Channel"),
+                                    ),
+                            )
+                        })
+                        .when(!access.is_empty(), |column| {
+                            column.child(
+                                div()
+                                    .parity("channel-welcome-access")
+                                    .mt(px(12.))
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .children(access),
                             )
                         }),
                 )

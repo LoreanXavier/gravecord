@@ -175,6 +175,14 @@ impl MemberList {
             .map(|(id, count)| (id.as_str(), *count))
     }
 
+    /// Whether a row falls under the server's offline section.
+    pub fn is_offline_row(&self, index: usize) -> bool {
+        let end = self.group_starts.partition_point(|start| *start <= index);
+        end.checked_sub(1)
+            .and_then(|group| self.groups.get(group))
+            .is_some_and(|(id, _)| id == "offline")
+    }
+
     /// `GUILD_MEMBER_UPDATE` (module 963307 `rebuildMember`): the listed row of that user takes the new nickname and
     /// roles; rows of other users, and the group sizes, only change through list operations.
     pub fn member_updated(&mut self, data: &Value) {

@@ -28,6 +28,7 @@ use super::lottie_icon::{self, Anim};
 use super::tooltip::{Side, Tip};
 use super::video_tiles::TileKind;
 use super::{Root, avatar_source, color, icon};
+use crate::parity::Parity;
 use dc_state::Id;
 use dc_voice::VideoSource;
 use gpui::{
@@ -225,7 +226,31 @@ pub(super) struct VideoPip {
     /// `openPosition` and `pipWidths[VIDEO]`, read from storage the first time.
     place: Option<(Corner, f32)>,
     drag: Option<Drag>,
+    docking: Option<DockGlide>,
     resize: Option<Resize>,
+}
+
+#[derive(Clone, Copy)]
+struct DockGlide {
+    from: (f32, f32),
+    started: Instant,
+}
+
+const DOCK_DURATION: Duration = Duration::from_millis(320);
+
+impl DockGlide {
+    fn position(self, target: (f32, f32), now: Instant) -> Option<(f32, f32)> {
+        let progress =
+            now.saturating_duration_since(self.started).as_secs_f32() / DOCK_DURATION.as_secs_f32();
+        if progress >= 1. {
+            return None;
+        }
+        let eased = 1. - (1. - progress).powi(3);
+        Some((
+            self.from.0 + (target.0 - self.from.0) * eased,
+            self.from.1 + (target.1 - self.from.1) * eased,
+        ))
+    }
 }
 
 /// What the window shows (`participantOnScreen`).
@@ -388,6 +413,7 @@ impl Root {
 
     /// The press on the window (`handleMouseDown` with `dragAnywhere`).
     fn video_pip_press(&mut self, pointer: (f32, f32), at: (f32, f32)) {
+        self.video_pip.docking = None;
         self.video_pip.drag = Some(Drag {
             start: pointer,
             offset: (pointer.0 - at.0, pointer.1 - at.1),
@@ -448,6 +474,10 @@ impl Root {
             && drag.dragging
         {
             let next = settle(pointer, drag.velocity, max);
+            self.video_pip.docking = Some(DockGlide {
+                from: drag.at,
+                started: Instant::now(),
+            });
             self.video_pip_store(next, width);
         }
     }
@@ -609,7 +639,7 @@ impl Root {
 
     pub(super) fn video_pip_layer(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.activity_pip_available() && self.video_pip.selected == PipWindowKind::Activity {
@@ -660,23 +690,16 @@ impl Root {
         let size = window.viewport_size();
         let max = (f32::from(size.width), f32::from(size.height));
         let ((width, height), target) = self.video_pip_rect(max);
-        let position = if super::motion::reduced() || self.video_pip.resize.is_some() {
-            target
-        } else {
-            let config = super::motion::SpringConfig::new(80., 8.);
-            let follow = |axis, value| {
-                super::motion::spring_value(
-                    super::motion::key(&("video-pip-position", guild, channel, axis)),
-                    value,
-                    config,
-                )
-            };
-            kept_inside(
-                (follow(0, target.0), follow(1, target.1)),
-                (width, height),
-                max,
-            )
-        };
+        let glide = self
+            .video_pip
+            .docking
+            .filter(|_| !super::motion::reduced() && self.video_pip.resize.is_none())
+            .and_then(|glide| glide.position(target, Instant::now()));
+        let position = glide.map_or(target, |at| {
+            super::motion::keep_animating();
+            super::regions::notify_root_next_frame(window);
+            kept_inside(at, (width, height), max)
+        });
         let (x, y) = position;
         let (corner, _) = self.video_pip_place();
         // The picture, or the person's 80px avatar (module 806911 renders the video component's avatar fallback).
@@ -1022,6 +1045,7 @@ impl Root {
                             .top(px(y))
                             .w(px(width))
                             .h(px(height))
+                            .parity("video-pip-window")
                             .rounded(px(8.))
                             .shadow(vec![gpui::BoxShadow {
                                 color: gpui::hsla(0., 0., 0., 0.32),
