@@ -4,7 +4,7 @@
 //! `OUT_DIR` and compile it with the rest of their resources.
 
 /// The repository the binaries are built from.
-pub const REPOSITORY: &str = "https://github.com/MagiqueDeveloper/gravecord";
+pub const REPOSITORY: &str = "https://github.com/MagiqueDeveloper/gravecord-macOS";
 pub const PRODUCT: &str = "gravecord-macOS";
 pub const COPYRIGHT: &str =
     "Copyright (C) gravecord-macOS contributors. Licensed under GPL-3.0-or-later.";

@@ -8,6 +8,9 @@ use std::process::{Command, Stdio};
 #[path = "../../app/src/notifications/macos_icon.rs"]
 mod macos_icon;
 
+/// The release asset the macOS updater downloads (`app/src/updater.rs`).
+pub const UPDATE_ASSET: &str = "gravecord-aarch64-macos.zip";
+
 pub fn run(repo: &Path, args: &[&str]) -> Result<()> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         bail!("package-macos must run natively on an Apple Silicon Mac");
@@ -20,6 +23,8 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<()> {
     let binary = build_executable(repo, debug)?;
     let profile = if debug { "debug" } else { "release" };
     let version = package::app_version(repo)?;
+    let key = package::signing_key(&package::keys_dir()?)?;
+    package::ensure_key_source(repo, &key)?;
     let dist = package::dist_dir(repo).join("macos");
     fs::create_dir_all(&dist)?;
     let staging = tempfile::Builder::new()
@@ -39,18 +44,24 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<()> {
             .arg(&staged_bundle),
     )?;
 
-    let archive_name = format!(
-        "gravecord-{version}-aarch64-macos{}.zip",
-        if debug { "-debug" } else { "" }
-    );
-    let staged_archive = staging.path().join(&archive_name);
+    let plain_archive = staging.path().join("plain.zip");
     run_command(
         Command::new("ditto")
             .args(["-c", "-k", "--keepParent"])
             .arg(&staged_bundle)
-            .arg(&staged_archive),
+            .arg(&plain_archive),
     )?;
-    run_command(Command::new("unzip").arg("-tq").arg(&staged_archive))?;
+    run_command(Command::new("unzip").arg("-tq").arg(&plain_archive))?;
+    let body = fs::read(&plain_archive).context("could not read the macOS zip")?;
+    let signed = package::sign(&body, &version, "stable", UPDATE_ASSET, &key)?;
+    let archive_name = if debug {
+        format!("gravecord-{version}-aarch64-macos-debug.zip")
+    } else {
+        UPDATE_ASSET.to_owned()
+    };
+    let staged_archive = staging.path().join(&archive_name);
+    fs::write(&staged_archive, &signed)
+        .with_context(|| format!("could not write {}", staged_archive.display()))?;
 
     // Keep the previous release usable if preparation fails or another packager is publishing.
     let lock = fs::File::options()
@@ -192,6 +203,11 @@ fn stage(repo: &Path, bundle: &Path, binary: &Path, version: &str) -> Result<()>
     run_command(Command::new("plutil").arg("-lint").arg(&info))?;
     let assets = repo.join("app/assets");
     package::mirror(&assets, &resources.join("app/assets"))?;
+    // Marks an installed app for the updater (`updater::installed_dir`); portable/dev copies omit it.
+    std::fs::write(
+        resources.join("install.manifest"),
+        format!("version {version}\n"),
+    )?;
     let source = std::fs::read(assets.join("branding/gravecord/app/gravecord_256.png"))?;
     let icon_png = resources.join("gravecord-dock.png");
     std::fs::write(&icon_png, macos_icon::padded_png(&source)?)?;

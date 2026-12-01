@@ -19,7 +19,7 @@
 > **gravecord-macOS is a fork of [gravecord](https://github.com/LoreanXavier/gravecord) focused on native Apple Silicon macOS.** Upstream gravecord is made by one person in their spare time; if you want to see that project finished, please consider supporting it on [**Patreon**](https://www.patreon.com/loreanxavier).
 
 > [!WARNING]
-> **Early release (0.3.2).** Parts of it work well, others are not built yet. It is an unofficial client, not made or endorsed by Discord, and third-party clients are against Discord's terms: using one is your own decision, on your own account.
+> **Early release (0.3.3).** Parts of it work well, others are not built yet. It is an unofficial client, not made or endorsed by Discord, and third-party clients are against Discord's terms: using one is your own decision, on your own account.
 
 ## What it is
 
@@ -601,7 +601,7 @@ This fork is positioned for native Apple Silicon macOS. The Windows and Linux se
 
 ### macOS
 
-Use the arm64 build from a successful [gravecord-macOS Apple Silicon workflow](https://github.com/MagiqueDeveloper/gravecord/actions/workflows/macos.yml)
+Use the arm64 build from a successful [gravecord-macOS Apple Silicon workflow](https://github.com/MagiqueDeveloper/gravecord-macOS/actions/workflows/macos.yml)
 or [build it from source](#apple-silicon-macos). Extract the ZIP and move `gravecord.app` into Applications.
 The build is ad hoc signed. A copy downloaded from GitHub may require approval in System Settings under
 Privacy & Security before the first launch.
@@ -639,11 +639,12 @@ development builds never replace themselves.
 - **When it checks:** once when the app starts, then every hour. It also checks when you use the tray's update check
   or Check for Updates on Settings > gravecord-macOS > Updates.
 - **Where it looks:** GitHub's REST API, without signing in.
-  - Stable channel: `https://api.github.com/repos/LoreanXavier/gravecord/releases/latest`. Pre-releases are ignored.
+  - Stable channel: `https://api.github.com/repos/MagiqueDeveloper/gravecord-macOS/releases/latest`. Pre-releases are ignored.
   - Nightly channel: the rolling `nightly` pre-release (`/releases/tags/nightly`), whose name carries the version.
-- **What a release must contain:** one asset, `gravecord-setup.exe`. The app takes the asset's SHA-256 digest from
-  GitHub's answer. An unchanged release answers `304 Not Modified`, so hourly checks stay far inside GitHub's limit for
-  unsigned requests.
+- **What a release must contain:** the platform's update package (`gravecord-setup.exe` on Windows,
+  `gravecord-aarch64-macos.zip` on Apple Silicon). A release may list both; the app takes only its own asset's SHA-256
+  digest from GitHub's answer. An unchanged release answers `304 Not Modified`, so hourly checks stay far inside
+  GitHub's limit for unsigned requests.
 - **What counts as an update:** only a newer version is offered. After switching channel, any other version is taken,
   because a nightly sorts below the stable release it leads to.
 - **Download and checks:**

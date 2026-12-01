@@ -6,14 +6,16 @@
 //!
 //! gravecord has no Squirrel and puts no file of its own in a release. As P.T.'s updater does, it asks GitHub's REST API
 //! for the release (`/repos/{owner}/{repo}/releases/latest`; the Nightly channel that tester builds follow reads the
-//! rolling `nightly` pre-release at `/releases/tags/nightly`) and takes its `gravecord-setup.exe` asset with GitHub's
-//! upload digest. The repository is the workspace's unless the build names another (`GRAVECORD_UPDATE_REPOSITORY`;
-//! testers cannot read a private one). The setup is downloaded into the app's data folder, checked against the digest
-//! and then against the Ed25519-signed update manifest `cargo xtask package` appends to it (`verify_signed`,
-//! `dc_release`, key in `release_key.rs`), and run silently with the installer's own arguments (`docs/installer.md`).
-//! Settings > Updates shows the state, progress, failures and the channel (`ui/settings/tester.rs`). While a setup is
+//! rolling `nightly` pre-release at `/releases/tags/nightly`) and takes the platform's update asset with GitHub's
+//! upload digest: `gravecord-setup.exe` on Windows, `gravecord-aarch64-macos.zip` on macOS (a release may carry both).
+//! The repository is the workspace's unless the build names another (`GRAVECORD_UPDATE_REPOSITORY`; testers cannot read
+//! a private one). The package is downloaded into the app's data folder, checked against the digest and then against
+//! the Ed25519-signed update manifest packaging appends to it (`verify_signed`, `dc_release`, key in `release_key.rs`).
+//! On Windows the verified setup runs silently with the installer's own arguments (`docs/installer.md`); on macOS the
+//! signed zip is stripped to its body, extracted, and a helper swaps `gravecord.app` after this process exits.
+//! Settings > Updates shows the state, progress, failures and the channel (`ui/settings/tester.rs`). While a package is
 //! staged the hourly check goes on: a version newer than the staged one is downloaded and verified beside it, replaces
-//! it, and the old file is deleted. The staged setup stays installable throughout.
+//! it, and the old file is deleted. The staged package stays installable throughout.
 //!
 //! Safety rules, each with a test: HTTPS only; the setup URL and every redirect stay on the feed's host (a GitHub feed
 //! may also use GitHub's download host); the hash is mandatory; a version that is not newer is ignored (after a
@@ -37,7 +39,7 @@ use tokio::sync::mpsc::UnboundedSender;
 /// latest release. `GRAVECORD_UPDATE_FEED` or the `update.feed` storage key replace the channel's feed.
 #[cfg(test)]
 pub const DEFAULT_FEED: &str =
-    "https://api.github.com/repos/LoreanXavier/gravecord/releases/latest";
+    "https://api.github.com/repos/MagiqueDeveloper/gravecord-macOS/releases/latest";
 /// The renderer checks again every hour (`HOUR` in module 578152).
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// A release answer larger than this is not read (release notes and assets make it some kilobytes).
@@ -287,8 +289,19 @@ fn redirect_allowed(feed: &Url, target: &Url, policy: Policy) -> bool {
 
 // ---- the feed ----
 
-/// The release asset that is the setup file.
-pub const SETUP_ASSET: &str = "gravecord-setup.exe";
+/// The Windows release asset: the signed setup file.
+pub const SETUP_ASSET_WINDOWS: &str = "gravecord-setup.exe";
+/// The macOS release asset: the signed app archive (`gravecord.app` inside).
+pub const SETUP_ASSET_MACOS: &str = "gravecord-aarch64-macos.zip";
+
+/// The release asset this build installs from. A release may list assets for every platform; only this name is taken.
+pub fn setup_asset() -> &'static str {
+    if cfg!(target_os = "macos") {
+        SETUP_ASSET_MACOS
+    } else {
+        SETUP_ASSET_WINDOWS
+    }
+}
 
 /// An update the feed offers: a GitHub release as the REST API describes it (`GET /repos/{owner}/{repo}/releases/latest`
 /// or `/releases/tags/nightly`), reduced to its version and its setup asset.
@@ -300,6 +313,18 @@ pub struct Manifest {
     /// The asset's `digest` as GitHub computed it on upload: the whole signed setup file.
     pub sha256: [u8; 32],
     pub prerelease: bool,
+}
+
+/// Whether a GitHub asset name is this platform's update package. Exact match first; on macOS a versioned archive
+/// whose name ends with `-aarch64-macos.zip` is also accepted so older release layouts still update.
+fn asset_matches(name: Option<&str>) -> bool {
+    let Some(name) = name else {
+        return false;
+    };
+    if name == setup_asset() {
+        return true;
+    }
+    cfg!(target_os = "macos") && name.ends_with("-aarch64-macos.zip")
 }
 
 fn decode_hash(text: &str) -> Result<[u8; 32]> {
@@ -343,8 +368,8 @@ impl Manifest {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|asset| asset["name"].as_str() == Some(SETUP_ASSET))
-            .context("the release has no setup file")?;
+            .find(|asset| asset_matches(asset["name"].as_str()))
+            .context("the release has no setup file for this platform")?;
         let text = |key: &str| {
             asset
                 .get(key)
@@ -533,8 +558,24 @@ pub fn verify_file(path: &Path, size: u64, sha256: &[u8; 32]) -> Result<()> {
     Ok(())
 }
 
+fn package_extension() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "zip"
+    } else {
+        "exe"
+    }
+}
+
 fn final_name(version: &Version) -> String {
-    format!("gravecord-setup-{version}.exe")
+    if cfg!(target_os = "macos") {
+        format!("gravecord-aarch64-macos-{version}.zip")
+    } else {
+        format!("gravecord-setup-{version}.exe")
+    }
+}
+
+fn partial_name(done: &Path) -> PathBuf {
+    done.with_extension(format!("{}.part", package_extension()))
 }
 
 /// Downloads the setup file into `dir`, verified. A file left by an earlier run is reused when it verifies. An
@@ -554,7 +595,7 @@ pub async fn download(
         }
         let _ = std::fs::remove_file(&done);
     }
-    let part = done.with_extension("exe.part");
+    let part = partial_name(&done);
     for attempt in 0..2 {
         match fetch_into(client, manifest, &part, progress).await {
             Ok(()) => break,
@@ -700,8 +741,8 @@ pub fn setup_args(install_dir: &Path) -> Vec<OsString> {
     ]
 }
 
-/// Runs the setup file, after checking it once more. Refused in a capture run. `run` starts the process; the tests
-/// give it a recorder so nothing is ever executed.
+/// Runs the verified Windows setup, after checking it once more. Refused in a capture run. `run` starts the process;
+/// the tests give it a recorder so nothing is ever executed. macOS installs go through [`quit_and_install`] instead.
 pub fn apply_with(
     ready: &Ready,
     install_dir: &Path,
@@ -736,13 +777,103 @@ fn spawn_detached(path: &Path, args: &[OsString]) -> std::io::Result<()> {
         .map(drop)
 }
 
-/// The folder of the running exe when it is a gravecord install (the installer's record is beside it). Updates apply
-/// to installs only: a portable folder or a development build is never replaced.
+/// Shell-escapes a path for `/bin/sh` so spaces and quotes in install locations stay literal.
+#[cfg(target_os = "macos")]
+fn sh_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\"'\"'"))
+}
+
+/// Extracts the signed macOS zip (body only), stages the new `.app`, and starts a helper that swaps it after this
+/// process exits and opens the updated app.
+#[cfg(target_os = "macos")]
+fn apply_macos(ready: &Ready, install_app: &Path) -> Result<()> {
+    let file = std::fs::read(&ready.path).context("could not read the downloaded update")?;
+    let (body, _, _) =
+        dc_release::split_signed(&file).context("the update carries no signed update manifest")?;
+    let staging = crate::storage::data_dir()
+        .context("no data folder")?
+        .join("update")
+        .join(format!("apply-{}", ready.manifest.version));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)?;
+    let zip_path = staging.join("package.zip");
+    std::fs::write(&zip_path, body).context("could not write the update archive")?;
+    let extract = staging.join("extract");
+    std::fs::create_dir_all(&extract)?;
+    let status = std::process::Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(&zip_path)
+        .arg(&extract)
+        .status()
+        .context("could not start ditto to extract the update")?;
+    if !status.success() {
+        bail!("ditto could not extract the update ({status})");
+    }
+    let new_app = find_app_bundle(&extract).context("the update archive has no gravecord.app")?;
+    let staged = install_app.with_extension("app.gc-new");
+    let backup = install_app.with_extension("app.gc-old");
+    let _ = std::fs::remove_dir_all(&staged);
+    // Move onto the install volume so the later swap is a rename, not a copy.
+    std::fs::rename(&new_app, &staged).context("could not stage the new app bundle")?;
+    let pid = std::process::id();
+    let script = format!(
+        "while /bin/kill -0 {pid} 2>/dev/null; do /bin/sleep 0.2; done\n\
+         /bin/rm -rf {backup}\n\
+         if ! /bin/mv {install} {backup}; then exit 1; fi\n\
+         if ! /bin/mv {staged} {install}; then /bin/mv {backup} {install}; exit 1; fi\n\
+         /usr/bin/open {install}\n\
+         /bin/rm -rf {backup}\n\
+         /bin/rm -rf {staging}\n",
+        backup = sh_quote(&backup),
+        install = sh_quote(install_app),
+        staged = sh_quote(&staged),
+        staging = sh_quote(&staging),
+    );
+    std::process::Command::new("/bin/sh")
+        .args(["-c", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("could not start the macOS update helper")
+        .map(drop)
+}
+
+#[cfg(target_os = "macos")]
+fn find_app_bundle(root: &Path) -> Option<PathBuf> {
+    let preferred = root.join("gravecord.app");
+    if preferred.is_dir() {
+        return Some(preferred);
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    entries.flatten().find_map(|entry| {
+        let path = entry.path();
+        (path.extension().is_some_and(|ext| ext == "app") && path.is_dir()).then_some(path)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apply_macos(_ready: &Ready, _install_app: &Path) -> Result<()> {
+    bail!("macOS updates are not supported in this build")
+}
+
+/// Where updates replace files. On Windows: the install folder holding `install.manifest` beside the exe. On macOS:
+/// the `gravecord.app` bundle that contains `Contents/Resources/install.manifest`. Portable folders and development
+/// builds never match.
 pub fn installed_dir(exe: &Path) -> Option<PathBuf> {
-    let dir = exe.parent()?;
-    dir.join("install.manifest")
-        .is_file()
-        .then(|| dir.to_owned())
+    if cfg!(target_os = "macos") {
+        let macos_dir = exe.parent()?;
+        let contents = macos_dir.parent()?;
+        let app = contents.parent()?;
+        let is_app = app.extension().is_some_and(|ext| ext == "app");
+        let manifest = contents.join("Resources").join("install.manifest");
+        (is_app && manifest.is_file()).then(|| app.to_owned())
+    } else {
+        let dir = exe.parent()?;
+        dir.join("install.manifest")
+            .is_file()
+            .then(|| dir.to_owned())
+    }
 }
 
 // ---- state shared with the window ----
@@ -913,8 +1044,9 @@ pub fn configured_feed() -> Result<Url> {
     Policy::STRICT.feed_url(&text)
 }
 
-/// The title bar button was clicked while "Update Ready!" showed: starts the verified setup file. The caller quits
-/// the app afterwards; the setup waits for it to close and starts the new one (`--launch`).
+/// The title bar button was clicked while "Update Ready!" showed: starts the verified update. The caller quits the
+/// app afterwards. On Windows the setup waits for it to close and starts the new one (`--launch`); on macOS a helper
+/// swaps the `.app` after exit and opens it.
 pub fn quit_and_install() -> Result<()> {
     let ready = READY
         .lock()
@@ -923,12 +1055,16 @@ pub fn quit_and_install() -> Result<()> {
         .context("no update is ready")?;
     let exe = std::env::current_exe()?;
     let dir = installed_dir(&exe).context("this copy of gravecord is not installed")?;
-    apply_with(
-        &ready,
-        &dir,
-        crate::storage::is_capture_run(),
-        spawn_detached,
-    )
+    let capture = crate::storage::is_capture_run();
+    if capture {
+        bail!("updates are never applied from a capture run");
+    }
+    if cfg!(target_os = "macos") {
+        verify_file(&ready.path, ready.manifest.size, &ready.manifest.sha256)?;
+        apply_macos(&ready, &dir)
+    } else {
+        apply_with(&ready, &dir, capture, spawn_detached)
+    }
 }
 
 /// Starts the background updater, once, and lets it reach the window of the current session. Does nothing in a
@@ -937,9 +1073,9 @@ pub fn attach(sender: UnboundedSender<Update>) {
     if crate::storage::is_capture_run() {
         return;
     }
-    // The releases carry a Windows setup only: elsewhere the app is updated by replacing its archive or package, and
-    // nothing is checked or downloaded.
-    if !cfg!(windows) {
+    // Automatic updates run on Windows and macOS installs only. Elsewhere the app is updated by replacing its archive
+    // or package, and nothing is checked or downloaded.
+    if !cfg!(any(windows, target_os = "macos")) {
         let _ = sender;
         set_status(|status| status.not_installed = true);
         return;
@@ -1134,7 +1270,7 @@ async fn refresh(
         return Ok(None);
     };
     let wanted = source.dir.join(final_name(&manifest.version));
-    keep.extend([wanted.clone(), wanted.with_extension("exe.part")]);
+    keep.extend([wanted.clone(), partial_name(&wanted)]);
     sweep(source.dir, &keep);
     begin(&manifest);
     let path = fetch_verified(

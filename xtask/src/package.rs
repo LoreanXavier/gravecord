@@ -324,11 +324,13 @@ const SEED_NAME: &str = "gravecord-release-ed25519.seed";
 const PUBLIC_NAME: &str = "gravecord-release-ed25519.pub";
 const KEY_SOURCE: &str = "app/src/release_key.rs";
 
-fn keys_dir() -> Result<PathBuf> {
+pub(crate) fn keys_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("GRAVECORD_RELEASE_KEYS") {
         return Ok(PathBuf::from(dir));
     }
-    let home = std::env::var_os("USERPROFILE").context("no USERPROFILE for the release keys")?;
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .context("no HOME/USERPROFILE for the release keys")?;
     Ok(PathBuf::from(home).join("gravecord-release-keys"))
 }
 
@@ -350,7 +352,7 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
 
 /// The release signing key: read from `dir`, or made there once. An existing seed is never replaced, and the seed is
 /// never printed.
-fn signing_key(dir: &Path) -> Result<ed25519_dalek::SigningKey> {
+pub(crate) fn signing_key(dir: &Path) -> Result<ed25519_dalek::SigningKey> {
     let seed_path = dir.join(SEED_NAME);
     if seed_path.exists() {
         let seed = unhex(&std::fs::read_to_string(&seed_path)?)
@@ -388,7 +390,7 @@ fn key_source(public: &[u8; 32]) -> String {
 
 /// Makes sure the app is built with this key's public half: rewrites the key source when it differs (a first key).
 /// Whether it was written.
-fn ensure_key_source(repo: &Path, key: &ed25519_dalek::SigningKey) -> Result<bool> {
+pub(crate) fn ensure_key_source(repo: &Path, key: &ed25519_dalek::SigningKey) -> Result<bool> {
     let path = repo.join(KEY_SOURCE);
     let wanted = key_source(key.verifying_key().as_bytes());
     // Compared without line ending differences: a checkout may turn the file into CRLF.
@@ -401,16 +403,17 @@ fn ensure_key_source(repo: &Path, key: &ed25519_dalek::SigningKey) -> Result<boo
     Ok(false)
 }
 
-/// The update manifest for a setup body, as the app reads it (`updater::verify_signed`). Its SHA-256 reads the two
-/// header fields an Authenticode signature rewrites as zeros (`dc_release::authenticode::digest`); the stub has
-/// them zeroed (`run`), so it is also the plain SHA-256 that installed 0.3.0 copies check.
-fn update_manifest(version: &str, channel: &str, body: &[u8]) -> Vec<u8> {
+/// The update manifest for a package body, as the app reads it (`updater::verify_signed`). Its SHA-256 reads the two
+/// header fields an Authenticode signature rewrites as zeros (`dc_release::authenticode::digest`); the Windows stub
+/// has them zeroed (`run`), so it is also the plain SHA-256 that installed 0.3.0 copies check. Non-PE bodies (the
+/// macOS zip) hash as plain SHA-256.
+fn update_manifest(version: &str, channel: &str, package_name: &str, body: &[u8]) -> Vec<u8> {
     let manifest = serde_json::json!({
         "format": 1,
         "version": version,
         "channel": channel,
         "package": {
-            "name": "gravecord-setup.exe",
+            "name": package_name,
             "size": body.len(),
             "sha256": hex(&dc_release::authenticode::digest(body)),
         },
@@ -421,20 +424,31 @@ fn update_manifest(version: &str, channel: &str, body: &[u8]) -> Vec<u8> {
 /// `body` with its update manifest and the manifest's signature after it. The manifest ends in as many spaces as
 /// make the whole file a multiple of 8 bytes long: an Authenticode signature added afterwards then starts right after
 /// the trailer, with no padding between them (`dc_release::authenticode`).
-fn sign(
+pub(crate) fn sign(
     body: &[u8],
     version: &str,
     channel: &str,
+    package_name: &str,
     key: &ed25519_dalek::SigningKey,
 ) -> Result<Vec<u8>> {
     use ed25519_dalek::Signer;
-    let mut manifest = update_manifest(version, channel, body);
+    let mut manifest = update_manifest(version, channel, package_name, body);
     let fixed = body.len() + dc_release::SIGNATURE_LEN + dc_release::FOOTER_LEN;
     while !((fixed + manifest.len()) as u64).is_multiple_of(dc_release::authenticode::ALIGN) {
         manifest.push(b' ');
     }
     let signature = key.sign(&manifest).to_bytes();
     dc_release::append(body, &manifest, &signature)
+}
+
+/// Signs a Windows setup body (`gravecord-setup.exe`).
+fn sign_setup(
+    body: &[u8],
+    version: &str,
+    channel: &str,
+    key: &ed25519_dalek::SigningKey,
+) -> Result<Vec<u8>> {
+    sign(body, version, channel, "gravecord-setup.exe", key)
 }
 
 /// Makes `to` hold exactly the files of `from`.
@@ -580,7 +594,7 @@ pub fn run(repo: &Path, nightly: bool, allow_dirty: bool, zip: bool) -> Result<(
     let mut stub = std::fs::read(&stub_path)?;
     dc_release::authenticode::clear(&mut stub);
     let image = payload::append(&stub, &archive)?;
-    let image = sign(
+    let image = sign_setup(
         &image,
         &version,
         if nightly { "nightly" } else { "stable" },
@@ -755,7 +769,7 @@ mod tests {
         };
         let stub = dc_release::authenticode::test_image(4096 + 3);
         let image = payload::append(&stub, &archive).unwrap();
-        let signed = sign(&image, "0.3.1", "stable", &key).unwrap();
+        let signed = sign_setup(&image, "0.3.1", "stable", &key).unwrap();
         let setup = base.join("gravecord-setup.exe");
         std::fs::write(&setup, &signed).unwrap();
         let public = key.verifying_key().to_bytes();
@@ -782,7 +796,7 @@ mod tests {
         std::fs::write(&setup, &damaged).unwrap();
         assert!(crate::legacy_v0_3_0::check(&setup, "0.3.1", &public).is_err());
         let other = signing_key(&base.join("other-keys")).unwrap();
-        std::fs::write(&setup, sign(&image, "0.3.1", "stable", &other).unwrap()).unwrap();
+        std::fs::write(&setup, sign_setup(&image, "0.3.1", "stable", &other).unwrap()).unwrap();
         assert!(crate::legacy_v0_3_0::check(&setup, "0.3.1", &public).is_err());
         // Unsigned: 0.3.0 refuses it.
         std::fs::write(&setup, &image).unwrap();
@@ -853,7 +867,7 @@ mod tests {
         let again = signing_key(&base.join("keys")).unwrap();
         assert_eq!(key.to_bytes(), again.to_bytes());
         let body = b"stub and payload".to_vec();
-        let signed = sign(&body, "0.0.0-nightly.202611171830", "nightly", &key).unwrap();
+        let signed = sign_setup(&body, "0.0.0-nightly.202611171830", "nightly", &key).unwrap();
         let (b, manifest, signature) = dc_release::split(&signed).unwrap();
         assert_eq!(b, body.as_slice());
         key.verifying_key()

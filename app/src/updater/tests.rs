@@ -59,17 +59,24 @@ fn hex(hash: &[u8; 32]) -> String {
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A release as GitHub's REST API answers it: the version as its tag, the setup as its one asset with the digest GitHub
-/// computes on upload.
+/// A release as GitHub's REST API answers it: the version as its tag, the platform setup as its one asset with the
+/// digest GitHub computes on upload. Also lists the other platform's asset so multi-asset releases are covered.
 fn release_json(version: &str, url: &str, size: &str, hash: &str) -> String {
+    let asset = setup_asset();
+    let other = if asset == SETUP_ASSET_MACOS {
+        SETUP_ASSET_WINDOWS
+    } else {
+        SETUP_ASSET_MACOS
+    };
     format!(
-        r#"{{"tag_name":"v{version}","name":"{version}","draft":false,"prerelease":false,"assets":[{{"name":"notes.txt","browser_download_url":"https://example.com/n","size":1,"digest":"sha256:{hash}"}},{{"name":"gravecord-setup.exe","browser_download_url":"{url}","size":{size},"digest":"sha256:{hash}"}}]}}"#
+        r#"{{"tag_name":"v{version}","name":"{version}","draft":false,"prerelease":false,"assets":[{{"name":"notes.txt","browser_download_url":"https://example.com/n","size":1,"digest":"sha256:{hash}"}},{{"name":"{other}","browser_download_url":"https://example.com/other","size":1,"digest":"sha256:{hash}"}},{{"name":"{asset}","browser_download_url":"{url}","size":{size},"digest":"sha256:{hash}"}}]}}"#
     )
 }
 
 fn feed_json(version: &str, url: &str, data: &[u8]) -> String {
     release_json(version, url, &data.len().to_string(), &hex(&digest(data)))
 }
+
 
 /// A scratch folder, deleted when dropped.
 struct Scratch(PathBuf);
@@ -175,7 +182,10 @@ fn redirects_stay_on_the_feed_host_and_github_may_use_its_download_host() {
     let github = Url::parse(DEFAULT_FEED).unwrap();
     assert!(go(
         &github,
-        "https://github.com/LoreanXavier/gravecord/releases/download/v1/gravecord-setup.exe"
+        &format!(
+            "https://github.com/MagiqueDeveloper/gravecord-macOS/releases/download/v1/{}",
+            setup_asset()
+        )
     ));
     assert!(go(
         &github,
@@ -194,12 +204,15 @@ fn feed() -> Url {
 #[test]
 fn a_good_feed_parses_and_a_relative_setup_address_resolves_against_the_feed() {
     let data = b"setup bytes";
-    let json = feed_json("0.3.0", "gravecord-setup.exe", data);
+    let json = feed_json("0.3.0", setup_asset(), data);
     let manifest = Manifest::parse(json.as_bytes(), &feed(), Policy::STRICT).unwrap();
     assert_eq!(manifest.version, version("0.3.0"));
     assert_eq!(
         manifest.url.as_str(),
-        "https://example.com/releases/latest/download/gravecord-setup.exe"
+        format!(
+            "https://example.com/releases/latest/download/{}",
+            setup_asset()
+        )
     );
     assert_eq!(manifest.size, data.len() as u64);
     assert_eq!(manifest.sha256, digest(data));
@@ -218,7 +231,11 @@ fn bad_feeds_are_rejected() {
     assert!(parse("not json").is_err());
     assert!(parse("[]").is_err());
     let asset = |fields: &str| {
-        format!(r#"{{"tag_name":"v1.0.0","assets":[{{"name":"gravecord-setup.exe",{fields}}}]}}"#)
+        format!(
+            r#"{{"tag_name":"v1.0.0","assets":[{{"name":"{}",{}}}]}}"#,
+            setup_asset(),
+            fields
+        )
     };
     assert!(parse(&asset(r#""browser_download_url":"setup.exe","size":10"#)).is_err());
     assert!(
@@ -242,8 +259,7 @@ fn bad_feeds_are_rejected() {
     );
     assert!(
         parse(
-            &with("1.0.0", "setup.exe", "10", &good_hash)
-                .replace("gravecord-setup.exe", "other.exe")
+            &with("1.0.0", "setup.exe", "10", &good_hash).replace(setup_asset(), "other.bin")
         )
         .is_err()
     );
@@ -334,12 +350,12 @@ fn verification_accepts_the_right_file_and_refuses_a_wrong_size_or_hash() {
 // ---- applying ----
 
 fn ready_in(dir: &Path, data: &[u8]) -> Ready {
-    let path = dir.join("gravecord-setup-9.9.9.exe");
+    let path = dir.join(final_name(&version("9.9.9")));
     std::fs::write(&path, data).unwrap();
     Ready {
         manifest: Manifest {
             version: version("9.9.9"),
-            url: Url::parse("https://example.com/setup.exe").unwrap(),
+            url: Url::parse("https://example.com/setup.bin").unwrap(),
             size: data.len() as u64,
             sha256: digest(data),
             prerelease: false,
@@ -411,24 +427,40 @@ fn a_verified_file_is_run_with_the_installers_arguments() {
 #[test]
 fn only_an_install_is_updated() {
     let dir = Scratch::new("installed");
-    let exe = dir.0.join("gravecord.exe");
-    assert_eq!(installed_dir(&exe), None);
-    std::fs::write(dir.0.join("install.manifest"), "version 1\n").unwrap();
-    assert_eq!(installed_dir(&exe), Some(dir.0.clone()));
+    if cfg!(target_os = "macos") {
+        let macos = dir.0.join("gravecord.app/Contents/MacOS");
+        let resources = dir.0.join("gravecord.app/Contents/Resources");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&resources).unwrap();
+        let exe = macos.join("gravecord");
+        std::fs::write(&exe, b"bin").unwrap();
+        assert_eq!(installed_dir(&exe), None);
+        std::fs::write(resources.join("install.manifest"), "version 1\n").unwrap();
+        assert_eq!(installed_dir(&exe), Some(dir.0.join("gravecord.app")));
+    } else {
+        let exe = dir.0.join("gravecord.exe");
+        assert_eq!(installed_dir(&exe), None);
+        std::fs::write(dir.0.join("install.manifest"), "version 1\n").unwrap();
+        assert_eq!(installed_dir(&exe), Some(dir.0.clone()));
+    }
 }
 
 #[test]
 fn sweeping_keeps_only_the_wanted_files() {
     let dir = Scratch::new("sweep");
-    for name in ["keep.exe", "keep.exe.part", "old.exe", "other.part"] {
-        std::fs::write(dir.0.join(name), b"x").unwrap();
+    let keep = dir.0.join(final_name(&version("1.0.0")));
+    let keep_part = partial_name(&keep);
+    for path in [
+        keep.clone(),
+        keep_part.clone(),
+        dir.0.join("old.bin"),
+        dir.0.join("other.part"),
+    ] {
+        std::fs::write(path, b"x").unwrap();
     }
-    sweep(
-        &dir.0,
-        &[dir.0.join("keep.exe"), dir.0.join("keep.exe.part")],
-    );
-    assert!(dir.0.join("keep.exe").exists() && dir.0.join("keep.exe.part").exists());
-    assert!(!dir.0.join("old.exe").exists() && !dir.0.join("other.part").exists());
+    sweep(&dir.0, &[keep.clone(), keep_part.clone()]);
+    assert!(keep.exists() && keep_part.exists());
+    assert!(!dir.0.join("old.bin").exists() && !dir.0.join("other.part").exists());
 }
 
 // ---- a local server ----
@@ -608,7 +640,7 @@ async fn an_unreachable_feed_is_an_error_the_caller_only_logs() {
 #[tokio::test]
 async fn the_feed_offers_a_newer_version_and_ignores_an_older_one() {
     let data = b"fake setup file".to_vec();
-    let json = feed_json("0.5.0", "gravecord-setup.exe", &data);
+    let json = feed_json("0.5.0", "package.bin", &data);
     let server = Server::start(HashMap::from([(
         "/update.json",
         Route::Body(json.into_bytes()),
@@ -651,10 +683,10 @@ async fn a_bad_feed_from_the_server_is_rejected() {
 #[tokio::test]
 async fn download_and_verification_end_to_end_without_running_anything() {
     let data: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
-    let json = feed_json("0.5.0", "gravecord-setup.exe", &data);
+    let json = feed_json("0.5.0", "package.bin", &data);
     let server = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
-        ("/gravecord-setup.exe", Route::Ranged(data.clone())),
+        ("/package.bin", Route::Ranged(data.clone())),
     ]));
     let feed = server.url("/update.json");
     let client = client_for(&feed);
@@ -671,8 +703,8 @@ async fn download_and_verification_end_to_end_without_running_anything() {
         *last.lock().unwrap(),
         (data.len() as u64, data.len() as u64)
     );
-    assert!(path.ends_with("gravecord-setup-0.5.0.exe"));
-    assert!(!path.with_extension("exe.part").exists());
+    assert!(path.ends_with(final_name(&version("0.5.0"))));
+    assert!(!partial_name(&path).exists());
     verify_file(&path, manifest.size, &manifest.sha256).unwrap();
     // A second call finds the verified file and does not ask the server again.
     let before = server.requests().len();
@@ -694,17 +726,17 @@ async fn download_and_verification_end_to_end_without_running_anything() {
 #[tokio::test]
 async fn an_interrupted_download_resumes_with_a_range_request() {
     let data: Vec<u8> = (0..100_000u32).map(|n| (n % 241) as u8).collect();
-    let json = feed_json("0.5.0", "gravecord-setup.exe", &data);
+    let json = feed_json("0.5.0", "package.bin", &data);
     let server = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
-        ("/gravecord-setup.exe", Route::Ranged(data.clone())),
+        ("/package.bin", Route::Ranged(data.clone())),
     ]));
     let feed = server.url("/update.json");
     let client = client_for(&feed);
     let manifest = offered(&client, &feed).await;
     let dir = Scratch::new("resume");
     std::fs::write(
-        dir.0.join("gravecord-setup-0.5.0.exe.part"),
+        partial_name(&dir.0.join(final_name(&version("0.5.0")))),
         &data[..40_000],
     )
     .unwrap();
@@ -715,24 +747,24 @@ async fn an_interrupted_download_resumes_with_a_range_request() {
     assert!(
         server
             .requests()
-            .contains(&"/gravecord-setup.exe range=40000".to_owned())
+            .contains(&"/package.bin range=40000".to_owned())
     );
 }
 
 #[tokio::test]
 async fn a_server_that_ignores_the_range_restarts_the_file() {
     let data: Vec<u8> = (0..50_000u32).map(|n| (n % 239) as u8).collect();
-    let json = feed_json("0.5.0", "gravecord-setup.exe", &data);
+    let json = feed_json("0.5.0", "package.bin", &data);
     let server = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
-        ("/gravecord-setup.exe", Route::Body(data.clone())),
+        ("/package.bin", Route::Body(data.clone())),
     ]));
     let feed = server.url("/update.json");
     let client = client_for(&feed);
     let manifest = offered(&client, &feed).await;
     let dir = Scratch::new("norange");
     std::fs::write(
-        dir.0.join("gravecord-setup-0.5.0.exe.part"),
+        partial_name(&dir.0.join(final_name(&version("0.5.0")))),
         &data[..10_000],
     )
     .unwrap();
@@ -747,10 +779,10 @@ async fn a_file_that_does_not_match_the_feed_is_discarded() {
     let announced: Vec<u8> = vec![7; 30_000];
     let mut served = announced.clone();
     served[15_000] = 8;
-    let json = feed_json("0.5.0", "gravecord-setup.exe", &announced);
+    let json = feed_json("0.5.0", "package.bin", &announced);
     let server = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
-        ("/gravecord-setup.exe", Route::Ranged(served)),
+        ("/package.bin", Route::Ranged(served)),
     ]));
     let feed = server.url("/update.json");
     let client = client_for(&feed);
@@ -768,10 +800,10 @@ async fn a_file_that_does_not_match_the_feed_is_discarded() {
 #[tokio::test]
 async fn a_file_larger_than_announced_is_discarded() {
     let announced = vec![1u8; 10_000];
-    let json = feed_json("0.5.0", "gravecord-setup.exe", &announced);
+    let json = feed_json("0.5.0", "package.bin", &announced);
     let server = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
-        ("/gravecord-setup.exe", Route::Ranged(vec![1u8; 20_000])),
+        ("/package.bin", Route::Ranged(vec![1u8; 20_000])),
     ]));
     let feed = server.url("/update.json");
     let client = client_for(&feed);
@@ -788,16 +820,16 @@ async fn a_file_larger_than_announced_is_discarded() {
 #[tokio::test]
 async fn a_redirect_to_another_host_is_refused() {
     let data = b"fake setup".to_vec();
-    let json = feed_json("0.5.0", "gravecord-setup.exe", &data);
+    let json = feed_json("0.5.0", "package.bin", &data);
     let other = Server::start(HashMap::from([(
-        "/gravecord-setup.exe",
+        "/package.bin",
         Route::Body(data.clone()),
     )]));
     // `localhost` is not the feed's host (`127.0.0.1`), even though both are this machine.
-    let target = format!("http://localhost:{}/gravecord-setup.exe", other.port);
+    let target = format!("http://localhost:{}/package.bin", other.port);
     let server = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
-        ("/gravecord-setup.exe", Route::Redirect(target)),
+        ("/package.bin", Route::Redirect(target)),
     ]));
     let feed = server.url("/update.json");
     let client = client_for(&feed);
@@ -817,11 +849,11 @@ async fn a_redirect_to_another_host_is_refused() {
 #[tokio::test]
 async fn a_redirect_on_the_same_host_is_followed() {
     let data = b"fake setup".to_vec();
-    let json = feed_json("0.5.0", "gravecord-setup.exe", &data);
+    let json = feed_json("0.5.0", "package.bin", &data);
     let server = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
         (
-            "/gravecord-setup.exe",
+            "/package.bin",
             Route::Redirect("/cdn/setup.bin".to_owned()),
         ),
         ("/cdn/setup.bin", Route::Body(data.clone())),
@@ -866,25 +898,28 @@ fn nightly_builds_update_in_order_and_channels_do_not_cross_by_themselves() {
 
 #[test]
 fn each_channel_has_a_feed_on_github_and_its_downloads_are_allowed() {
-    let repository = "https://github.com/LoreanXavier/gravecord";
+    let repository = env!("CARGO_PKG_REPOSITORY");
     assert_eq!(Channel::Stable.feed(repository), DEFAULT_FEED);
     let nightly = Channel::Nightly.feed(&format!("{repository}/"));
     assert_eq!(
         nightly,
-        "https://api.github.com/repos/LoreanXavier/gravecord/releases/tags/nightly"
+        "https://api.github.com/repos/MagiqueDeveloper/gravecord-macOS/releases/tags/nightly"
     );
     let feed = Policy::STRICT.feed_url(&nightly).unwrap();
     let go = |to: &str| redirect_allowed(&feed, &Url::parse(to).unwrap(), Policy::STRICT);
-    assert!(go(
-        "https://github.com/LoreanXavier/gravecord/releases/download/nightly/gravecord-setup.exe"
-    ));
+    assert!(go(&format!(
+        "https://github.com/MagiqueDeveloper/gravecord-macOS/releases/download/nightly/{}",
+        setup_asset()
+    )));
     assert!(go("https://release-assets.githubusercontent.com/x"));
     assert!(go("https://objects.githubusercontent.com/x"));
     assert!(!go("https://example.com/x"));
     // The API names the file on github.com, which the API's answer may point at; another host may not.
-    let at =
-        "https://github.com/LoreanXavier/gravecord/releases/download/nightly/gravecord-setup.exe";
-    let json = feed_json("0.0.0-nightly.202611171830", at, b"x");
+    let at = format!(
+        "https://github.com/MagiqueDeveloper/gravecord-macOS/releases/download/nightly/{}",
+        setup_asset()
+    );
+    let json = feed_json("0.0.0-nightly.202611171830", &at, b"x");
     let manifest = Manifest::parse(json.as_bytes(), &feed, Policy::STRICT).unwrap();
     assert_eq!(manifest.url.as_str(), at);
     let elsewhere = feed_json(
@@ -898,10 +933,10 @@ fn each_channel_has_a_feed_on_github_and_its_downloads_are_allowed() {
 #[tokio::test]
 async fn a_nightly_feed_is_offered_and_downloaded_end_to_end() {
     let data = b"nightly setup".to_vec();
-    let json = feed_json("0.0.0-nightly.202611172045", "gravecord-setup.exe", &data);
+    let json = feed_json("0.0.0-nightly.202611172045", "package.bin", &data);
     let server = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
-        ("/gravecord-setup.exe", Route::Body(data.clone())),
+        ("/package.bin", Route::Body(data.clone())),
     ]));
     let feed = server.url("/update.json");
     let client = client_for(&feed);
@@ -949,7 +984,7 @@ fn signed_setup(body: &[u8], version: &str, key: &ed25519_dalek::SigningKey) -> 
         "format": 1,
         "version": version,
         "channel": "nightly",
-        "package": {"name": "gravecord-setup.exe", "size": body.len(), "sha256": hex(&digest(body))},
+        "package": {"name": setup_asset(), "size": body.len(), "sha256": hex(&digest(body))},
     }))
     .unwrap();
     let signature = key.sign(&manifest).to_bytes();
@@ -1024,11 +1059,11 @@ fn a_setup_signed_with_authenticode_after_packaging_still_passes() {
 #[tokio::test]
 async fn a_truncated_download_keeps_its_part_and_the_next_try_resumes_it() {
     let data: Vec<u8> = (0..120_000u32).map(|n| (n % 239) as u8).collect();
-    let json = feed_json("0.5.0", "gravecord-setup.exe", &data);
+    let json = feed_json("0.5.0", "package.bin", &data);
     let cut = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.clone().into_bytes())),
         (
-            "/gravecord-setup.exe",
+            "/package.bin",
             Route::Truncated(data.clone(), 50_000),
         ),
     ]));
@@ -1041,13 +1076,13 @@ async fn a_truncated_download_keeps_its_part_and_the_next_try_resumes_it() {
             .await
             .is_err()
     );
-    let part = dir.0.join("gravecord-setup-0.5.0.exe.part");
+    let part = partial_name(&dir.0.join(final_name(&version("0.5.0"))));
     assert_eq!(std::fs::read(&part).unwrap(), data[..50_000]);
-    assert!(!dir.0.join("gravecord-setup-0.5.0.exe").exists());
+    assert!(!dir.0.join(final_name(&version("0.5.0"))).exists());
     // The app closed mid-download and started again: the same file, asked from where it stopped.
     let whole = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
-        ("/gravecord-setup.exe", Route::Ranged(data.clone())),
+        ("/package.bin", Route::Ranged(data.clone())),
     ]));
     let feed = whole.url("/update.json");
     let client = client_for(&feed);
@@ -1059,7 +1094,7 @@ async fn a_truncated_download_keeps_its_part_and_the_next_try_resumes_it() {
     assert!(
         whole
             .requests()
-            .contains(&"/gravecord-setup.exe range=50000".to_owned())
+            .contains(&"/package.bin range=50000".to_owned())
     );
     assert!(!part.exists());
 }
@@ -1082,10 +1117,10 @@ async fn a_setup_with_the_right_digest_but_a_bad_signature_is_deleted_and_never_
         ("unsigned", b"stub and payload".to_vec()),
     ] {
         // GitHub's digest is of the file as served, so it matches: only the signature can refuse it.
-        let json = feed_json("0.5.0", "gravecord-setup.exe", &setup);
+        let json = feed_json("0.5.0", "package.bin", &setup);
         let server = Server::start(HashMap::from([
             ("/update.json", Route::Body(json.into_bytes())),
-            ("/gravecord-setup.exe", Route::Body(setup)),
+            ("/package.bin", Route::Body(setup)),
         ]));
         let feed = server.url("/update.json");
         let client = client_for(&feed);
@@ -1101,10 +1136,10 @@ async fn a_setup_with_the_right_digest_but_a_bad_signature_is_deleted_and_never_
     }
     // The same flow with a good signature gives the file.
     let setup = signed_setup(b"stub and payload", "0.5.0", &key);
-    let json = feed_json("0.5.0", "gravecord-setup.exe", &setup);
+    let json = feed_json("0.5.0", "package.bin", &setup);
     let server = Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
-        ("/gravecord-setup.exe", Route::Body(setup.clone())),
+        ("/package.bin", Route::Body(setup.clone())),
     ]));
     let feed = server.url("/update.json");
     let client = client_for(&feed);
@@ -1147,10 +1182,10 @@ fn files_in(dir: &Path) -> Vec<String> {
 
 /// Serves `setup` as the feed's release `version`.
 fn serve_release(version: &str, setup: Vec<u8>) -> Server {
-    let json = feed_json(version, "gravecord-setup.exe", &setup);
+    let json = feed_json(version, "package.bin", &setup);
     Server::start(HashMap::from([
         ("/update.json", Route::Body(json.into_bytes())),
-        ("/gravecord-setup.exe", Route::Body(setup)),
+        ("/package.bin", Route::Body(setup)),
     ]))
 }
 
@@ -1190,7 +1225,7 @@ async fn a_staged_older_version_is_replaced_when_the_feed_has_a_newer_one() {
     let dir = Scratch::new("replace");
     let staged = staged_in(&dir.0, "0.5.0", &key);
     // A leftover partial file of some other version goes too.
-    std::fs::write(dir.0.join("gravecord-setup-0.4.9.exe.part"), b"half").unwrap();
+    std::fs::write(partial_name(&dir.0.join(final_name(&version("0.4.9")))), b"half").unwrap();
     let server = serve_release("0.6.0", signed_setup(b"setup 0.6.0", "0.6.0", &key));
     let begun = std::sync::atomic::AtomicUsize::new(0);
     let ready = refresh_against(&server, &dir.0, &key, Some(&staged), &begun)
@@ -1198,14 +1233,14 @@ async fn a_staged_older_version_is_replaced_when_the_feed_has_a_newer_one() {
         .unwrap()
         .expect("the newer version replaces the staged one");
     assert_eq!(ready.manifest.version, version("0.6.0"));
-    assert_eq!(ready.path, dir.0.join("gravecord-setup-0.6.0.exe"));
+    assert_eq!(ready.path, dir.0.join(final_name(&version("0.6.0"))));
     assert_eq!(begun.load(AtomicOrdering::SeqCst), 1);
     // The prior staged setup stays intact on disk until the ready slot swaps.
     assert_eq!(
         files_in(&dir.0),
         [
-            "gravecord-setup-0.5.0.exe",
-            "gravecord-setup-0.6.0.exe"
+            final_name(&version("0.5.0")),
+            final_name(&version("0.6.0"))
         ]
     );
     let slot = Mutex::new(Some(staged));
@@ -1215,7 +1250,7 @@ async fn a_staged_older_version_is_replaced_when_the_feed_has_a_newer_one() {
         slot.lock().unwrap().as_ref().unwrap().manifest.version,
         version("0.6.0")
     );
-    assert_eq!(files_in(&dir.0), ["gravecord-setup-0.6.0.exe"]);
+    assert_eq!(files_in(&dir.0), [final_name(&version("0.6.0"))]);
     verify_file(&ready.path, ready.manifest.size, &ready.manifest.sha256).unwrap();
 }
 
@@ -1249,13 +1284,13 @@ async fn an_equal_or_older_feed_version_leaves_the_staged_one_alone() {
             .unwrap();
         assert!(found.is_none(), "{offered}");
         assert_eq!(begun.load(AtomicOrdering::SeqCst), 0, "{offered}");
-        assert_eq!(files_in(&dir.0), ["gravecord-setup-0.5.0.exe"], "{offered}");
+        assert_eq!(files_in(&dir.0), [final_name(&version("0.5.0"))], "{offered}");
         assert_eq!(std::fs::read(&staged.path).unwrap(), before, "{offered}");
         assert!(
             !server
                 .requests()
                 .iter()
-                .any(|request| request.starts_with("/gravecord-setup.exe")),
+                .any(|request| request.starts_with("/package.bin")),
             "{offered}: nothing is downloaded"
         );
     }
@@ -1274,7 +1309,7 @@ async fn a_newer_setup_that_fails_verification_costs_the_staged_one_nothing() {
             .await
             .is_err()
     );
-    assert_eq!(files_in(&dir.0), ["gravecord-setup-0.5.0.exe"]);
+    assert_eq!(files_in(&dir.0), [final_name(&version("0.5.0"))]);
     verify_file(&staged.path, staged.manifest.size, &staged.manifest.sha256).unwrap();
 }
 
