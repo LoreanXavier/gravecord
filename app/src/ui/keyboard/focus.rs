@@ -736,38 +736,51 @@ impl Root {
         {
             return;
         }
-        cx.on_next_frame(window, move |this, window, cx| {
+        // Checked without updating the view, which would tell gpui it may have changed on every frame.
+        let root_focus = self.focus.clone();
+        let root = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
             let still = window.focused(cx).as_ref() == Some(&focused);
-            let drawn = this.focus.contains_focused(window, cx);
+            let drawn = root_focus.contains_focused(window, cx);
             if !field_is_undrawn(still, drawn) {
                 return;
             }
-            if keep_undrawn_composer_focus(
-                still,
-                drawn,
-                focused == this.composer.read(cx).focus_handle(cx),
-                this.composer_reachable(),
-                this.layer_count(),
-            ) {
+            let Some(root) = root.upgrade() else {
+                return;
+            };
+            // The composer, reachable with no layer over it, keeps focus: drawn again on the next frame.
+            let composer = {
+                let this = root.read(cx);
+                keep_undrawn_composer_focus(
+                    still,
+                    drawn,
+                    focused == this.composer.read(cx).focus_handle(cx),
+                    this.composer_reachable(),
+                    this.layer_count(),
+                )
+            };
+            if composer {
                 window.refresh();
                 return;
             }
-            let back = this
-                .keys
-                .field_return
-                .take()
-                .filter(|(field, _)| *field == focused)
-                .map(|(_, anchor)| anchor);
-            if let Some(anchor) = back {
-                this.restore_anchor(&anchor, window, cx);
-            }
-            // `isConnected`: what had focus must still be drawn, or the window takes it.
-            let gone = window.focused(cx).as_ref() == Some(&focused)
-                || !this.focus.contains_focused(window, cx);
-            if gone {
-                window.focus(&this.focus, cx);
-            }
-            cx.notify();
+            root.update(cx, |this, cx| {
+                let back = this
+                    .keys
+                    .field_return
+                    .take()
+                    .filter(|(field, _)| *field == focused)
+                    .map(|(_, anchor)| anchor);
+                if let Some(anchor) = back {
+                    this.restore_anchor(&anchor, window, cx);
+                }
+                // `isConnected`: what had focus must still be drawn, or the window takes it.
+                let gone = window.focused(cx).as_ref() == Some(&focused)
+                    || !this.focus.contains_focused(window, cx);
+                if gone {
+                    window.focus(&this.focus, cx);
+                }
+                cx.notify();
+            });
         });
     }
 

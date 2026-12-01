@@ -17565,21 +17565,32 @@ impl Render for Root {
             )
             // A scroll moves the content under a pointer that stays put; Chromium then sends the element a
             // mouseleave and its tooltip closes. gpui only rereads hover on a move, so the tooltip closes here.
-            .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, _, cx| {
-                let mut changed = false;
-                if this.hovered.is_some() && !this.message_hover_locked() {
-                    this.hovered = None;
-                    changed = true;
+            // Read first, and updated only when there is something to close: an update on every scroll event
+            // would tell gpui the view may have changed, and the message list would build its rows again.
+            .on_scroll({
+                let root = cx.weak_entity();
+                move |_: &gpui::ScrollEvent, _, cx| {
+                    let Some(root) = root.upgrade() else {
+                        return;
+                    };
+                    let this = root.read(cx);
+                    let unhover = this.hovered.is_some() && !this.message_hover_locked();
+                    let untip = this.tip.is_some() || this.tip_pending.is_some();
+                    if !unhover && !untip {
+                        return;
+                    }
+                    root.update(cx, |this, cx| {
+                        if unhover {
+                            this.hovered = None;
+                        }
+                        if untip {
+                            this.tip = None;
+                            this.tip_pending = None;
+                        }
+                        cx.notify();
+                    });
                 }
-                if this.tip.is_some() || this.tip_pending.is_some() {
-                    this.tip = None;
-                    this.tip_pending = None;
-                    changed = true;
-                }
-                if changed {
-                    cx.notify();
-                }
-            }))
+            })
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
                 this.cursor_buddy_pointer_moved(
                     f32::from(event.position.x),
