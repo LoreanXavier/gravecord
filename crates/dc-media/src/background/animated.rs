@@ -285,6 +285,7 @@ mod tests {
         assert!(animation.loops() >= 2, "the clip starts over at its end");
         // Every frame shown is the one after the previous, wrapping from the last to the first. (A frame may be missed
         // by the sampling here, never shown out of order.)
+        assert!(!seen.is_empty() && seen[0] == 0, "{seen:?}");
         for pair in seen.windows(2) {
             let expected = (pair[0] + 1) % 3;
             assert!(
@@ -292,7 +293,8 @@ mod tests {
                 "{seen:?}"
             );
         }
-        assert!(seen.contains(&0) && seen.contains(&2), "{seen:?}");
+        // Completeness comes from the player counters: sampling under CI load can skip an index (for example
+        // `[0, 1, 0]` after a loop) even when every frame was shown.
         // Two loops of three frames of 40 ms take at least 200 ms: frames are not rushed.
         assert!(started.elapsed() >= Duration::from_millis(200));
         assert!(animation.frames_shown() >= 6);
