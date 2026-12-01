@@ -6006,7 +6006,7 @@ Connection: close
         assert!(super::is_video_poster("embed:123:0:thumbnail", video));
         assert!(!super::is_video_poster("avatar:123", video));
         assert!(!super::is_video_poster("gif:animation", b"RIFF\x04\0\0\0WEBP"));
-        let poster = super::cached_image_bytes("gif:picker", video.to_vec()).unwrap();
+        let poster = super::cached_image_bytes("gif:picker", false, video.to_vec()).unwrap();
         assert!(poster.starts_with(b"\x89PNG"));
         assert!(image::load_from_memory(&poster).is_ok());
     }
@@ -6020,11 +6020,11 @@ Connection: close
         for key in ["gif:picker", "embed:1:0:image", "attachment:1"] {
             let original = super::decode_media_picture(key, animated).unwrap();
             assert!(matches!(original, std::borrow::Cow::Borrowed(_)));
-            assert_eq!(super::cached_image_bytes(key, animated.to_vec()).unwrap(), animated);
+            assert_eq!(super::cached_image_bytes(key, false, animated.to_vec()).unwrap(), animated);
         }
 
         let still = include_bytes!("../../tests/fixtures/avif_still.avif");
-        let png = super::cached_image_bytes("attachment:1", still.to_vec()).unwrap();
+        let png = super::cached_image_bytes("attachment:1", false, still.to_vec()).unwrap();
         assert!(png.starts_with(b"\x89PNG"));
         let decoded = image::load_from_memory(&png).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (32, 16));
