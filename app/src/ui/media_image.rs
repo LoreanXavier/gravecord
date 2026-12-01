@@ -1759,14 +1759,16 @@ mod tests {
             assert!(!u.contains("quality=lossless"));
         }
 
-        for lossless in [
-            "https://example.com/shot.png",
-            "https://example.com/shot.AVIF",
-        ] {
-            attachment.proxy_url = lossless.into();
-            let u = attachment_url(&attachment, 320, 240);
-            assert!(u.contains("?format=webp&quality=lossless&width=320&height=240"));
-        }
+        attachment.proxy_url = "https://example.com/shot.png".into();
+        let u = attachment_url(&attachment, 320, 240);
+        assert!(u.contains("?format=webp&quality=lossless&width=320&height=240"));
+        // An AVIF on another host is asked for as it is: its query is the converter's own.
+        attachment.proxy_url = "https://example.com/shot.AVIF".into();
+        let u = attachment_url(&attachment, 320, 240);
+        #[cfg(target_os = "macos")]
+        assert_eq!(u, "https://example.com/shot.AVIF");
+        #[cfg(not(target_os = "macos"))]
+        assert!(u.contains("?format=webp&quality=lossless&width=320&height=240"));
     }
 
     #[test]

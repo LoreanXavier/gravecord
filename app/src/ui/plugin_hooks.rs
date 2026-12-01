@@ -1657,6 +1657,8 @@ mod tests {
     fn keys(control: bool, shift: bool) -> Modifiers {
         Modifiers {
             control,
+            // The original's shortcut is Command on macOS and Ctrl elsewhere.
+            platform: control && cfg!(target_os = "macos"),
             shift,
             ..Modifiers::default()
         }
@@ -2031,11 +2033,14 @@ mod tests {
         );
         // Shift alone, or the Windows key, is not the original's Ctrl.
         assert!(reveal_all_in(&state, 7, &loaded, keys(false, true)).is_empty());
-        let win = Modifiers {
-            platform: true,
-            ..Modifiers::default()
-        };
-        assert!(reveal_all_in(&state, 7, &loaded, win).is_empty());
+        #[cfg(not(target_os = "macos"))]
+        {
+            let win = Modifiers {
+                platform: true,
+                ..Modifiers::default()
+            };
+            assert!(reveal_all_in(&state, 7, &loaded, win).is_empty());
+        }
         assert!(reveal_all_in(&State::default(), 7, &loaded, keys(true, false)).is_empty());
         let mut revealed = std::collections::HashSet::new();
         assert!(!all_spoilers_revealed(&revealed, 7));

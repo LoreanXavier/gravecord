@@ -985,9 +985,9 @@ mod tests {
         images.insert_at("sprite:0".into(), dummy_image(5, 60), 1_000);
 
         let protected = HashSet::from([protected_id]);
-        // Budget 200, total 300: `b` (t=2000) and `c` (t=3000) are oldest eligible; dropping both brings total to 180.
+        // Budget 200, reloadable total 240: dropping the oldest eligible picture brings it to 180.
         let dropped = images.evict_with(10_000, &protected, 200, 200, 60_000, 5_000);
-        assert_eq!(dropped, vec!["b".to_owned(), "c".to_owned()]);
+        assert_eq!(dropped, vec!["b".to_owned()]);
         assert!(images.contains_key("a"), "on-screen picture stays");
         assert!(images.contains_key("d"), "recently inserted picture stays");
         assert!(images.contains_key("sprite:0"), "non-URL picture stays");
