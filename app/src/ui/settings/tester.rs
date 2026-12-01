@@ -114,10 +114,26 @@ fn checked_at(seconds: u64) -> String {
 pub(crate) fn status_text(state: &State, status: &updater::Status) -> (String, String) {
     let checked = status.last_checked.map(checked_at).unwrap_or_default();
     match state {
-        State::Ready { version } => (
-            format!("Version {version} is ready"),
-            "Restart to install it. Gravecord opens again on its own.".to_owned(),
-        ),
+        State::Ready { version } => {
+            let desc = if let Some((done, total)) = status.progress {
+                format!(
+                    "Downloading newer version ({}% of {:.1} MB). Restart to install {version}.",
+                    done.saturating_mul(100) / total.max(1),
+                    total as f64 / 1_000_000.
+                )
+            } else if status.checking {
+                "Checking for a newer update... Restart to install this version.".to_owned()
+            } else if let Some(error) = &status.error {
+                format!("Restart to install it. Last check failed: {error}. {checked}")
+                    .trim()
+                    .to_owned()
+            } else if status.last_checked.is_some() {
+                format!("Restart to install it. Gravecord opens again on its own. {checked}")
+            } else {
+                "Restart to install it. Gravecord opens again on its own.".to_owned()
+            };
+            (format!("Version {version} is ready"), desc)
+        }
         State::Downloading { version } => {
             let progress = status.progress.map_or(String::new(), |(done, total)| {
                 format!(
@@ -189,22 +205,25 @@ impl Root {
         let state = updater::state();
         let status = updater::status();
         let (title, description) = status_text(&state, &status);
-        let action = match state {
-            State::Ready { .. } => {
+        let check = |cx: &mut Context<Self>| {
+            pressable("updates-check", "Check for Updates", ButtonKind::Secondary)
+                .when(status.checking, |this| this.opacity(0.5))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    updater::request_check();
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        // A ready update keeps the check beside the restart: it can still be replaced by a newer one.
+        let actions = match state {
+            State::Ready { .. } => vec![
                 pressable("updates-restart", "Restart to Update", ButtonKind::Primary)
                     .on_click(cx.listener(|this, _, _, cx| this.update_clicked(cx)))
-                    .into_any_element()
-            }
-            State::Downloading { .. } => div().into_any_element(),
-            State::NotAvailable => {
-                pressable("updates-check", "Check for Updates", ButtonKind::Secondary)
-                    .when(status.checking, |this| this.opacity(0.5))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        updater::request_check();
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            }
+                    .into_any_element(),
+                check(cx),
+            ],
+            State::Downloading { .. } => vec![div().into_any_element()],
+            State::NotAvailable => vec![check(cx)],
         };
         let version = div()
             .flex()
@@ -254,7 +273,7 @@ impl Root {
                 .flex_col()
                 .gap(px(24.))
                 .child(version)
-                .child(row(title, description, vec![action]))
+                .child(row(title, description, actions))
                 .into_any_element(),
             divider(),
             heading("Channel"),

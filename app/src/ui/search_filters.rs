@@ -41,9 +41,9 @@ impl DateKind {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Before => "Before",
-            Self::After => "After",
-            Self::During => "During",
+            Self::Before => dc_intl::tr("Before"),
+            Self::After => dc_intl::tr("After"),
+            Self::During => dc_intl::tr("During"),
         }
     }
 
@@ -196,6 +196,23 @@ fn matching_users(root: &Root, text: &str, chosen: &[Id]) -> Vec<(Id, String, St
         .stores
         .users
         .values()
+        .chain(
+            root.stores
+                .current_user
+                .iter()
+                .filter(|me| !root.stores.users.contains_key(&me.id)),
+        )
+        .filter(|user| {
+            root.search_all_dms()
+                || root.current_dm().is_none_or(|dm| {
+                    dm.recipients.contains(&user.id)
+                        || root
+                            .stores
+                            .current_user
+                            .as_ref()
+                            .is_some_and(|me| me.id == user.id)
+                })
+        })
         .filter(|user| !chosen.contains(&user.id))
         .filter(|user| {
             user.username.to_lowercase().starts_with(&needle)
@@ -220,7 +237,17 @@ fn matching_channels(root: &Root, text: &str, chosen: &[Id]) -> Vec<(Id, String)
         return Vec::new();
     }
     let Some(guild) = root.current_guild() else {
-        return Vec::new();
+        return root
+            .stores
+            .private_channels
+            .iter()
+            .filter(|dm| {
+                (root.search_all_dms() || Some(dm.id) == root.channel) && !chosen.contains(&dm.id)
+            })
+            .map(|dm| (dm.id, root.private_channel_name(dm)))
+            .filter(|(_, name)| name.to_lowercase().starts_with(&needle))
+            .take(20)
+            .collect();
     };
     let mut found: Vec<(Id, String)> = guild
         .channels
@@ -237,12 +264,12 @@ impl Root {
     /// Opens the dialog from the popout's More filters or the results panel's Filters.
     pub(super) fn open_search_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let rest = self
+        let (existing, rest) = self
             .search
             .as_ref()
             .map(|search| {
                 let text = search.field.read(cx).text().to_owned();
-                super::search::operators(&text).1
+                super::search::operators(&text)
             })
             .unwrap_or_default();
         let field = |placeholder: String, cx: &mut Context<Self>| {
@@ -263,10 +290,10 @@ impl Root {
         let channel = self
             .current_channel_name()
             .unwrap_or_else(|| "general".to_owned());
-        let (from_text, a) = field(format!("ex. {me}"), cx);
-        let (in_text, b) = field(format!("ex. {channel}"), cx);
-        let (mentions_text, c) = field(format!("ex. {me}"), cx);
-        self.search_filters = Some(SearchFilters {
+        let (from_text, a) = field(dc_intl::format("V4WMj/", &[("username", me.clone().into())]), cx);
+        let (in_text, b) = field(dc_intl::format("K4l507", &[("channelName", channel.into())]), cx);
+        let (mentions_text, c) = field(dc_intl::format("V4WMj/", &[("username", me.into())]), cx);
+        let mut filters = SearchFilters {
             from: Vec::new(),
             channels: Vec::new(),
             has: Vec::new(),
@@ -281,7 +308,36 @@ impl Root {
             mentions_text,
             scroll: ScrollHandle::new(),
             _events: vec![a, b, c],
-        });
+        };
+        let mut dates = Vec::new();
+        for (key, value) in existing {
+            match key {
+                "from" => filters.from.extend(self.search_user_id(&value)),
+                "mentions" => filters.mentions.extend(self.search_user_id(&value)),
+                "in" => filters.channels.extend(self.search_channel_id(&value)),
+                "has" => filters
+                    .has
+                    .extend(HAS.into_iter().find(|known| *known == value)),
+                "author_type" => filters
+                    .authors
+                    .extend(AUTHOR_TYPES.into_iter().find(|known| *known == value)),
+                "pinned" => filters.pinned = value.parse().ok(),
+                "before" | "after" | "during" => {
+                    if let Some(date) = parse_date(&value)
+                        && let Some(kind) = DateKind::ALL.into_iter().find(|kind| kind.key() == key)
+                    {
+                        dates.push((kind, date));
+                    }
+                }
+                _ => {
+                    filters.rest = format!("{} {key}:{value}", filters.rest).trim().to_owned();
+                }
+            }
+        }
+        self.search_filters = Some(filters);
+        for (kind, date) in dates {
+            self.push_date_filter(kind, date, cx);
+        }
         if let Some(search) = self.search.as_mut() {
             search.focused = false;
         }
@@ -302,6 +358,7 @@ impl Root {
         self.stores
             .users
             .get(&id)
+            .or_else(|| self.stores.current_user.as_ref().filter(|me| me.id == id))
             .map(|user| user.username.clone())
             .unwrap_or_else(|| id.to_string())
     }
@@ -356,6 +413,12 @@ impl Root {
         if query.is_empty() {
             self.clear_search(cx);
         } else {
+            if let Some(search) = &self.search {
+                search.field.update(cx, |field, cx| {
+                    field.set_text(&query);
+                    cx.notify();
+                });
+            }
             self.run_search(query, cx);
         }
         cx.notify();
@@ -438,13 +501,16 @@ impl Root {
     }
 
     fn add_date_filter(&mut self, cx: &mut Context<Self>) {
+        self.push_date_filter(DateKind::Before, Local::now().date_naive(), cx);
+    }
+
+    fn push_date_filter(&mut self, kind: DateKind, date: NaiveDate, cx: &mut Context<Self>) {
         let Some(filters) = self.search_filters.as_mut() else {
             return;
         };
         if filters.dates.len() >= MAX_DATES {
             return;
         }
-        let date = Local::now().date_naive();
         let text = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_text(&date_text(date));
@@ -464,7 +530,7 @@ impl Root {
             cx.notify();
         });
         filters.dates.push(DateFilter {
-            kind: DateKind::Before,
+            kind,
             date,
             text,
             _events: events,
@@ -646,7 +712,7 @@ impl Root {
                 .map(|has| ((*has).to_owned(), Some(has_icon(has))))
                 .collect(),
             None,
-            "Any content",
+            dc_intl::tr("Any content"),
             cx,
         );
         let mentions = self.filter_field(
@@ -668,7 +734,7 @@ impl Root {
                 .map(|author| ((*author).to_owned(), Some(author_icon(author))))
                 .collect(),
             None,
-            "ex. Bot",
+            dc_intl::tr("ex. Bot"),
             cx,
         );
         let pinned = self.filter_field(
@@ -677,7 +743,7 @@ impl Root {
             None,
             filters
                 .pinned
-                .map_or("ex. True", |pinned| if pinned { "true" } else { "false" }),
+                .map_or(dc_intl::tr("ex. True"), |pinned| if pinned { "true" } else { "false" }),
             cx,
         );
         let date_rows: Vec<AnyElement> = filters
@@ -700,7 +766,7 @@ impl Root {
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-strong"))
-                            .child("Date"),
+                            .child(dc_intl::tr("Date")),
                     )
                     .child(
                         div()
@@ -708,7 +774,7 @@ impl Root {
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .text_color(color("--text-subtle"))
-                            .child("When the message was sent"),
+                            .child(dc_intl::tr("When the message was sent")),
                     ),
             )
             .child(
@@ -737,7 +803,7 @@ impl Root {
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--control-secondary-text-default"))
                                 .child(icon("search_plus", 20., "--control-secondary-text-default"))
-                                .child("Add date")
+                                .child(dc_intl::tr("Add date"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.add_date_filter(cx);
                                 })),
@@ -752,37 +818,57 @@ impl Root {
             .child(section(
                 true,
                 false,
-                labelled("From", "Sent by any of the selected users", from),
+                labelled(
+                    dc_intl::tr("From"),
+                    dc_intl::tr("Sent by any of the selected users"),
+                    from,
+                ),
             ))
             .child(section(
                 false,
                 false,
-                labelled("In", "Sent in any of the selected channels", channels),
+                labelled(
+                    dc_intl::tr("In"),
+                    dc_intl::tr("Sent in any of the selected channels"),
+                    channels,
+                ),
             ))
             .child(section(
                 false,
                 false,
-                labelled("Has", "Includes any of the selected types of data", has),
+                labelled(
+                    dc_intl::tr("Has"),
+                    dc_intl::tr("Includes any of the selected types of data"),
+                    has,
+                ),
             ))
             .child(section(
                 false,
                 false,
-                labelled("Mentions", "Mentions any of the selected users", mentions),
+                labelled(
+                    dc_intl::tr("Mentions"),
+                    dc_intl::tr("Mentions any of the selected users"),
+                    mentions,
+                ),
             ))
             .child(section(false, false, dates))
             .child(section(
                 false,
                 false,
                 labelled(
-                    "Author Type",
-                    "Sent by any of the selected types of author",
+                    dc_intl::tr("Author Type"),
+                    dc_intl::tr("Sent by any of the selected types of author"),
                     authors,
                 ),
             ))
             .child(section(
                 false,
                 true,
-                labelled("Pinned", "If the message is pinned or not", pinned),
+                labelled(
+                    dc_intl::tr("Pinned"),
+                    dc_intl::tr("If the message is pinned or not"),
+                    pinned,
+                ),
             ));
         let scroll = filters.scroll.clone();
         // Module 430993 with a scrolling body: `bodySpacerTopBorder` and `bodyScrollingSpacerBottom` draw 1px
@@ -806,9 +892,9 @@ impl Root {
             .child(super::settings::auto_scrollbar(scroll))
             .into_any_element();
         let clear_label = if count == 0 {
-            "Clear Filters".to_owned()
+            dc_intl::tr("Clear Filters").to_owned()
         } else {
-            format!("Clear Filters ({count})")
+            format!("{} ({count})", dc_intl::tr("Clear Filters"))
         };
         let clear = div()
             .id("search-filters-clear")
@@ -841,19 +927,19 @@ impl Root {
         let modal = super::modal::render_with_input(
             super::modal::Spec {
                 id: "search-filters",
-                title: "Filters".into(),
+                title: dc_intl::tr("Filters").into(),
                 subtitle: None,
                 body: Some(body),
                 buttons: vec![
                     super::modal::button(
                         "search-filters-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         super::modal::Tone::Secondary,
                         |this, _, _| this.search_filters = None,
                     ),
                     super::modal::button(
                         "search-filters-apply",
-                        "Apply Filters",
+                        dc_intl::tr("Apply Filters"),
                         if changed {
                             super::modal::Tone::Primary
                         } else {
@@ -1277,7 +1363,7 @@ impl Root {
                                     .font_weight(FontWeight(500.))
                                     .italic()
                                     .text_color(color("--text-muted"))
-                                    .child("No items to show"),
+                                    .child(dc_intl::tr("No items to show")),
                             )
                             .into_any_element()
                     } else {

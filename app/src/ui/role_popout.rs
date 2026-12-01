@@ -392,7 +392,7 @@ impl Root {
                         cx,
                     )),
             )
-            .with_priority(1)
+            .with_priority(4)
             .into_any_element(),
         )
     }
@@ -437,6 +437,7 @@ mod tests {
             timeout_until: None,
             unusual_dm_activity_until: None,
             flags: 0,
+            premium_since: None,
         }
     }
 

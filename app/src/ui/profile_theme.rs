@@ -28,20 +28,31 @@ pub(super) fn dark_colours(primary: u32) -> bool {
 }
 
 /// `canUsePremiumProfileCustomization`: `isPremiumAtLeast(premiumType, TIER_2)`; tier 2 is the only tier above it.
+#[cfg(test)]
 pub(super) fn can_edit_themes(body: &Value) -> bool {
-    body["premium_type"].as_u64() == Some(2)
+    body["premium_type"]
+        .as_u64()
+        .or_else(|| body["user"]["premium_type"].as_u64())
+        == Some(2)
 }
 
 /// The two colours of a profile (module 101928), or `None` when it is drawn unthemed. `palette` is the avatar's
 /// palette (first colours), `None` while it loads, when `PRIMARY_530` stands in for both.
+#[cfg(test)]
 pub(super) fn profile_colours(
     body: &Value,
     palette: Option<[u32; 2]>,
     guild: Option<dc_state::Id>,
 ) -> Option<(u32, u32)> {
-    if !can_edit_themes(body) {
-        return None;
-    }
+    profile_colours_for(body, palette, guild, false)
+}
+
+pub(super) fn profile_colours_for(
+    body: &Value,
+    palette: Option<[u32; 2]>,
+    guild: Option<dc_state::Id>,
+    own_nitro: bool,
+) -> Option<(u32, u32)> {
     // `themeColors`: the guild member profile's when it has them for the active guild, else the user profile's.
     let listed = |profile: &Value| -> Option<(Option<u32>, Option<u32>)> {
         let list = profile["theme_colors"].as_array()?;
@@ -57,6 +68,18 @@ pub(super) fn profile_colours(
         .filter(|(a, b)| a.is_some() || b.is_some())
         .or_else(|| listed(&body["user_profile"]))
         .unwrap_or((None, None));
+    let explicit_tier = body["premium_type"]
+        .as_u64()
+        .or_else(|| body["user"]["premium_type"].as_u64());
+    let allowed = explicit_tier == Some(2)
+        || (explicit_tier.is_none()
+            && (own_nitro
+                || first.is_some()
+                || second.is_some()
+                || body["premium_since"].as_str().is_some()));
+    if !allowed {
+        return None;
+    }
     let fallback = palette.unwrap_or([PRIMARY_530; 2]);
     Some((first.unwrap_or(fallback[0]), second.unwrap_or(fallback[1])))
 }
@@ -708,6 +731,21 @@ mod tests {
             "guild_member_profile": {"guild_id": "10", "theme_colors": [5, 6]}});
         assert_eq!(profile_colours(&guild, None, None), Some((1, 2)));
         assert_eq!(profile_colours(&guild, None, Some(10)), Some((5, 6)));
+
+        let omitted_colors = json!({"user_profile": {"theme_colors": [11, 22]}});
+        assert_eq!(
+            profile_colours_for(&omitted_colors, Some([3, 4]), None, false),
+            Some((11, 22))
+        );
+        let omitted_unset = json!({"user_profile": {"theme_colors": null}});
+        assert_eq!(
+            profile_colours_for(&omitted_unset, Some([3, 4]), None, true),
+            Some((3, 4))
+        );
+        assert_eq!(
+            profile_colours_for(&plain, Some([3, 4]), None, true),
+            None
+        );
     }
 
     #[test]
@@ -820,5 +858,27 @@ mod tests {
         let pair = palette_pair(&palette).expect("webp palette");
         assert_eq!(pair[0], 0x5c64f4);
         assert_ne!(pair, [0, 0]);
+    }
+
+    #[test]
+    fn can_edit_themes_reads_nested_user_and_overlay_tokens() {
+        assert!(!can_edit_themes(&serde_json::json!({})));
+        assert!(can_edit_themes(&serde_json::json!({ "premium_type": 2 })));
+        assert!(can_edit_themes(
+            &serde_json::json!({ "user": { "premium_type": 2 } })
+        ));
+        assert!(!can_edit_themes(
+            &serde_json::json!({ "user": { "premium_type": 1 } })
+        ));
+
+        let dark = ProfileTheme::new((0x201030, 0x100818), None, Theme::Darker, false);
+        assert!(!dark.light());
+        assert!((dark.overlay.a - 0.6).abs() < 0.01);
+        assert!((dark.token("--user-profile-overlay-background").a - 0.160_784_3).abs() < 0.01);
+
+        let light = ProfileTheme::new((0xf4e8ff, 0xeadcff), None, Theme::Darker, false);
+        assert!(light.light());
+        assert!(light.token("--user-profile-overlay-background").r > 0.9);
+        assert!((light.token("--user-profile-overlay-background").a - 0.239_215_7).abs() < 0.01);
     }
 }

@@ -14,6 +14,7 @@ pub const AVAILABLE: bool = cfg!(any(windows, target_os = "macos"));
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Voice {
     pub connected: bool,
+    pub camera: bool,
     pub speaking: bool,
     pub self_mute: bool,
     pub server_mute: bool,
@@ -74,6 +75,8 @@ pub enum Action {
     Acknowledgements = 4,
     Quit = 5,
     CheckUpdates = 6,
+    Camera = 7,
+    Disconnect = 8,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -178,6 +181,9 @@ impl State {
     }
 
     pub fn allows(self, action: Action) -> bool {
+        if matches!(action, Action::Camera | Action::Disconnect) {
+            return self.voice.connected;
+        }
         self.menu()
             .into_iter()
             .flatten()
@@ -314,7 +320,11 @@ mod tests {
     fn server_voice_restrictions_disable_menu_actions_and_disconnect_removes_them() {
         let mut state = State::default();
         assert!(!state.allows(Action::Mute));
+        assert!(!state.allows(Action::Camera));
+        assert!(!state.allows(Action::Disconnect));
         state.voice.connected = true;
+        assert!(state.allows(Action::Camera));
+        assert!(state.allows(Action::Disconnect));
         assert!(state.allows(Action::Mute));
         assert!(state.allows(Action::Deafen));
         state.voice.server_mute = true;

@@ -525,9 +525,21 @@ impl Root {
         // Not in the pinned client: Phoenix's `MessageArrival` (`motion/arrival.rs`), for a send made while the open
         // channel's list shows its bottom.
         let arrives = shown && self.channel == Some(channel) && self.shows_present();
+        if self.channel == Some(channel) {
+            if !self.window_detached() {
+                if let Some(w) = self.stores.windows.get_mut(&channel) {
+                    w.at_bottom = true;
+                    w.anchor_message_id = None;
+                }
+            } else {
+                let page = self.page();
+                self.jump_to_present_with(page);
+            }
+        }
         if shown && let Some(message) = message.clone() {
             self.insert_local(message);
         }
+        motion::arrival::remember_nonce(&nonce);
         if arrives {
             motion::arrival::begin(id);
         }
@@ -594,6 +606,12 @@ impl Root {
                 self.set_slowmode(channel, dc_state::slowmode::Kind::SendMessage, None, cx);
                 if self.send_ui.sends.contains_key(&id) {
                     let real_id = json_id(&body["id"]);
+                    // Transfer/confirm the arrival before dispatching MESSAGE_CREATE so the
+                    // response never counts as a fresh incoming arrival (even when the REST
+                    // body omits `nonce` or the local send animation already finished).
+                    if let Some(real_id) = real_id {
+                        motion::arrival::replaced(id, real_id);
+                    }
                     // `receiveMessage(channel, response, optimistic)`: the same path a gateway event takes.
                     self.apply_update(
                         crate::net::Update::Dispatch {
@@ -605,9 +623,6 @@ impl Root {
                     // The echo may have come first and already took the row; this takes it otherwise.
                     if self.send_ui.remove_send(id).is_some() && real_id != Some(id) {
                         self.remove_local(channel, id);
-                        if let Some(real_id) = real_id {
-                            motion::arrival::replaced(id, real_id);
-                        }
                     }
                 }
             }
@@ -852,15 +867,16 @@ impl Root {
     }
 
     /// A gateway message of this account whose nonce is a row here: the real message takes the row's place.
-    pub(super) fn send_echo(&mut self, data: &Value) {
+    /// Returns `true` when this dispatch replaced a local pending send.
+    pub(super) fn send_echo(&mut self, data: &Value) -> bool {
         let Some(nonce) = json_str(&data["nonce"]) else {
-            return;
+            return false;
         };
         let (Some(id), Some(channel)) = (
             self.send_ui.id_of_nonce(nonce.as_ref()),
             json_id(&data["channel_id"]),
         ) else {
-            return;
+            return false;
         };
         let mine = self
             .stores
@@ -868,12 +884,16 @@ impl Root {
             .as_ref()
             .is_some_and(|me| json_id(&data["author"]["id"]) == Some(me.id));
         let real_id = json_id(&data["id"]);
-        if mine && self.send_ui.remove_send(id).is_some() && real_id != Some(id) {
-            self.remove_local(channel, id);
+        if mine && self.send_ui.remove_send(id).is_some() {
+            if real_id != Some(id) {
+                self.remove_local(channel, id);
+            }
             if let Some(real_id) = real_id {
                 motion::arrival::replaced(id, real_id);
             }
+            return true;
         }
+        false
     }
 
     /// Whether the message list shows its bottom with the newest messages loaded: held at its end (no scroll since
@@ -894,7 +914,16 @@ impl Root {
     pub(super) fn incoming_arrival_before(&self, data: &Value) -> Option<(Id, Id, bool, bool)> {
         let channel = json_id(&data["channel_id"])?;
         let message = json_id(&data["id"])?;
-        if self.channel != Some(channel) || motion::arrival::is_arriving(message) {
+        if self.channel != Some(channel)
+            || motion::arrival::is_arriving(message)
+            || motion::arrival::is_confirmed(message)
+        {
+            return None;
+        }
+        if let Some(nonce) = json_str(&data["nonce"])
+            && (self.send_ui.id_of_nonce(nonce.as_ref()).is_some()
+                || motion::arrival::is_local_nonce(nonce.as_ref()))
+        {
             return None;
         }
         if self
@@ -993,10 +1022,23 @@ impl Root {
         cx.notify();
     }
 
-    /// The hover bar of a failed message: Retry and Delete (module 891522 `nf`), in the box of the ordinary bar.
-    pub(super) fn failed_toolbar(&self, id: Id, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The hover bar of a failed message: Retry and Delete (module 891522 `nf`), in the box of the ordinary bar
+    /// (`container_V_VY9Q` at `top`, `popover_DpHsW6` with `--border-muted` / `--border-subtle` and `--shadow-low` /
+    /// `--shadow-medium`).
+    pub(super) fn failed_toolbar(
+        &self,
+        id: Id,
+        top: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let button =
             |cx: &mut Context<Self>, name: &'static str, tip: &'static str, key: &'static str| {
+                let over = motion::hovered(motion::messages::hover_key(name));
+                let tint = if over {
+                    "--interactive-text-hover"
+                } else {
+                    "--interactive-text-default"
+                };
                 self.with_tip(
                     key,
                     Tip::text(tip, Side::Top),
@@ -1011,37 +1053,48 @@ impl Root {
                         .cursor_pointer()
                         .hover(|style| style.bg(color("--interactive-background-hover")))
                         .active(|style| style.bg(color("--interactive-background-active")))
-                        .child(motion::messages::icon_box(
-                            name,
-                            icon(name, 20., "--interactive-text-default"),
-                        ))
+                        .child(motion::messages::icon_box(name, icon(name, 20., tint)))
                         .child(motion::hover_probe(motion::messages::hover_key(name)))
                         .child(motion::messages::press_probe(name)),
                     cx,
                 )
                 .cursor_pointer()
             };
+        let popover = motion::key(&("hover-bar-popover", id));
+        let lift = motion::hover_value(popover, motion::css(100., motion::Ease::EaseOut));
         div()
             .id(SharedString::from(format!("toolbar-{id}")))
-            .occlude()
-            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                // The bar reaches above its row, so it has to keep the row's hover alive.
+            .block_mouse_except_scroll()
+            .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
+                // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere
+                // outside its message ends it.
                 if *inside {
                     this.hovered = Some(id);
-                    cx.notify();
+                } else if this.hovered == Some(id)
+                    && !super::hover_bar::row_contains(id, window.mouse_position())
+                {
+                    this.hovered = None;
                 }
+                cx.notify();
             }))
             .absolute()
-            .top(px(-25.))
-            .right(px(14.))
+            .top(px(top))
+            .right(px(super::hover_bar::PAD_RIGHT))
             .h(px(34.))
             .p(px(2.))
             .rounded(px(8.))
             .bg(color("--background-surface-high"))
             .border_1()
-            .border_color(color("--background-mod-subtle"))
+            .border_color(color(if motion::hovered(popover) {
+                "--border-subtle"
+            } else {
+                "--border-muted"
+            }))
+            .shadow(vec![super::hover_bar::popover_shadow(lift)])
             .flex()
             .items_center()
+            .child(super::hover_bar::probe(id, true))
+            .child(motion::hover_probe(popover))
             // `nf`: no Retry while AutoMod's notice is on the message.
             .when(!self.automod_blocked(id), |this| {
                 this.child({

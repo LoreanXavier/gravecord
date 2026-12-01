@@ -24,13 +24,13 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// The body of the Camera Unavailable alert: the official text when no camera was found (`bhqSWl`), otherwise what
 /// went wrong, so a camera which is listed but would not open is not reported as missing.
 fn camera_failure_text(reason: &str) -> String {
     if reason == dc_media::camera::NOT_FOUND {
-        "Uh oh, we can't detect any camera.".to_owned()
+        dc_intl::tr("Uh oh, we can't detect any camera.").to_owned()
     } else {
         reason.to_owned()
     }
@@ -638,7 +638,7 @@ impl Root {
 
     /// The camera button of the panel and the bar: turns our camera on with the chosen device (`audio.video_device`,
     /// else the first one; an empty id lets the call pick the default), or off.
-    pub(super) fn voice_camera_clicked(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn voice_camera_clicked(&mut self, cx: &mut Context<Self>) {
         let turning_on = self
             .call
             .as_ref()
@@ -674,11 +674,8 @@ impl Root {
         if controls.camera_wanted() {
             controls.set_camera(None);
         } else {
-            let device = crate::storage::get("audio.video_device")
-                .and_then(|value| value.as_str().map(str::to_owned))
-                .filter(|id| !id.is_empty())
-                .or_else(|| dc_voice::camera_devices().into_iter().next().map(|d| d.id))
-                .unwrap_or_default();
+            let devices = dc_voice::camera_devices();
+            let device = super::settings::voice_camera::chosen(&devices).unwrap_or_default();
             controls.set_camera(Some(device));
         }
         cx.notify();
@@ -704,6 +701,7 @@ impl Root {
                 true
             }
             dc_voice::Event::CameraFailed { reason } => {
+                debug!(%reason, "camera failed");
                 warn!("camera failed: {reason}");
                 self.camera_error = Some(camera_failure_text(reason));
                 true
@@ -1324,12 +1322,12 @@ impl Root {
         Some(super::modal::render_small(
             super::modal::Spec {
                 id: "camera-error-modal",
-                title: "Camera Unavailable".into(),
+                title: dc_intl::tr("Camera Unavailable").into(),
                 subtitle: Some(div().child(reason).into_any_element()),
                 body: None,
                 buttons: vec![super::modal::button(
                     "camera-error-okay",
-                    "Okay",
+                    dc_intl::tr("Okay"),
                     super::modal::Tone::Primary,
                     |this, _, _| this.camera_error = None,
                 )],
@@ -1815,13 +1813,20 @@ impl Root {
                 self.stream_was_full(key.to_string(), cx);
             }
             if let Some(live) = self.video.streams.remove(&key) {
+                let focused =
+                    self.vv.focus.tile == Some((key.owner(), super::video_tiles::TileKind::Stream));
                 if live.last.role == Role::Send {
                     self.streamer_mode_on_stream(false);
+                    self.video.pending_restart = None;
+                    if focused {
+                        self.vv.focus.tile = None;
+                    }
+                    self.video.frames.retain(|&(user, source)| {
+                        !(user == key.owner() && source == VideoSource::Stream(key.owner()))
+                    });
                 }
                 // `STREAM_DELETE` (module 616356): ENDED unless unavailable or unauthorized; kept only for the
                 // stream on screen (`b !== r && w(r)`), and never in a Stage (module 566331 closes it there).
-                let focused =
-                    self.vv.focus.tile == Some((key.owner(), super::video_tiles::TileKind::Stream));
                 if !tell_gateway
                     && live.last.role == Role::Watch
                     && focused

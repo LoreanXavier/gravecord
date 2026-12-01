@@ -86,7 +86,7 @@ pub(super) fn should_play(visible: bool, focused: bool, wanted: bool) -> bool {
 
 /// Whether `bytes` is a picture with more than one frame: an animated WebP (`VP8X` with its animation flag), a GIF,
 /// an animated PNG (an `acTL` chunk before the first `IDAT`), or an AVIF sequence on macOS.
-pub(super) fn animated(bytes: &[u8]) -> bool {
+pub(crate) fn animated(bytes: &[u8]) -> bool {
     #[cfg(target_os = "macos")]
     if crate::avif::is_animated(bytes) {
         return true;
@@ -418,6 +418,10 @@ fn push_unique_retired(retired: &mut Vec<Arc<RenderImage>>, image: Arc<RenderIma
 }
 
 impl Cache {
+    pub(super) fn active_image_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.entries.values().map(|tile| tile.image.id)
+    }
+
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         self.deadline
     }

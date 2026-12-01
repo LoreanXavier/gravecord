@@ -136,6 +136,12 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn active_image_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.frames
+            .values()
+            .flat_map(|frame| [Some(frame.avatar), frame.decoration].into_iter().flatten())
+    }
+
     fn decode(&mut self, source: &Image) -> Option<Arc<RgbaImage>> {
         self.decoded
             .entry(source.id())
@@ -616,14 +622,6 @@ impl Root {
             .min_by(f64::total_cmp);
         // Not in the pinned client: Decor asks who wears which of its decorations (`plugin_hooks/decor.rs`).
         self.decor_prepare(members.iter().map(|(user, _)| *user), cx);
-        for (_, decoration) in members {
-            if let Some(decoration) = decoration {
-                self.request_image(
-                    format!("avatar-decoration:{}", decoration.sku_id),
-                    decoration.static_url(),
-                );
-            }
-        }
         let generation = {
             let mut cache = self.member_avatars.borrow_mut();
             if cache.expiry == expiry {
@@ -683,7 +681,17 @@ impl Root {
         status: &str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        self.decorated_avatar(user, status, Size::Profile, false, true, cx)
+        self.profile_avatar_in(user, self.guild, status, cx)
+    }
+
+    pub(super) fn profile_avatar_in(
+        &self,
+        user: &User,
+        guild: Option<Id>,
+        status: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.decorated_avatar_in(user, guild, status, Size::Profile, (false, true), cx)
             .parity("profile-avatar")
     }
 

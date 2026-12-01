@@ -454,6 +454,7 @@ impl Root {
             .requests
             .send(to_net_request(format!("quests:enroll:{quest_id}"), req));
         self.quest_enroll_local(quest_id, cx);
+        self.sync_quest_heartbeats(cx);
     }
 
     /// Sends `POST /quests/{id}/dismissible-content/{c}/dismiss` (`270045` / `343559.g5`) and hides surface locally.
@@ -521,7 +522,8 @@ impl Root {
         } else {
             quest.config.cta_link.clone()
         };
-        let show_share = open.show_share_link && !is_orbs_intro;
+        let show_share = (open.show_share_link || super::plugin_hooks::questify::active())
+            && !is_orbs_intro;
         let show_disclosure = open.show_disclosure && !is_orbs_intro;
         let show_hide = surface.is_dismissible();
         let is_preview = quest.preview;
@@ -579,6 +581,7 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(2.))
+            .children(self.questify_tile_menu_items(&qid, cx))
             // Group "major-actions": Play Game + Share
             .child(
                 row(

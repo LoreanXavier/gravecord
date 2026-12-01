@@ -3,6 +3,7 @@
 
 use super::{CameraDevice, DeviceRef, FPS, HEIGHT, WIDTH};
 use crate::apple::{ErrorBuffer, VideoFrame, WantFrame, error_text, pack_bgra};
+use crate::camera::Target;
 use crate::{Error, Result};
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -131,8 +132,9 @@ impl Drop for NativeCamera {
 pub(super) fn run(
     stop: &AtomicBool,
     device: Option<DeviceRef<'_>>,
-    opened: &mut impl FnMut(),
-    emit: &mut impl FnMut(Vec<u8>) -> Result<()>,
+    _target: Target,
+    opened: &mut dyn FnMut(),
+    emit: &mut dyn FnMut(Vec<u8>) -> Result<()>,
 ) -> Result<()> {
     let uid = match device {
         Some(DeviceRef::AvFoundation(uid)) => {

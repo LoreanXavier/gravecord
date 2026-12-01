@@ -382,6 +382,22 @@ impl Drop for Hook {
     }
 }
 
+/// Never made on macOS: the settings page records a mouse button through its own clicks instead.
+pub struct MouseTap(());
+
+/// Refuses: macOS has no separate global raw mouse listener. The keybind itself still matches mouse buttons
+/// through [`CGEventSourceButtonState`](Self), so only recording a new mouse shortcut in settings is unavailable.
+pub fn watch_mouse(
+    on_button: impl Fn(u32, bool) + Send + Sync + 'static,
+) -> Result<MouseTap, &'static str> {
+    let _ = on_button;
+    Err("Mouse button shortcuts are recorded from the window on this platform")
+}
+
+impl MouseTap {
+    pub fn stop(self) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

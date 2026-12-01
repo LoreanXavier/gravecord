@@ -321,6 +321,7 @@ pub(in crate::ui) enum Effect {
     ToggleVoiceMode,
     ToggleStreamerMode,
     ToggleVoiceChat,
+    ToggleCamera,
     /// `PUSH_TO_TALK` and its priority form: the microphone is open while held.
     Talk(bool),
     /// `PUSH_TO_MUTE`: the microphone is closed while held.
@@ -345,6 +346,7 @@ pub(in crate::ui) fn effect(action: &str, down: bool, push_to_talk: bool) -> Opt
         "TOGGLE_VOICE_MODE" => down.then_some(Effect::ToggleVoiceMode),
         "TOGGLE_STREAMER_MODE" => down.then_some(Effect::ToggleStreamerMode),
         "TOGGLE_VOICE_CHANNEL_CHAT" => down.then_some(Effect::ToggleVoiceChat),
+        "TOGGLE_CAMERA" => down.then_some(Effect::ToggleCamera),
         "PUSH_TO_TALK" | "PUSH_TO_TALK_PRIORITY" => push_to_talk.then_some(Effect::Talk(down)),
         "PUSH_TO_MUTE" => (!push_to_talk).then_some(Effect::PushToMute(down)),
         OVERLAY_LOCK => (!down).then_some(Effect::ToggleOverlayLock),
@@ -651,6 +653,11 @@ impl Root {
                     self.vv.chat_open.insert(channel);
                 }
             }
+            Effect::ToggleCamera => {
+                if self.call.is_some() {
+                    self.voice_camera_clicked(cx);
+                }
+            }
             Effect::Talk(held) => {
                 super::voice::set_push_to_talk_held(held);
                 self.ptt_held_changed(held);
@@ -780,6 +787,10 @@ impl Root {
     /// Whether a keybind's shortcut is being recorded.
     pub(in crate::ui) fn kb_is_recording(&self, id: &str) -> bool {
         self.settings_extra.kb.recording.as_deref() == Some(id)
+    }
+
+    pub(in crate::ui) fn kb_recording_any(&self) -> bool {
+        self.settings_extra.kb.recording.is_some()
     }
 
     /// The recorder's button: starts recording a keybind's shortcut, or stops it.
@@ -1461,6 +1472,8 @@ mod tests {
             Some(Effect::PushToMute(true))
         );
         assert_eq!(effect("PUSH_TO_MUTE", true, true), None);
+        assert_eq!(effect("TOGGLE_CAMERA", true, false), Some(Effect::ToggleCamera));
+        assert_eq!(effect("TOGGLE_CAMERA", false, false), None);
         assert_eq!(effect("UNASSIGNED", true, false), None);
     }
 

@@ -127,11 +127,12 @@ pub(crate) fn pip_mute_label(muted: bool) -> String {
 /// `renderTime` of the elapsed counter (module 492684): hours only when there are some, every part two digits.
 pub(super) fn elapsed_text(seconds: u64) -> String {
     let (hours, minutes, seconds) = ((seconds / 3600) % 24, (seconds / 60) % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours:02}:{minutes:02}:{seconds:02} elapsed")
+    let duration = if hours > 0 {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
     } else {
-        format!("{minutes:02}:{seconds:02} elapsed")
-    }
+        format!("{minutes:02}:{seconds:02}")
+    };
+    dc_intl::format("M9Fexd", &[("duration", duration.into())])
 }
 
 impl Root {
@@ -830,7 +831,12 @@ impl Root {
             let Some(dir) = crate::storage::data_dir().map(|dir| dir.join("webview")) else {
                 return;
             };
-            match WebHost::new(window, dir, bounds) {
+            match WebHost::new_with_youtube(
+                window,
+                dir,
+                bounds,
+                super::plugin_hooks::youtube_embed_policy(),
+            ) {
                 Ok(web) => {
                     web.set_visible(visible);
                     let task = cx.spawn(async move |this, cx| {

@@ -1,7 +1,7 @@
 //! BetterActivities (Equicord `src/equicordplugins/betterActivities`, GPL-3.0-or-later). Not part of the pinned client.
 //!
 //! - `memberList`: where the pinned client draws module 342312's `ActivityStatus` (the member list, module 110574, and
-//!   the DM list, module 181254), `patchActivityList` closes the line with a row of icons (5px in, 3px apart,
+//!   the DM list, module 181254), `patchActivityList` closes the line with a row of icons (3px apart,
 //!   `iconSize` px, round): each activity's large image, else its small one (`mp:` on the media proxy, left out when
 //!   it is a GIF and `renderGifs` is off; `spotify:` on Spotify's CDN; else the application's asset), or with no
 //!   assets the application's icon (fetched when unknown) or the Xbox mark, one per picture; an activity named
@@ -107,13 +107,16 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 
 /// `addImage` of `getApplicationIcons`.
 fn picture_url(image: &str, application: Option<&str>, render_gifs: bool) -> Option<String> {
+    if image.starts_with("https://") || image.starts_with("http://") {
+        return (render_gifs || !image.ends_with(".gif")).then(|| image.to_owned());
+    }
     if let Some(path) = image.strip_prefix("mp:") {
         let url = format!("https://media.discordapp.net/{path}");
         return (render_gifs || !url.ends_with(".gif")).then_some(url);
     }
     if image.starts_with("spotify:") {
-        let hash = image.split(':').nth(1).unwrap_or_default();
-        return Some(format!("https://i.scdn.co/image/{hash}"));
+        let hash = image.split(':').nth(1).filter(|h| !h.is_empty())?;
+        return super::super::cdn::activity_asset(None, &format!("spotify:{hash}"), 160);
     }
     // With no application the original's URL reads `app-assets/undefined/…`, a picture that never loads.
     Some(format!(
@@ -135,13 +138,23 @@ fn application_icons(
     for (index, activity) in activities.iter().enumerate() {
         let application = text(activity, "application_id");
         let platform = text(activity, "platform");
-        let spotify = text(activity, "id").is_some_and(|id| id.starts_with("spotify:"));
-        if application.is_none() && platform.is_none() && !spotify {
+        let assets = &activity["assets"];
+        let image = assets
+            .is_object()
+            .then(|| text(assets, "large_image").or_else(|| text(assets, "small_image")))
+            .flatten();
+        let self_hosted_asset = image.is_some_and(|img| {
+            img.starts_with("spotify:")
+                || img.starts_with("mp:")
+                || img.starts_with("https://")
+                || img.starts_with("http://")
+        });
+        let spotify = dc_state::now_playing::is_spotify(activity)
+            || text(activity, "id").is_some_and(|id| id.starts_with("spotify:"));
+        if application.is_none() && platform.is_none() && !spotify && !self_hosted_asset {
             continue;
         }
-        let assets = &activity["assets"];
         if assets.is_object() {
-            let image = text(assets, "large_image").or_else(|| text(assets, "small_image"));
             if let Some(url) = image.and_then(|image| picture_url(image, application, render_gifs))
             {
                 icons.push((url, index));
@@ -165,20 +178,39 @@ fn application_icons(
     icons
 }
 
-/// `patchActivityList` from the icons of `getApplicationIcons`: one per picture, the Twitch mark, or the default
-/// glyph.
+/// `patchActivityList` from the icons of `getApplicationIcons`: one per distinct picture/activity, the Twitch
+/// mark, or the default glyph.
 fn tail(activities: &[Value], pictures: Vec<(String, usize)>, special_first: bool) -> Option<Tail> {
     let mut icons: Vec<ActivityIcon> = Vec::new();
+    let mut seen_apps: HashSet<&str> = HashSet::new();
+    let mut seen_names: HashSet<(Option<u64>, String)> = HashSet::new();
     for (url, activity) in pictures {
-        if !icons
+        if icons
             .iter()
             .any(|icon| icon.glyph == Glyph::Picture(url.clone()))
         {
-            icons.push(ActivityIcon {
-                glyph: Glyph::Picture(url),
-                activity,
-            });
+            continue;
         }
+        let app_id = activities.get(activity).and_then(|a| text(a, "application_id"));
+        if app_id.is_some_and(|id| seen_apps.contains(id)) {
+            continue;
+        }
+        let name_key = activities.get(activity).and_then(|a| {
+            text(a, "name").map(|name| (a["type"].as_u64(), name.to_ascii_lowercase()))
+        });
+        if name_key.as_ref().is_some_and(|key| seen_names.contains(key)) {
+            continue;
+        }
+        if let Some(id) = app_id {
+            seen_apps.insert(id);
+        }
+        if let Some(key) = name_key {
+            seen_names.insert(key);
+        }
+        icons.push(ActivityIcon {
+            glyph: Glyph::Picture(url),
+            activity,
+        });
     }
     if let Some(index) = activities.iter().position(|a| a["name"] == "Twitch") {
         let twitch = ActivityIcon {
@@ -287,7 +319,6 @@ impl Root {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .ml(px(5.))
                     .gap(px(3.))
                     .children(icons.into_iter().enumerate().map(|(index, entry)| {
                         self.better_activities_icon(
@@ -297,6 +328,7 @@ impl Root {
                             entry,
                             format!("{place}-{}-{index}", user.id).into(),
                             settings.icon_size,
+                            tint,
                             cx,
                         )
                     }))
@@ -315,6 +347,7 @@ impl Root {
         entry: ActivityIcon,
         key: SharedString,
         size: f32,
+        tint: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let glyph: AnyElement = match &entry.glyph {
@@ -329,6 +362,9 @@ impl Root {
                     .rounded_full()
                     .object_fit(ObjectFit::Cover)
                     .into_any_element(),
+                None if self.image_has_failed(url) => {
+                    icon("inventory_unknown_game", size.min(12.), tint).into_any_element()
+                }
                 None => {
                     self.want_image(url.clone(), url.clone(), cx);
                     div().size(px(size)).into_any_element()
@@ -342,10 +378,7 @@ impl Root {
             .and_then(|anchor| {
                 let card =
                     self.better_activities_card(user, guild, &activities[entry.activity], cx)?;
-                Some(tooltip::placed_content(
-                    anchor,
-                    div().p(px(1.)).child(card).into_any_element(),
-                ))
+                Some(tooltip::placed_card(anchor, card))
             });
         let (stored, hover_key) = (key.clone(), key.clone());
         div()
@@ -439,7 +472,7 @@ impl Root {
             )
             .into_iter()
             .next()?;
-        Some(div().w(px(178.)).child(card).into_any_element())
+        Some(div().w(px(252.)).overflow_hidden().child(card).into_any_element())
     }
 
     /// `showAllActivitiesComponent`: the popout's cards when the plugin takes them.
@@ -694,5 +727,81 @@ mod tests {
         };
         assert_eq!(placed[2].glyph, Glyph::Twitch);
         assert_eq!(placed[2].activity, 2);
+    }
+
+    #[test]
+    fn spotify_party_id_without_activity_id_and_self_hosted_assets_resolve() {
+        // Matches SpotifyStore::activity() wire shape: no top-level `id`, `application_id`, or `platform`.
+        let activities = vec![
+            json!({
+                "type": 2,
+                "name": "Spotify",
+                "party": {"id": "spotify:user-1"},
+                "assets": {"large_image": "spotify:ab67616d0000b2731234"}
+            }),
+            json!({
+                "type": 0,
+                "name": "Custom",
+                "assets": {"large_image": "https://cdn.example/cover.png"}
+            }),
+            json!({
+                "type": 2,
+                "name": "Spotify",
+                "assets": {"large_image": "spotify:"}
+            }),
+        ];
+        let (found, asked) = icons(&activities, true, None);
+        assert!(asked.is_empty());
+        assert_eq!(
+            found,
+            vec![
+                (
+                    "https://i.scdn.co/image/ab67616d0000b2731234".to_owned(),
+                    0
+                ),
+                ("https://cdn.example/cover.png".to_owned(), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_application_with_different_icon_urls_renders_once() {
+        let activities = vec![
+            json!({
+                "type": 0,
+                "name": "Fortnite",
+                "application_id": "432980957394370572",
+                "assets": {"large_image": "rpc_hash"}
+            }),
+            json!({
+                "type": 0,
+                "name": "Fortnite",
+                "application_id": "432980957394370572"
+            }),
+            json!({
+                "type": 0,
+                "name": "Fortnite",
+                "application_id": "999999",
+                "assets": {"large_image": "other_hash"}
+            }),
+        ];
+        let (pictures, _) = icons(
+            &activities,
+            true,
+            Some(Some(
+                "https://cdn.discordapp.com/app-icons/432980957394370572/app_hash.png".to_owned(),
+            )),
+        );
+        assert_eq!(pictures.len(), 3);
+        let Some(Tail::Icons(row)) = tail(&activities, pictures, true) else {
+            panic!("icons expected");
+        };
+        assert_eq!(row.len(), 1);
+        assert_eq!(
+            row[0].glyph,
+            Glyph::Picture(
+                "https://cdn.discordapp.com/app-assets/432980957394370572/rpc_hash.png".to_owned()
+            )
+        );
     }
 }

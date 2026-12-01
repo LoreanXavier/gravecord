@@ -52,6 +52,7 @@ impl Render for Popout {
                 root.update(cx, |root, cx| {
                     let body = root.call_popout_body(width, height, cx);
                     let modal = root.popout_voice_alert_modal(cx);
+                    root.flush_image_demands(cx);
                     (body, modal, root.tip_layer_in(Some(id)))
                 })
             })
@@ -301,7 +302,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(gpui::FontWeight(600.))
             .text_color(rgb(0xffffff))
-            .child("You've popped out the player to another window")
+            .child(dc_intl::tr("You've popped out the player to another window"))
             .into_any_element()
     }
 }

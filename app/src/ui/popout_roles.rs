@@ -383,7 +383,7 @@ impl Root {
             input.set_keeps_text(true);
             input.set_reports_all_edits(true);
             input.set_single_line(true);
-            input.set_placeholder("Role".to_owned());
+            input.set_placeholder(dc_intl::t("XPGZXP").to_owned());
             input
         });
         let events = cx.subscribe(&input, move |this, editor, event: &EditorEvent, cx| {
@@ -435,7 +435,13 @@ impl Root {
     }
 
     /// The chip's X: the list goes back without the role (`F` of module 166005).
-    fn remove_member_role(&mut self, guild: Id, user: Id, role: Id, cx: &mut Context<Self>) {
+    pub(super) fn remove_member_role(
+        &mut self,
+        guild: Id,
+        user: Id,
+        role: Id,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(roles) = self.known_member_roles(guild, user) {
             self.send_member_roles(guild, user, without_role(roles, role));
         }

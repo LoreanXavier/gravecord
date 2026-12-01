@@ -324,6 +324,8 @@ impl Laid {
     }
 }
 
+type TokenRanges = fn(&str) -> Vec<Range<usize>>;
+
 pub struct Editor {
     focus: FocusHandle,
     buffer: TextBuffer,
@@ -346,6 +348,8 @@ pub struct Editor {
     spell: Option<Spell>,
     /// Styles the typed markdown while the preview setting is on (the composer).
     markdown: bool,
+    /// Editable token ranges a single-line field wants to highlight.
+    token_ranges: Option<TokenRanges>,
     /// A one-line field whose text ends at the right edge (`text-align: end`).
     align_end: bool,
     /// Keeps the visual column across short lines and the side of a soft-wrap boundary.
@@ -400,6 +404,7 @@ impl Editor {
             align_end: false,
             spell: None,
             markdown: false,
+            token_ranges: None,
             vertical: None,
             tab_stop: false,
             looks: Rc::default(),
@@ -510,6 +515,10 @@ impl Editor {
     /// as you type" is on (`crate::markup_preview::enabled`).
     pub fn set_markdown_preview(&mut self, on: bool) {
         self.markdown = on;
+    }
+
+    pub fn set_token_ranges(&mut self, ranges: TokenRanges) {
+        self.token_ranges = Some(ranges);
     }
 
     /// Marks misspelled words with the system spell checker, as the official composer's text area does.
@@ -748,6 +757,36 @@ impl Editor {
 
     pub fn text(&self) -> &str {
         self.buffer.text()
+    }
+
+    /// The width the text takes on one line, or the hint's while the field is empty: what a field that hugs its
+    /// contents (`hugContents_CJLDJI`, whose hidden sizer holds the text or the placeholder) measures.
+    pub fn hugged_width(&self, window: &Window) -> Pixels {
+        let (shown, font, color) = if self.buffer.is_empty() {
+            let mut font = self.style.font.clone();
+            if self.style.placeholder_italic {
+                font.style = gpui::FontStyle::Italic;
+            }
+            let hint = match self.placeholder_message {
+                Some(message) => SharedString::from(dc_intl::tr(message)),
+                None => self.placeholder.clone(),
+            };
+            (hint, font, self.style.placeholder)
+        } else {
+            (
+                SharedString::from(self.buffer.text().replace('\n', " ")),
+                self.style.font.clone(),
+                self.style.text,
+            )
+        };
+        if shown.is_empty() {
+            return px(0.);
+        }
+        let runs = [run(shown.len(), &font, color, false)];
+        window
+            .text_system()
+            .shape_line(shown, px(self.style.size), &runs, None)
+            .width
     }
 
     /// The caret's line at the last layout, in window coordinates: its top and its height. With the caret offset and
@@ -1157,6 +1196,9 @@ impl EntityInputHandler for Editor {
         self.settle();
         cx.emit(EditorEvent::Edited);
         cx.notify();
+        if self.spell.is_some() {
+            crate::ui::maybe_auto_correct_after_insert(self, text, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -1415,6 +1457,12 @@ const CODE_SCALE: f32 = 0.85;
 /// `.subtext_nsjAhz` and `.before_subtext_nsjAhz`: `font-size: 13px`.
 const SUBTEXT_SIZE: f32 = 13.;
 
+fn active_code_font() -> SharedString {
+    crate::ui::active_code_font()
+        .unwrap_or_else(|| CODE_FONT.to_owned())
+        .into()
+}
+
 fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, usize)> {
     use crate::markup_preview::{self as mp, LineKind};
     let system = window.text_system();
@@ -1430,8 +1478,9 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
     } else {
         Vec::new()
     };
+    let code_family = active_code_font();
     let mut code_font = style.font.clone();
-    code_font.family = CODE_FONT.into();
+    code_font.family = code_family.clone();
     let code_size = px(style.size * CODE_SCALE);
     for (index, paragraph) in text.split('\n').enumerate() {
         let shown = if editor.masked {
@@ -1445,6 +1494,15 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
         let mut codes: Vec<Range<usize>> = Vec::new();
         let runs = if editor.masked {
             runs_for(0, shown.len(), None, style)
+        } else if let Some(token_ranges) = editor.token_ranges {
+            let mut runs = runs_for(offset, paragraph.len(), marked.as_ref(), style);
+            for range in token_ranges(paragraph) {
+                runs = edit_runs(runs, range, |run| {
+                    run.font.weight = gpui::FontWeight(600.);
+                    run.background_color = Some(crate::ui::color("--background-mod-strong").into());
+                });
+            }
+            runs
         } else if !preview {
             runs_for(offset, paragraph.len(), marked.as_ref(), style)
         } else {
@@ -1456,7 +1514,7 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
                         runs_for(offset, paragraph.len(), marked.as_ref(), style),
                         0..paragraph.len(),
                         |run| {
-                            run.font.family = CODE_FONT.into();
+                            run.font.family = code_family.clone();
                             run.color = style.text;
                         },
                     )

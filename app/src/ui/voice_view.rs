@@ -69,7 +69,8 @@ pub(super) fn activity_participants_subtitle(
         )
     }
 }
-const CHAT_WIDTH: f32 = 450.;
+/// Width of the docked voice/stage chat panel (`518530`).
+pub(super) const CHAT_WIDTH: f32 = 450.;
 const MORE_WIDTH: f32 = 239.6;
 
 /// The four checkboxes of the More Options menu; all on until the person changes them.
@@ -85,6 +86,16 @@ pub(super) fn set_call_setting(key: &str, on: bool) {
 
 pub(super) fn toggle_call_setting(key: &str) {
     storage::set(key, serde_json::json!(!call_setting(key)));
+}
+
+/// The glyph of the call bar's Full Screen button: `FullscreenExitIcon` while the call is full screen,
+/// `FullscreenEnterIcon` otherwise (module 423562).
+fn fullscreen_glyph(fullscreen: bool) -> &'static str {
+    if fullscreen {
+        "fullscreen_exit"
+    } else {
+        "voice_view_fullscreen"
+    }
 }
 
 /// The animated icon `id` of a call tray button in the call on `channel`: a call in another channel mounts its own.
@@ -128,7 +139,7 @@ fn own_preview_paused() -> AnyElement {
                 .line_height(px(20.))
                 .font_weight(FontWeight(600.))
                 .text_color(mid("--white"))
-                .child("Your stream is still running!"),
+                .child(dc_intl::tr("Your stream is still running!")),
         )
         .child(
             div()
@@ -136,7 +147,9 @@ fn own_preview_paused() -> AnyElement {
                 .line_height(px(18.))
                 .font_weight(FontWeight(500.))
                 .text_color(mid("--primary-200"))
-                .child("We\u{2019}ve paused this preview to save your resources."),
+                .child(dc_intl::tr(
+                    "We\u{2019}ve paused this preview to save your resources.",
+                )),
         )
         .into_any_element()
 }
@@ -384,7 +397,11 @@ pub(super) fn live_indicator(quality: Option<String>) -> AnyElement {
             .text_color(rgba(0xffffffff))
             .child(text)
     };
-    let live = pill("LIVE".to_owned(), "--badge-critical-background").rounded_r(px(16.));
+    let live = pill(
+        dc_intl::t("dI3q4h").to_uppercase(),
+        "--badge-critical-background",
+    )
+    .rounded_r(px(16.));
     div()
         .flex()
         .flex_none()
@@ -523,6 +540,7 @@ struct Participant {
     /// The mute and deafen marks of the person's voice state (module 175203 reads them for its name pill).
     marks: super::voice_marks::Marks,
     speaking: bool,
+    playing_soundboard: bool,
     tile: Candidate,
     /// Our own stream with Show My Screen Share off: `HIDDEN_STREAM` (module 568598), drawn as module 256195.
     hidden: bool,
@@ -589,18 +607,22 @@ fn fade(top: bool) -> AnyElement {
 
 fn names(users: &[User]) -> String {
     match users {
-        [] => "No one is currently in voice".to_owned(),
-        [a] => format!("{} is currently in voice", a.display_name()),
-        [a, b] => format!(
-            "{} and {} are currently in voice",
-            a.display_name(),
-            b.display_name()
+        [] => dc_intl::tr("No one is currently in voice").to_owned(),
+        [a] => dc_intl::format("BUyJIG", &[("a", a.display_name().to_owned().into())]),
+        [a, b] => dc_intl::format(
+            "dcyZf/",
+            &[
+                ("a", a.display_name().to_owned().into()),
+                ("b", b.display_name().to_owned().into()),
+            ],
         ),
-        [a, b, rest @ ..] => format!(
-            "{}, {}, and {} others are currently in voice",
-            a.display_name(),
-            b.display_name(),
-            rest.len()
+        [a, b, rest @ ..] => dc_intl::format(
+            "44/Obu",
+            &[
+                ("a", a.display_name().to_owned().into()),
+                ("b", b.display_name().to_owned().into()),
+                ("n", dc_intl::Arg::Num(rest.len() as f64)),
+            ],
         ),
     }
 }
@@ -739,6 +761,8 @@ impl Root {
         }
         // The zoom controls hold the idle off while hovered or pressed (`onPreventIdle("interact")`, 117029).
         (self.vv.last_move.elapsed() < IDLE && !self.vv.forced_idle)
+            || self.search.as_ref().is_some_and(|search| search.focused)
+            || self.search_filters.is_some()
             || !self.vv.hovered_controls.is_empty()
             || self.vv.menu.is_some()
             || self.audio_menu.as_ref().is_some_and(|menu| menu.call)
@@ -829,6 +853,13 @@ impl Root {
         ))
     }
 
+    fn call_member_name(&self, guild: Option<Id>, user: &User) -> String {
+        guild
+            .and_then(|g| self.stores.members.get(g, user.id))
+            .and_then(|member| member.nick.clone())
+            .unwrap_or_else(|| user.display_name().to_owned())
+    }
+
     /// The candidates of the grid before the filter: a user tile for everyone in the channel, and a stream tile for
     /// everyone going live (`self_stream`) or whose stream this client sends or watches.
     fn participants(&self, guild: Id, channel: Id) -> Vec<Participant> {
@@ -848,12 +879,12 @@ impl Root {
                 .get(&state.user_id)
                 .is_some_and(|mix| mix.1);
             let marks = super::voice_marks::Marks::of(state, local_mute);
-            let speaking = self.speaking.contains(&state.user_id)
-                || self.soundboard.user_playing(state.user_id);
+            let speaking = self.speaking.contains(&state.user_id);
+            let playing_soundboard = self.soundboard.user_playing(state.user_id);
             let tile = Candidate {
                 user: state.user_id,
                 kind: TileKind::User,
-                name: user.display_name().to_owned(),
+                name: self.call_member_name(Some(guild), &user),
                 video,
                 going_live,
                 // Show My Own Camera off, or Disable Video of the person's menu (`isLocalVideoDisabled`).
@@ -869,6 +900,7 @@ impl Root {
                     user: user.clone(),
                     marks,
                     speaking: false,
+                    playing_soundboard: false,
                     tile: Candidate {
                         kind: TileKind::Stream,
                         connected: stream.is_some(),
@@ -882,6 +914,7 @@ impl Root {
                 user,
                 marks,
                 speaking,
+                playing_soundboard,
                 tile,
                 hidden: false,
                 ended: false,
@@ -912,6 +945,7 @@ impl Root {
                 user: owner.user.clone(),
                 marks: owner.marks,
                 speaking: false,
+                playing_soundboard: false,
                 tile: Candidate {
                     kind: TileKind::Stream,
                     going_live: true,
@@ -961,7 +995,7 @@ impl Root {
                     self.with_tip(
                         "call-clips-enabled",
                         Tip::text(
-                            "Participants in this call have clips enabled.",
+                            dc_intl::tr("Participants in this call have clips enabled."),
                             Side::Bottom,
                         ),
                         div()
@@ -977,7 +1011,7 @@ impl Root {
                             .font_weight(FontWeight(600.))
                             .text_color(mid("--badge-secondary-text"))
                             .child(icon("clips_clips", 12., "--badge-secondary-text"))
-                            .child("ENABLED"),
+                            .child(dc_intl::tr("Enabled").to_uppercase()),
                         cx,
                     ),
                 )
@@ -1008,11 +1042,11 @@ impl Root {
 
     /// The header crumb of a focused tile: the name with Screen for a stream, the name for a camera.
     fn focus_crumb(&self, person: &Participant) -> FocusCrumb {
-        let name = person.user.display_name().to_owned();
+        let name = person.tile.name.clone();
         let stream = person.tile.kind == TileKind::Stream;
         FocusCrumb {
             title: if stream {
-                format!("{name}\u{2019}s Screen")
+                dc_intl::format("+h0Z59", &[("username", name.into())])
             } else {
                 name
             },
@@ -1067,11 +1101,11 @@ impl Root {
             && height > 384.
             && !others.is_empty()
             && self.call_layout_is_full();
-        // The toggle exists outside the layouts that share the column with a chat (`et`).
-        let toggle_shown = height > 384. && !others.is_empty() && self.call_layout_is_full();
         let strip_top = height - 192.;
         let (main_top, main_bottom) = if strip_shown {
-            (80., strip_top - 8.)
+            // Reserve 44px between the focused tile and the 112px strip so the 32px Hide Members pill
+            // sits cleanly in the gap with 6px vertical clearance on both sides.
+            (80., strip_top - 44.)
         } else {
             (0., height)
         };
@@ -1081,13 +1115,6 @@ impl Root {
         let aspect = self.focus_aspect(&people[index]);
         let main_width = (room * aspect).min(width);
         let main_height = (main_width / aspect).floor();
-        // `actionRow`: 16px under the tile with the strip, else inside it, 40px (and what the bar needs) from its end.
-        let tile_bottom = main_top + (room + main_height) / 2.;
-        let toggle_top = if strip_shown {
-            tile_bottom + 16.
-        } else {
-            tile_bottom - 40. - (72. - (height - main_height) / 2.).max(0.) - 32.
-        };
         let big = GridLayout {
             columns: 1,
             rows: 1,
@@ -1113,7 +1140,6 @@ impl Root {
         } else {
             Vec::new()
         };
-        let members_open = !self.vv.members_hidden;
         div()
             .absolute()
             .inset_0()
@@ -1129,72 +1155,6 @@ impl Root {
                     .justify_center()
                     .child(self.tile(&people[index], big, cx)),
             )
-            .when(toggle_shown && self.controls_shown(), |this| {
-                // Module 80051: the chevron and the group, "Hide Members" while they show.
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(toggle_top))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .id("call-members-toggle-wrap")
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(
-                                    self.with_tip(
-                                        "call-members-toggle-tip",
-                                        Tip::text(
-                                            if members_open {
-                                                "Hide Members"
-                                            } else {
-                                                "Show Members"
-                                            },
-                                            Side::Top,
-                                        ),
-                                        div()
-                                            .id("call-members-toggle")
-                                            .h(px(32.))
-                                            .px(px(8.))
-                                            .rounded(px(8.))
-                                            .bg(gpui::hsla(0., 0., 0., 0.6))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .cursor_pointer()
-                                            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
-                                                this.set_control_hover(
-                                                    "call-members-toggle",
-                                                    *inside,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(icon(
-                                                if members_open {
-                                                    "clips_chevron_down"
-                                                } else {
-                                                    "clips_chevron_up"
-                                                },
-                                                24.,
-                                                "--white",
-                                            ))
-                                            .child(icon("members", 24., "--white"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.vv.members_hidden = !this.vv.members_hidden;
-                                                cx.notify();
-                                            })),
-                                        cx,
-                                    ),
-                                ),
-                        ),
-                )
-            })
             .when(!strip.is_empty(), |this| {
                 this.child(
                     div()
@@ -1210,6 +1170,109 @@ impl Root {
                 )
             })
             .into_any_element()
+    }
+
+    /// Module 80051: the Hide/Show Members focus toggle pill, painted in `call_view` above the
+    /// bottom gradient fade and above both the focused tile and participant strip.
+    fn focus_members_toggle(
+        &self,
+        people: &[Participant],
+        index: usize,
+        width: f32,
+        height: f32,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let has_others = people.iter().enumerate().any(|(at, _)| at != index);
+        // The toggle exists outside the layouts that share the column with a chat (`et`).
+        if height <= 384. || !has_others || !self.call_layout_is_full() {
+            return None;
+        }
+        let fade_t = self.call_idle_t(shown);
+        if !shown && fade_t <= 0.01 {
+            return None;
+        }
+        let strip_shown = !self.vv.members_hidden;
+        let strip_top = height - 192.;
+        let (main_top, main_bottom) = if strip_shown {
+            (80., strip_top - 44.)
+        } else {
+            (0., height)
+        };
+        let room = (main_bottom - main_top).max(120.);
+        let aspect = self.focus_aspect(&people[index]);
+        let main_width = (room * aspect).min(width);
+        let main_height = (main_width / aspect).floor();
+        let tile_bottom = main_top + (room + main_height) / 2.;
+        let toggle_top = focus_toggle_top(strip_shown, tile_bottom, strip_top, height, main_height);
+        let members_open = !self.vv.members_hidden;
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(toggle_top))
+                .opacity(fade_t)
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("call-members-toggle-wrap")
+                        .occlude()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            self.with_tip(
+                                "call-members-toggle-tip",
+                                Tip::text(
+                                    dc_intl::tr(if members_open {
+                                        "Hide Members"
+                                    } else {
+                                        "Show Members"
+                                    }),
+                                    Side::Top,
+                                ),
+                                div()
+                                    .id("call-members-toggle")
+                                    .occlude()
+                                    .h(px(32.))
+                                    .px(px(8.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(color("--border-subtle"))
+                                    .bg(color("--primary-630"))
+                                    .hover(|style| style.bg(color("--primary-700")))
+                                    .shadow(vec![super::shadow_high()])
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .cursor_pointer()
+                                    .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                                        this.set_control_hover("call-members-toggle", *inside, cx);
+                                    }))
+                                    .child(icon(
+                                        if members_open {
+                                            "clips_chevron_down"
+                                        } else {
+                                            "clips_chevron_up"
+                                        },
+                                        24.,
+                                        "--white",
+                                    ))
+                                    .child(icon("members", 24., "--white"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.vv.members_hidden = !this.vv.members_hidden;
+                                        cx.notify();
+                                    })),
+                                cx,
+                            ),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Whether the call has its whole area to itself (`NO_CHAT`, `FULL_SCREEN`, a server's voice channel) and not
@@ -1311,17 +1374,16 @@ impl Root {
         let (Some(guild), Some(channel)) = (self.guild, self.channel) else {
             return div().into_any_element();
         };
-        let size = window.viewport_size();
         let in_call = self
             .call
             .as_ref()
             .is_some_and(|call| call.channel == channel);
-        let chat = in_call && self.vv.chat_open.contains(&channel);
+        let chat = (!in_call || !self.call_popped_out()) && self.vv.chat_open.contains(&channel);
         // The docked chat sits beside the call, not over it: the call (its grid, the focused tile of module 699707
         // and the bar) has the width that is left (`width` of `ChannelCall`).
         let chat_room = if chat { CHAT_WIDTH } else { 0. };
-        let width = f32::from(size.width) - self.combined_sidebar_width() - chat_room;
-        let height = f32::from(size.height) - 32.;
+        let width = self.call_column_width(chat_room);
+        let height = self.call_column_height(window, cx);
         let body = if in_call && self.call_popped_out() {
             self.call_popped_out_message()
         } else if in_call && self.vv.fullscreen {
@@ -1546,6 +1608,9 @@ impl Root {
                     .child(fade(true))
                     .child(fade(false)),
             )
+            .children((!activity_stage).then_some(focused).flatten().and_then(|index| {
+                self.focus_members_toggle(&people, index, width, height, shown, cx)
+            }))
             .when(guild != 0, |this| {
                 // `q` of module 416528: with the non-video participants hidden, the header counts the users.
                 let members = (!show_non_video).then_some(user_count);
@@ -1764,7 +1829,7 @@ impl Root {
             .font_weight(FontWeight(500.))
             .text_color(mid("--white"))
             .on_click(cx.listener(|this, _, _, cx| this.leave_activity_by_hand(cx)))
-            .child("Leave")
+            .child(dc_intl::tr("Leave"))
             .into_any_element()
     }
 
@@ -1792,7 +1857,9 @@ impl Root {
                             .line_height(px(24.))
                             .font_weight(FontWeight(500.))
                             .text_color(mid("--text-strong"))
-                            .child("Participants without video are currently hidden"),
+                            .child(dc_intl::tr(
+                                "Participants without video are currently hidden",
+                            )),
                     )
                     .child(
                         div()
@@ -1816,7 +1883,7 @@ impl Root {
                                 super::voice_view::set_call_setting(SHOW_NON_VIDEO, true);
                                 cx.notify();
                             }))
-                            .child("Show All Participants"),
+                            .child(dc_intl::tr("Show All Participants")),
                     ),
             )
             .into_any_element()
@@ -1838,14 +1905,16 @@ impl Root {
         } else {
             None
         };
-        // `overlayTitle_7NOr2f.idle_7NOr2f{opacity:0}` and `overlayButtonContainer_7NOr2f.idle_7NOr2f{opacity:0}`
-        // (stylesheet 655282): the name and the buttons go while the call is idle (module 175203 reads the idle context).
+        // `overlayButtonContainer_7NOr2f.idle_7NOr2f{opacity:0}` (stylesheet 655282): the buttons go while the call is
+        // idle. Module 175203 leaves the stream icon and the name out of the title then but still pushes the mute or
+        // deafen mark, and `experimentOverlayTitle_7NOr2f:empty{opacity:0}` hides a title left with nothing.
         let idle = self.call_idle() && !self.vv.outside;
+        let mark = person.marks.tile().filter(|_| !stream_tile);
         let pill = div()
             .h(px(32.))
             .flex()
             .items_center()
-            .when(idle, |this| this.opacity(0.))
+            .when(idle && mark.is_none(), |this| this.opacity(0.))
             .child(
                 div()
                     .h(px(32.))
@@ -1859,18 +1928,15 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(rgba(0xffffffff))
-                    .when(stream_tile, |this| {
+                    .when(stream_tile && !idle, |this| {
                         this.child(icon("voice_view_stream", 16., "--white"))
                     })
-                    // `eb` of module 175203 (`titleIcon_7NOr2f`, size "xs" 16px, `currentColor`), user tiles only.
-                    .children(
-                        person
-                            .marks
-                            .tile()
-                            .filter(|_| !stream_tile)
-                            .map(|mark| icon(mark, 16., "--white")),
-                    )
-                    .child(person.user.display_name().to_owned()),
+                    // `eb` of module 175203 (`titleIcon_7NOr2f`, size "xs" 16px, `currentColor`), user tiles only, drawn
+                    // while idle too.
+                    .children(mark.map(|mark| icon(mark, 16., "--white")))
+                    .when(!idle, |this| {
+                        this.child(person.tile.name.clone())
+                    }),
             );
         let options = div()
             .id(SharedString::from(format!("{tag}-options-{user_id}")))
@@ -2005,7 +2071,11 @@ impl Root {
                     .child(text)
             };
             let quality = stream.label.clone();
-            let live = pill("LIVE".to_owned(), "--badge-critical-background").rounded_r(px(16.));
+            let live = pill(
+        dc_intl::t("dI3q4h").to_uppercase(),
+        "--badge-critical-background",
+    )
+    .rounded_r(px(16.));
             div()
                 .absolute()
                 .top(px(8.))
@@ -2085,6 +2155,7 @@ impl Root {
                         |_, _, _| (),
                         move |tile, (), window, _| {
                             bounds.set(tile);
+                            super::smooth_scroll::note_bypass(tile);
                             if !dragging {
                                 return;
                             }
@@ -2234,16 +2305,34 @@ impl Root {
                         this.child(options)
                     }),
             )
-            .when(person.speaking && !stream_tile, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(8.))
-                        .border_2()
-                        .border_color(color("--status-positive")),
-                )
-            })
+            .when(
+                (person.speaking || person.playing_soundboard)
+                    && !stream_tile
+                    && !is_focus
+                    && !outside,
+                |this| {
+                    let ring = if person.playing_soundboard {
+                        mid("--brand-500")
+                    } else {
+                        mid("--status-speaking")
+                    };
+                    this.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(8.))
+                            .border_2()
+                            .border_color(ring)
+                            .child(
+                                div()
+                                    .size_full()
+                                    .rounded(px(6.))
+                                    .border_2()
+                                    .border_color(mid("--background-base-lower")),
+                            ),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -2310,17 +2399,30 @@ impl Root {
                 ) {
                     return full;
                 }
-                let picture = self
-                    .images
-                    .get(&super::avatar_source(&person.user).0)
-                    .cloned();
+                let (key, url) = super::avatar_source(&person.user);
+                let picture = self.images.get(&key).cloned();
+                if picture.is_none() {
+                    self.images.want(key, url);
+                }
+                let inner = match picture {
+                    Some(picture) => img(picture).size(px(80.)).rounded_full().into_any_element(),
+                    None => div()
+                        .size(px(80.))
+                        .rounded_full()
+                        .bg(color("--background-mod-strong"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("sb_discord", 40., "--text-muted"))
+                        .into_any_element(),
+                };
                 div()
                     .absolute()
                     .inset_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .children(picture.map(|picture| img(picture).size(px(80.)).rounded_full()))
+                    .child(inner)
                     .into_any_element()
             }
             TileMedia::Video(key) => match self.video.images.image(&key) {
@@ -2642,18 +2744,18 @@ impl Root {
                         cx.stop_propagation();
                         this.watch_stream_joining(guild, channel, owner, cx);
                     }))
-                    .child(if width < 175. {
+                    .child(dc_intl::tr(if width < 175. {
                         "Watch"
                     } else {
                         "Watch Stream"
-                    }),
+                    })),
             )
             // While another stream is watched: the eye that adds this one beside it (`forceMultiple`).
             .when(self.in_a_stream(), |this| {
                 this.gap(px(8.)).child(
                     self.with_tip(
-                        "vstream-watch-multiple-tip",
-                        Tip::text("Start watching multiple streams", Side::Top),
+                        format!("vstream-watch-multiple-tip-{owner}"),
+                        Tip::text(dc_intl::tr("Start watching multiple streams"), Side::Top),
                         div()
                             .id(SharedString::from(format!(
                                 "vstream-watch-multiple-{owner}"
@@ -2716,11 +2818,12 @@ impl Root {
             .overflow_hidden()
             .bg(mid("--background-base-lower"))
             .child(
-                img(self.empty_card_background(layout.tile_width, layout.tile_height))
+                img(self.empty_card_background())
                     .rounded(px(8.))
                     .absolute()
                     .inset_0()
-                    .size_full(),
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill),
             )
             .child(
                 div()
@@ -2749,12 +2852,16 @@ impl Root {
                                 button(
                                     "vcard-invite",
                                     "voice_view_invite_button",
-                                    "Invite to Voice",
+                                    dc_intl::tr("Invite to Voice"),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),
                             )
                             .child(
-                                button("vcard-activity", "voice_view_activity", "Choose Activity")
+                                button(
+                                    "vcard-activity",
+                                    "voice_view_activity",
+                                    dc_intl::tr("Choose Activity"),
+                                )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.voice_activity_clicked(window, cx);
                                     })),
@@ -2764,12 +2871,20 @@ impl Root {
             .into_any_element()
     }
 
+    fn to_bgra_render_image(mut pixels: image::RgbaImage) -> std::sync::Arc<gpui::RenderImage> {
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
+    }
+
     /// The card's `radial-gradient(110.79% 100% at 50% 100%, base-lower 60%, transparent 100%)` over the pink
-    /// `linear-gradient(270deg, pink-end 0, pink-start 80%)`, drawn once per size (gpui has no radial gradient).
-    fn empty_card_background(&self, width: f32, height: f32) -> std::sync::Arc<gpui::Image> {
-        let (w, h) = (width.round().max(1.) as u32, height.round().max(1.) as u32);
-        let key = format!("voice-card:{w}x{h}");
-        if let Some(found) = self.generated_images.borrow().get(&key) {
+    /// `linear-gradient(270deg, pink-end 0, pink-start 80%)`, cached as a fixed-size synchronous `RenderImage` so
+    /// sidebar drags never re-encode PNGs or flash blank on frame 1.
+    fn empty_card_background(&self) -> std::sync::Arc<gpui::RenderImage> {
+        const SIDE: u32 = 128;
+        let key = "voice-card";
+        if let Some(found) = self.voice_backdrops.borrow().get(key) {
             return found.clone();
         }
         // The pink stops carry 30% alpha (`0x4d`): they tint the base colour rather than replace it.
@@ -2787,12 +2902,14 @@ impl Root {
             channels("--background-tile-gradient-pink-end"),
             channels("--background-base-lower"),
         );
-        let mut pixels = image::RgbaImage::new(w, h);
+        let mut pixels = image::RgbaImage::new(SIDE, SIDE);
         for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+            let u = (x as f32 + 0.5) / SIDE as f32;
+            let v = (y as f32 + 0.5) / SIDE as f32;
             // 270deg runs right to left: the end colour sits at the right edge, the start colour at 80%.
-            let along = ((w as f32 - (x as f32 + 0.5)) / (w as f32 * 0.8)).clamp(0., 1.);
-            let dx = (x as f32 + 0.5 - w as f32 / 2.) / (1.1079 * w as f32);
-            let dy = (y as f32 + 0.5 - h as f32) / h as f32;
+            let along = ((1. - u) / 0.8).clamp(0., 1.);
+            let dx = (u - 0.5) / 1.1079;
+            let dy = v - 1.;
             let t = (dx * dx + dy * dy).sqrt();
             let cover = if t <= 0.6 {
                 1.
@@ -2808,16 +2925,8 @@ impl Root {
             }
             *pixel = image::Rgba([out[0], out[1], out[2], 255]);
         }
-        let mut bytes = Vec::new();
-        let _ = image::ImageEncoder::write_image(
-            image::codecs::png::PngEncoder::new(&mut bytes),
-            pixels.as_raw(),
-            w,
-            h,
-            image::ExtendedColorType::Rgba8,
-        );
-        let made = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
-        self.generated_images.borrow_mut().insert(key, made.clone());
+        let made = Self::to_bgra_render_image(pixels);
+        self.voice_backdrops.borrow_mut().insert(key, made.clone());
         made
     }
 
@@ -2997,7 +3106,7 @@ impl Root {
             .when(!chat_open, |this| {
                 this.child(self.with_tip(
                     "voice-show-chat-tip",
-                    Tip::text("Show Chat", Side::Bottom),
+                    Tip::text(dc_intl::tr("Show Chat"), Side::Bottom),
                     chat,
                     cx,
                 ))
@@ -3409,152 +3518,164 @@ impl Root {
                 mic.into_any_element(),
                 camera.into_any_element(),
             ]))
-            .child(section(vec![
-                if streaming {
-                    div()
-                        .relative()
-                        .flex()
-                        .gap(px(1.))
-                        .child(self.anchor_probe("call-screen-group"))
-                        .child(
-                            self.with_tip(
-                                "call-screen-tip",
-                                Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
-                                // Module 958449: `useScreenshareLottie(streamActive ? "disable" : "enable")`.
-                                animated(
-                                    "call-screen",
-                                    &screen_id,
-                                    Anim::ScreenShare,
-                                    Some("disable"),
-                                    "--green-300",
-                                )
-                                .on_hover(lottie_hover(screen_id.clone(), cx))
-                                .rounded_l(px(8.))
-                                .bg(active_fill)
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx)),
+            .child(section(
+                [
+                    Some(if streaming {
+                        div()
+                            .relative()
+                            .flex()
+                            .gap(px(1.))
+                            .child(self.anchor_probe("call-screen-group"))
+                            .child(
+                                self.with_tip(
+                                    "call-screen-tip",
+                                    Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
+                                    // Module 958449: `useScreenshareLottie(streamActive ? "disable" : "enable")`.
+                                    animated(
+                                        "call-screen",
+                                        &screen_id,
+                                        Anim::ScreenShare,
+                                        Some("disable"),
+                                        "--green-300",
+                                    )
+                                    .on_hover(lottie_hover(screen_id.clone(), cx))
+                                    .rounded_l(px(8.))
+                                    .bg(active_fill)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx)),
+                                    ),
+                                    cx,
                                 ),
-                                cx,
-                            ),
-                        )
-                        .child({
-                            let open = self.vv.menu == Some(Menu::Share);
-                            self.bar_tip(
-                                "call-screen-chevron-tip",
-                                Tip::text("More Stream Options", Side::Top),
-                                self.bar_opener(
-                                    nub("call-screen-chevron", "--icon-voice-connected", open),
-                                    "call-screen-chevron",
+                            )
+                            .child({
+                                let open = self.vv.menu == Some(Menu::Share);
+                                self.bar_tip(
+                                    "call-screen-chevron-tip",
+                                    Tip::text(dc_intl::t("PdRCRg"), Side::Top),
+                                    self.bar_opener(
+                                        nub("call-screen-chevron", "--icon-voice-connected", open),
+                                        "call-screen-chevron",
+                                        open,
+                                        cx,
+                                    )
+                                    .bg(active_fill)
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.vv.quality_open = false;
+                                            this.toggle_bar_menu(
+                                                "call-screen-chevron",
+                                                Menu::Share,
+                                                cx,
+                                            );
+                                        },
+                                    )),
                                     open,
                                     cx,
                                 )
-                                .bg(active_fill)
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.vv.quality_open = false;
-                                        this.toggle_bar_menu(
-                                            "call-screen-chevron",
-                                            Menu::Share,
-                                            cx,
-                                        );
-                                    },
-                                )),
-                                open,
-                                cx,
-                            )
-                        })
-                        .into_any_element()
-                } else {
-                    self.with_tip(
-                        "call-screen-tip",
-                        Tip::text(dc_intl::tr("Share Your Screen"), Side::Top),
-                        animated(
-                            "call-screen",
-                            &screen_id,
-                            Anim::ScreenShare,
-                            Some("enable"),
-                            "--white",
-                        )
-                        .on_hover(lottie_hover(screen_id.clone(), cx))
-                        .on_click(cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx))),
-                        cx,
-                    )
-                    .into_any_element()
-                },
-                div()
-                    .id("call-activity-hover")
-                    .on_hover({
-                        let id = activity_id.clone();
-                        cx.listener(move |this, inside: &bool, _, cx| {
-                            lottie_icon::hover(&id, *inside);
-                            this.activity_mini_hover(*inside, cx);
-                        })
-                    })
-                    .child(
+                            })
+                            .into_any_element()
+                    } else {
                         self.with_tip(
-                            "call-activity-tip",
-                            Tip::text(dc_intl::tr("Start An Activity"), Side::Top),
-                            // Module 168754: the hover events, and `play()` (the `click` marker) on click.
+                            "call-screen-tip",
+                            Tip::text(dc_intl::tr("Share Your Screen"), Side::Top),
                             animated(
-                                "call-activity",
-                                &activity_id,
-                                Anim::Activity,
-                                None,
+                                "call-screen",
+                                &screen_id,
+                                Anim::ScreenShare,
+                                Some("enable"),
                                 "--white",
                             )
-                            .on_click({
+                            .on_hover(lottie_hover(screen_id.clone(), cx))
+                            .on_click(cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx))),
+                            cx,
+                        )
+                        .into_any_element()
+                    }),
+                    Some(
+                        div()
+                            .id("call-activity-hover")
+                            .on_hover({
                                 let id = activity_id.clone();
-                                cx.listener(move |this, _, window, cx| {
-                                    lottie_icon::click(&id);
-                                    this.vv.activity_mini = false;
-                                    this.voice_activity_clicked(window, cx);
+                                cx.listener(move |this, inside: &bool, _, cx| {
+                                    lottie_icon::hover(&id, *inside);
+                                    this.activity_mini_hover(*inside, cx);
                                 })
-                            }),
+                            })
+                            .child(
+                                self.with_tip(
+                                    "call-activity-tip",
+                                    Tip::text(dc_intl::tr("Start An Activity"), Side::Top),
+                                    // Module 168754: the hover events, and `play()` (the `click` marker) on click.
+                                    animated(
+                                        "call-activity",
+                                        &activity_id,
+                                        Anim::Activity,
+                                        None,
+                                        "--white",
+                                    )
+                                    .on_click({
+                                        let id = activity_id.clone();
+                                        cx.listener(move |this, _, window, cx| {
+                                            lottie_icon::click(&id);
+                                            this.vv.activity_mini = false;
+                                            this.voice_activity_clicked(window, cx);
+                                        })
+                                    }),
+                                    cx,
+                                ),
+                            )
+                            .into_any_element(),
+                    ),
+                    self.can_use_soundboard().then(|| {
+                        div()
+                            .id("call-soundboard-hover")
+                            .relative()
+                            .on_hover({
+                                let id = soundboard_id.clone();
+                                cx.listener(move |this, inside: &bool, _, cx| {
+                                    if *inside
+                                        || this.panel.popout
+                                            != Some(super::voice_panel::Popout::Soundboard)
+                                    {
+                                        lottie_icon::hover(&id, *inside);
+                                    }
+                                    this.soundboard_hover(*inside, cx);
+                                })
+                            })
+                            .child(self.anchor_probe(super::soundboard::CALL_BUTTON))
+                            .children(self.soundboard_desktop_nux_popover(
+                                soundboard_open || self.vv.activity_mini,
+                                soundboard_reason.is_none(),
+                                self.stores.voice_members(guild, channel).len(),
+                                shown,
+                                cx,
+                            ))
+                            .child(self.bar_tip(
+                                "call-soundboard-tip",
+                                Tip::text(
+                                    dc_intl::tr(soundboard_reason.unwrap_or("Open Soundboard")),
+                                    Side::Top,
+                                ),
+                                soundboard,
+                                soundboard_open,
+                                cx,
+                            ))
+                            .into_any_element()
+                    }),
+                    Some(
+                        self.bar_tip(
+                            "call-more-tip",
+                            Tip::text(dc_intl::tr("More Options"), Side::Top),
+                            more,
+                            more_open,
                             cx,
                         ),
-                    )
-                    .into_any_element(),
-                div()
-                    .id("call-soundboard-hover")
-                    .relative()
-                    .on_hover({
-                        let id = soundboard_id.clone();
-                        cx.listener(move |this, inside: &bool, _, cx| {
-                            if *inside
-                                || this.panel.popout != Some(super::voice_panel::Popout::Soundboard)
-                            {
-                                lottie_icon::hover(&id, *inside);
-                            }
-                            this.soundboard_hover(*inside, cx);
-                        })
-                    })
-                    .child(self.anchor_probe(super::soundboard::CALL_BUTTON))
-                    .children(self.soundboard_desktop_nux_popover(
-                        soundboard_open || self.vv.activity_mini,
-                        soundboard_reason.is_none(),
-                        self.stores.voice_members(guild, channel).len(),
-                        shown,
-                        cx,
-                    ))
-                    .child(self.bar_tip(
-                        "call-soundboard-tip",
-                        Tip::text(
-                            dc_intl::tr(soundboard_reason.unwrap_or("Open Soundboard")),
-                            Side::Top,
-                        ),
-                        soundboard,
-                        soundboard_open,
-                        cx,
-                    ))
-                    .into_any_element(),
-                self.bar_tip(
-                    "call-more-tip",
-                    Tip::text(dc_intl::tr("More Options"), Side::Top),
-                    more,
-                    more_open,
-                    cx,
-                ),
-            ]))
+                    ),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            ))
             .child({
                 // `eT` of module 105225: Stop Watching while the focused tile is a stream of someone else that this
                 // client watches, else Disconnect. On a change the button shrinks to 0.7 and fades to 0.2 (spring:
@@ -3941,23 +4062,26 @@ impl Root {
                                 )),
                                 cx,
                             ))
-                            .child(self.with_tip(
-                                "call-fullscreen-tip",
-                                Tip::text(
-                                    dc_intl::tr(if self.vv.fullscreen {
-                                        "Exit Full Screen"
-                                    } else {
-                                        "Full Screen"
-                                    }),
-                                    Side::Top,
+                            .child(
+                                self.with_tip(
+                                    "call-fullscreen-tip",
+                                    Tip::text(
+                                        dc_intl::tr(if self.vv.fullscreen {
+                                            "Exit Full Screen"
+                                        } else {
+                                            "Full Screen"
+                                        }),
+                                        Side::Top,
+                                    ),
+                                    // `FullscreenExitIcon` while the document is in fullscreen, `FullscreenEnterIcon`
+                                    // otherwise (module 423562).
+                                    tray("call-fullscreen", fullscreen_glyph(self.vv.fullscreen))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_call_fullscreen(window, cx)
+                                        })),
+                                    cx,
                                 ),
-                                tray("call-fullscreen", "voice_view_fullscreen").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.toggle_call_fullscreen(window, cx)
-                                    }),
-                                ),
-                                cx,
-                            ))
+                            )
                         }),
                 ),
             )
@@ -4151,7 +4275,7 @@ impl Root {
                     rows.push(self.vmenu_row(
                         "vmenu-invite",
                         Some("voice_view_invite_menu"),
-                        "Invite to Voice",
+                        dc_intl::tr("Invite to Voice"),
                         None,
                         true,
                         cx,
@@ -4167,7 +4291,7 @@ impl Root {
                     rows.push(self.vmenu_row(
                         "vmenu-grid",
                         None,
-                        "Grid View",
+                        dc_intl::tr("Grid View"),
                         Some(self.vv.focus.tile.is_none()),
                         true,
                         cx,
@@ -4192,7 +4316,7 @@ impl Root {
                 rows.push(self.vmenu_row(
                     "vmenu-own-camera",
                     None,
-                    "Show My Own Camera",
+                    dc_intl::tr("Show My Own Camera"),
                     Some(call_setting(SHOW_OWN_CAMERA)),
                     true,
                     cx,
@@ -4203,7 +4327,7 @@ impl Root {
                     rows.push(self.vmenu_row(
                         "vmenu-non-video",
                         None,
-                        "Show Non-Video Participants",
+                        dc_intl::tr("Show Non-Video Participants"),
                         Some(call_setting(SHOW_NON_VIDEO)),
                         true,
                         cx,
@@ -4215,7 +4339,7 @@ impl Root {
                     rows.push(self.vmenu_row(
                         "vmenu-previews",
                         None,
-                        "Show New Message Previews",
+                        dc_intl::tr("Show New Message Previews"),
                         Some(call_setting(MESSAGE_PREVIEWS)),
                         true,
                         cx,
@@ -4227,7 +4351,7 @@ impl Root {
                 rows.push(self.vmenu_row(
                     "vmenu-settings",
                     Some("voice_view_gear"),
-                    "Voice & Video Settings",
+                    dc_intl::tr("Voice & Video Settings"),
                     None,
                     true,
                     cx,
@@ -4479,7 +4603,7 @@ impl Root {
                         .group_hover("voice-invite-row", |style| {
                             style.text_color(color("--interactive-text-hover"))
                         })
-                        .child("Invite to Voice"),
+                        .child(dc_intl::tr("Invite to Voice")),
                 )
                 .child(
                     div()
@@ -4564,7 +4688,7 @@ impl Root {
             .map(|uid| {
                 let user = self.stores.users.get(&uid);
                 let name = user
-                    .map(|u| u.display_name().to_owned())
+                    .map(|u| self.call_member_name(Some(guild), u))
                     .unwrap_or_else(|| format!("User {uid}"));
                 let avatar =
                     user.and_then(|u| self.images.get(&super::avatar_source(u).0).cloned());
@@ -4763,8 +4887,8 @@ impl Root {
         &self,
         guild: Id,
         channel: Id,
-        width: f32,
-        height: f32,
+        _width: f32,
+        _height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = self
@@ -4792,10 +4916,11 @@ impl Root {
             .absolute()
             .inset_0()
             .child(
-                img(self.disconnected_background(width, height))
+                img(self.disconnected_background())
                     .absolute()
                     .inset_0()
-                    .size_full(),
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill),
             )
             .child(self.call_header(channel, true, None, None, cx))
             .child(
@@ -4852,7 +4977,7 @@ impl Root {
                                     },
                                 ))
                             })
-                            .child("Join Voice"),
+                            .child(dc_intl::tr("Join Voice")),
                     ),
             )
             .into_any_element()
@@ -4860,8 +4985,9 @@ impl Root {
 
     /// The call container's blue glow while no call is joined. The official one is a canvas of blurred spheres
     /// (`pulseGradient_BUFBam`), so there is no CSS to port: this is its still frame, the centre and edge colour of
-    /// each row measured in `voice-view-disconnected-darker-cozy`, spread sideways as a gaussian.
-    fn disconnected_background(&self, width: f32, height: f32) -> std::sync::Arc<gpui::Image> {
+    /// each row measured in `voice-view-disconnected-darker-cozy`, spread sideways as a gaussian and cached as a fixed
+    /// synchronous `RenderImage` so window/sidebar resizes never stall on PNG decode.
+    fn disconnected_background(&self) -> std::sync::Arc<gpui::RenderImage> {
         // Row (from the view's top), centre colour, colour at the left and right edge.
         const ROWS: [(f32, [f32; 3], [f32; 3]); 17] = [
             (0., [16., 16., 36.], [13., 13., 21.]),
@@ -4882,16 +5008,16 @@ impl Root {
             (645., [62., 69., 192.], [37., 40., 110.]),
             (687., [66., 75., 199.], [39., 42., 115.]),
         ];
-        let (w, h) = (width.round().max(1.) as u32, height.round().max(1.) as u32);
-        let key = format!("voice-disconnected:{w}x{h}");
-        if let Some(found) = self.generated_images.borrow().get(&key) {
+        const SIDE: u32 = 128;
+        let key = "voice-disconnected";
+        if let Some(found) = self.voice_backdrops.borrow().get(key) {
             return found.clone();
         }
-        let sigma = 300. * width / 905.;
-        let edge = (-0.5 * (width / 2. / sigma).powi(2)).exp();
-        let mut pixels = image::RgbaImage::new(w, h);
+        let sigma: f32 = 300. / 905.;
+        let edge = (-0.5 * (0.5 / sigma).powi(2)).exp();
+        let mut pixels = image::RgbaImage::new(SIDE, SIDE);
         for (x, y, pixel) in pixels.enumerate_pixels_mut() {
-            let row = (y as f32 + 0.5) / h as f32 * 687.;
+            let row = (y as f32 + 0.5) / SIDE as f32 * 687.;
             let at = ROWS.partition_point(|(top, _, _)| *top <= row).max(1) - 1;
             let (a, b) = (ROWS[at], ROWS[(at + 1).min(ROWS.len() - 1)]);
             let t = if b.0 > a.0 {
@@ -4899,7 +5025,7 @@ impl Root {
             } else {
                 0.
             };
-            let dx = (x as f32 + 0.5 - width / 2.).abs();
+            let dx = ((x as f32 + 0.5) / SIDE as f32 - 0.5).abs();
             let across = (((-0.5 * (dx / sigma).powi(2)).exp() - edge) / (1. - edge)).clamp(0., 1.);
             let mut out = [0u8; 3];
             for (i, slot) in out.iter_mut().enumerate() {
@@ -4909,22 +5035,14 @@ impl Root {
             }
             *pixel = image::Rgba([out[0], out[1], out[2], 255]);
         }
-        let mut bytes = Vec::new();
-        let _ = image::ImageEncoder::write_image(
-            image::codecs::png::PngEncoder::new(&mut bytes),
-            pixels.as_raw(),
-            w,
-            h,
-            image::ExtendedColorType::Rgba8,
-        );
-        let made = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
-        self.generated_images.borrow_mut().insert(key, made.clone());
+        let made = Self::to_bgra_render_image(pixels);
+        self.voice_backdrops.borrow_mut().insert(key, made.clone());
         made
     }
 
     /// The channel's own messages and composer, docked over the call's right edge (module 518530): 450px with a
     /// pixel of border, a 49px header with the chat icon, the name and a close button.
-    fn voice_chat_panel(&self, _guild: Id, channel: Id, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn voice_chat_panel(&self, _guild: Id, channel: Id, cx: &mut Context<Self>) -> AnyElement {
         let name = self
             .current_channel()
             .map(|channel| channel.name.clone())
@@ -4986,13 +5104,22 @@ impl Root {
     }
 
     /// The first row of a voice channel's chat: "Welcome to General!".
-    /// Whether the call view currently shows the docked chat.
+    /// Whether the call view or Stage view currently shows the docked chat.
     pub(super) fn voice_chat_docked(&self) -> bool {
-        self.voice_view_open()
-            && self.call.as_ref().is_some_and(|call| {
-                self.current_channel().is_some_and(|c| c.id == call.channel)
-                    && self.vv.chat_open.contains(&call.channel)
-            })
+        let in_voice = self.voice_view_open()
+            && self.channel.is_some_and(|ch| {
+                let popped_here = self
+                    .call
+                    .as_ref()
+                    .is_some_and(|call| call.channel == ch)
+                    && self.call_popped_out();
+                !popped_here && self.vv.chat_open.contains(&ch)
+            });
+        let in_stage = self.stage_view_open()
+            && self
+                .channel
+                .is_some_and(|ch| self.vv.chat_open.contains(&ch));
+        in_voice || in_stage
     }
 
     pub(super) fn voice_welcome(&self) -> Option<AnyElement> {
@@ -5024,7 +5151,10 @@ impl Root {
                                 .line_height(px(40.))
                                 .font_weight(FontWeight(700.))
                                 .text_color(color("--text-strong"))
-                                .child(format!("Welcome to {name}!")),
+                                .child(dc_intl::format(
+                                    "I3R7Vn",
+                                    &[("channelName", name.clone().into())],
+                                )),
                         )
                         .child(
                             div()
@@ -5032,7 +5162,7 @@ impl Root {
                                 .text_size(px(16.))
                                 .line_height(px(22.))
                                 .text_color(color("--text-default"))
-                                .child(format!("This is the start of the {name} channel.")),
+                                .child(dc_intl::format("JHKUGB", &[("channelName", name.into())])),
                         )
                         .child(
                             div().mt(px(12.)).flex().child(
@@ -5342,8 +5472,32 @@ impl Root {
     }
 }
 
+fn focus_toggle_top(
+    strip_shown: bool,
+    tile_bottom: f32,
+    strip_top: f32,
+    height: f32,
+    main_height: f32,
+) -> f32 {
+    if strip_shown {
+        (tile_bottom + 6.).min(strip_top - 38.)
+    } else {
+        tile_bottom - 40. - (72. - (height - main_height) / 2.).max(0.) - 32.
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_full_screen_button_swaps_its_glyph_with_the_state() {
+        assert_eq!(fullscreen_glyph(false), "voice_view_fullscreen");
+        assert_eq!(fullscreen_glyph(true), "fullscreen_exit");
+        for name in ["voice_view_fullscreen", "fullscreen_exit"] {
+            let path = format!("{}/assets/icons/{name}.svg", env!("CARGO_MANIFEST_DIR"));
+            assert!(std::path::Path::new(&path).exists(), "{path}");
+        }
+    }
+
     #[test]
     fn the_invite_ring_asks_for_frames_only_while_seen_and_running() {
         assert!(invite_ring_wants_frame(0.3, true, true, false));
@@ -5525,5 +5679,27 @@ mod tests {
         assert!(!soundboard_nux_should_show(true, false, true));
         assert!(!soundboard_nux_should_show(false, true, true));
         assert!(!soundboard_nux_should_show(false, false, false));
+    }
+
+    #[test]
+    fn voice_render_image_helper_produces_bgra_frame_at_fixed_raster_size() {
+        let mut img = image::RgbaImage::new(128, 128);
+        img.put_pixel(0, 0, image::Rgba([10, 20, 30, 255]));
+        let rendered = Root::to_bgra_render_image(img);
+        assert_eq!(rendered.size(0), gpui::size(gpui::DevicePixels(128), gpui::DevicePixels(128)));
+        let raw = rendered.as_bytes(0).expect("bgra bytes present");
+        assert_eq!(&raw[0..4], &[30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn focus_toggle_stays_clear_of_member_strip_when_strip_is_shown() {
+        let strip_top = 800. - 192.;
+        let top = super::focus_toggle_top(true, strip_top - 44., strip_top, 800., 500.);
+        assert_eq!(top, strip_top - 38.);
+        assert!(top + 32. <= strip_top - 6.);
+        assert_eq!(
+            super::focus_toggle_top(false, 650., strip_top, 800., 500.),
+            650. - 40. - 0. - 32.
+        );
     }
 }

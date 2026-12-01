@@ -16,10 +16,138 @@ const SERVER_STEP_GAP: Duration = Duration::from_millis(50);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HomeStop {
     Friends,
+    MessageRequests,
     Nitro,
     Shop,
+    FamilyCenter,
     Quests,
     Dm(Id),
+}
+
+/// Pure sidebar order for Home `Alt+Up`/`Alt+Down` stepping (`980372` `I()` + `getPrivateChannelIds`).
+pub(super) fn build_home_stops(
+    show_requests: bool,
+    show_shop: bool,
+    show_family_center: bool,
+    show_quests: bool,
+    dm_ids: &[Id],
+) -> Vec<HomeStop> {
+    let mut stops = vec![HomeStop::Friends];
+    if show_requests {
+        stops.push(HomeStop::MessageRequests);
+    }
+    stops.push(HomeStop::Nitro);
+    if show_shop {
+        stops.push(HomeStop::Shop);
+    }
+    if show_family_center {
+        stops.push(HomeStop::FamilyCenter);
+    }
+    if show_quests {
+        stops.push(HomeStop::Quests);
+    }
+    stops.extend(dm_ids.iter().copied().map(HomeStop::Dm));
+    stops
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GuildStop {
+    Guide,
+    Channel(Id),
+}
+
+/// Steps across Server Guide (`GUILD_HOME`, module 980372) and navigable guild channels.
+pub(super) fn step_guild_stops(
+    has_guide: bool,
+    channels: &[Id],
+    in_guide: bool,
+    current: Option<Id>,
+    delta: i32,
+) -> Option<GuildStop> {
+    let mut stops = Vec::with_capacity(channels.len() + usize::from(has_guide));
+    if has_guide {
+        stops.push(GuildStop::Guide);
+    }
+    stops.extend(channels.iter().copied().map(GuildStop::Channel));
+    let len = stops.len() as i32;
+    if len == 0 {
+        return None;
+    }
+    let here = if in_guide && has_guide {
+        Some(GuildStop::Guide)
+    } else {
+        current.map(GuildStop::Channel)
+    };
+    let start = here
+        .and_then(|target| stops.iter().position(|stop| *stop == target))
+        .map_or(-1, |index| index as i32);
+    let mut next = start + delta;
+    if next < 0 {
+        next = len - 1;
+    } else if next >= len {
+        next = 0;
+    }
+    Some(stops[next as usize])
+}
+
+/// Resolves `Ctrl+1..9` (`64460.js`) with optional Favorites slot at `digit == 2`.
+pub(super) fn jump_digit_target(
+    guilds: &[Id],
+    favorites_enabled: bool,
+    digit: usize,
+) -> Option<ServerTarget> {
+    if digit == 1 {
+        return Some(ServerTarget::Home);
+    }
+    if favorites_enabled {
+        if digit == 2 {
+            return Some(ServerTarget::Favorites);
+        }
+        return guilds.get(digit - 3).copied().map(ServerTarget::Guild);
+    }
+    guilds.get(digit - 2).copied().map(ServerTarget::Guild)
+}
+
+/// Identifies the currently open Home stop, checking fixed pages (including Message Requests with an open preview
+/// sidebar channel) before plain DMs.
+pub(super) fn resolve_home_here(
+    message_requests: bool,
+    nitro: bool,
+    shop: bool,
+    quests: bool,
+    channel: Option<Id>,
+) -> HomeStop {
+    if message_requests {
+        HomeStop::MessageRequests
+    } else if nitro {
+        HomeStop::Nitro
+    } else if shop {
+        HomeStop::Shop
+    } else if quests {
+        HomeStop::Quests
+    } else if let Some(channel) = channel {
+        HomeStop::Dm(channel)
+    } else {
+        HomeStop::Friends
+    }
+}
+
+/// Computes the next or previous `HomeStop`, wrapping across ends like `channel_step`.
+pub(super) fn step_home_stops(stops: &[HomeStop], here: HomeStop, delta: i32) -> Option<HomeStop> {
+    let len = stops.len() as i32;
+    if len == 0 {
+        return None;
+    }
+    let at = stops.iter().position(|stop| *stop == here).map(|at| at as i32);
+    let next = at.unwrap_or(-1) + delta;
+    let next = if next < 0 {
+        len - 1
+    } else if next >= len {
+        0
+    } else {
+        next
+    };
+    Some(stops[next as usize])
 }
 
 /// `TOGGLE_CATEGORY_COLLAPSED` (module 151199): with any category open every open one collapses
@@ -194,7 +322,18 @@ impl Root {
     }
 
     fn guild_ids(&self) -> Vec<Id> {
-        self.stores.guilds.iter().map(|guild| guild.id).collect()
+        let mut ids = Vec::new();
+        for id in self.stores.folders.flattened() {
+            if self.stores.guild(id).is_some() && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        for guild in &self.stores.guilds {
+            if !ids.contains(&guild.id) {
+                ids.push(guild.id);
+            }
+        }
+        ids
     }
 
     fn guild_of(&self, channel: Id) -> Option<Id> {
@@ -257,9 +396,19 @@ impl Root {
             return;
         }
         self.keys.last_step = Some(now);
-        let here = self.guild.map_or(Place::Home, Place::Guild);
-        match nav::server_step(&self.guild_ids(), here, delta) {
+        let here = if self.in_favorites() {
+            Place::Favorites
+        } else {
+            self.guild.map_or(Place::Home, Place::Guild)
+        };
+        match nav::server_step_with_favorites(
+            &self.guild_ids(),
+            self.favorites_guild_enabled(),
+            here,
+            delta,
+        ) {
             ServerTarget::Home => self.go_home(cx),
+            ServerTarget::Favorites => self.open_favorites(cx),
             ServerTarget::Guild(guild) => self.go_guild(guild, cx),
         }
     }
@@ -274,19 +423,23 @@ impl Root {
         }
     }
 
-    /// `mod+1`: Home; `mod+2` to `mod+9`: the first eight servers. False when there is no such server.
+    /// `mod+1`: Home; `mod+2` to `mod+9`: Favorites (when enabled) + flattened servers (`64460.js`).
     fn jump_to_guild(&mut self, digit: usize, cx: &mut Context<Self>) -> bool {
-        if digit == 1 {
-            if self.guild.is_none() {
-                self.select_home(None);
-                cx.notify();
-            } else {
-                self.go_home(cx);
+        match jump_digit_target(&self.guild_ids(), self.favorites_guild_enabled(), digit) {
+            Some(ServerTarget::Home) => {
+                if self.guild.is_none() && !self.in_favorites() {
+                    self.select_home(None);
+                    cx.notify();
+                } else {
+                    self.go_home(cx);
+                }
+                true
             }
-            return true;
-        }
-        match self.guild_ids().get(digit - 2).copied() {
-            Some(guild) => {
+            Some(ServerTarget::Favorites) => {
+                self.open_favorites(cx);
+                true
+            }
+            Some(ServerTarget::Guild(guild)) => {
                 self.go_guild(guild, cx);
                 true
             }
@@ -334,41 +487,80 @@ impl Root {
             .collect()
     }
 
+    /// Direct messages in exact Home sidebar display order (`PinDMs` sections if enabled, then pinned-first sorted DMs).
+    fn sidebar_dm_ids(&self) -> Vec<Id> {
+        let sorted = dc_state::private_channels::sorted_channels(&self.stores);
+        let mut ids = Vec::new();
+        if let Some(layout) = self.pin_dms_layout() {
+            let dm_collapsed = layout.look.can_collapse && layout.look.dm_collapsed;
+            for (_, category, channels) in &layout.sections {
+                for id in channels {
+                    if super::super::plugin_hooks::hide_messages::is_channel_hidden(*id) {
+                        continue;
+                    }
+                    if category.collapsed && self.channel != Some(*id) {
+                        continue;
+                    }
+                    if self.stores.private_channels.iter().any(|dm| dm.id == *id) {
+                        ids.push(*id);
+                    }
+                }
+            }
+            if !dm_collapsed {
+                ids.extend(
+                    sorted
+                        .into_iter()
+                        .filter(|channel| {
+                            !layout.pinned.contains(&channel.id)
+                                && !super::super::plugin_hooks::hide_messages::is_channel_hidden(
+                                    channel.id,
+                                )
+                        })
+                        .map(|channel| channel.id),
+                );
+            }
+        } else {
+            ids.extend(
+                sorted
+                    .into_iter()
+                    .filter(|channel| {
+                        !super::super::plugin_hooks::hide_messages::is_channel_hidden(channel.id)
+                    })
+                    .map(|channel| channel.id),
+            );
+        }
+        ids
+    }
+
     fn home_stops(&self) -> Vec<HomeStop> {
-        let mut stops = vec![
-            HomeStop::Friends,
-            HomeStop::Nitro,
-            HomeStop::Shop,
-            HomeStop::Quests,
-        ];
-        stops.extend(
-            self.stores
-                .private_channels
-                .iter()
-                .map(|channel| HomeStop::Dm(channel.id)),
-        );
-        stops
+        build_home_stops(
+            self.stores.message_requests_entry_visible(),
+            !super::super::plugin_hooks::declutter::hides_home_link("shop"),
+            self.family_center_row_shown()
+                && !super::super::plugin_hooks::declutter::hides_home_link("family-center"),
+            !super::super::plugin_hooks::declutter::hides_home_link("quests")
+                && !super::super::plugin_hooks::questify::hides_home_quests_tab(),
+            &self.sidebar_dm_ids(),
+        )
     }
 
     fn home_here(&self) -> HomeStop {
-        if let Some(channel) = self.channel {
-            HomeStop::Dm(channel)
-        } else if self.nitro_open {
-            HomeStop::Nitro
-        } else if self.shop_active() {
-            HomeStop::Shop
-        } else if self.quests_active() {
-            HomeStop::Quests
-        } else {
-            HomeStop::Friends
-        }
+        resolve_home_here(
+            self.message_requests_active(),
+            self.nitro_open,
+            self.shop_active(),
+            self.quests_active(),
+            self.channel,
+        )
     }
 
     fn open_home_stop(&mut self, stop: HomeStop, cx: &mut Context<Self>) {
         match stop {
             HomeStop::Friends => self.select_home(None),
+            HomeStop::MessageRequests => self.open_message_requests(cx),
             HomeStop::Nitro => self.open_nitro(cx),
             HomeStop::Shop => self.open_shop(cx),
+            HomeStop::FamilyCenter => self.open_family_center_panel(cx),
             HomeStop::Quests => self.open_quests(cx),
             HomeStop::Dm(channel) => self.select_home(Some(channel)),
         }
@@ -382,44 +574,35 @@ impl Root {
             None => {
                 let stops = self.home_stops();
                 let here = self.home_here();
-                let at = stops
-                    .iter()
-                    .position(|stop| *stop == here)
-                    .map(|at| at as i32);
-                let len = stops.len() as i32;
-                if len == 0 {
-                    return;
+                if let Some(target) = step_home_stops(&stops, here, delta) {
+                    self.open_home_stop(target, cx);
                 }
-                let next = at.unwrap_or(-1) + delta;
-                let next = if next < 0 {
-                    len - 1
-                } else if next >= len {
-                    0
-                } else {
-                    next
-                };
-                self.open_home_stop(stops[next as usize], cx);
             }
             Some(guild) => {
                 let list = self.navigable_channels(guild);
-                if let Some(channel) = nav::channel_step(&list, self.channel, delta) {
-                    self.select(guild, Some(channel));
-                    cx.notify();
+                match step_guild_stops(
+                    self.has_guild_guide(),
+                    &list,
+                    self.guild_guide_open,
+                    self.channel,
+                    delta,
+                ) {
+                    Some(GuildStop::Guide) => self.open_guild_guide(cx),
+                    Some(GuildStop::Channel(channel)) => {
+                        self.select(guild, Some(channel));
+                        cx.notify();
+                    }
+                    None => {}
                 }
             }
         }
     }
 
     /// The channels of a stop of the unread walk: Home lists the direct messages, a server its navigable channels
-    /// plus the voice channels (`withVoiceChannels`).
+    /// plus vocal channels (`GUILD_VOCAL_PRIMARY`, modules 513291 / 95701).
     fn walk_channels(&self, guild: Id) -> Vec<Id> {
         if guild == HOME {
-            return self
-                .stores
-                .private_channels
-                .iter()
-                .map(|channel| channel.id)
-                .collect();
+            return self.sidebar_dm_ids();
         }
         let Some(known) = self.stores.guild(guild) else {
             return Vec::new();
@@ -429,7 +612,10 @@ impl Root {
             .sidebar_rows()
             .into_iter()
             .filter(|row| self.view_as_role_shows(known, row))
-            .filter(|row| shown.contains(&row.id) || row.kind == ChannelKind::Voice)
+            .filter(|row| {
+                shown.contains(&row.id)
+                    || matches!(row.kind, ChannelKind::Voice | ChannelKind::Other(13))
+            })
             .map(|row| row.id)
             .collect()
     }
@@ -455,7 +641,11 @@ impl Root {
             return mentions > 0;
         }
         if guild == HOME {
-            return mentions > 0;
+            return mentions > 0
+                || self
+                    .call
+                    .as_ref()
+                    .is_some_and(|call| call.guild == HOME && call.channel == channel);
         }
         let Some(known) = self.stores.guild(guild) else {
             return false;
@@ -463,7 +653,7 @@ impl Root {
         let Some(row) = known.channels.iter().find(|row| row.id == channel) else {
             return false;
         };
-        if row.kind == ChannelKind::Voice {
+        if matches!(row.kind, ChannelKind::Voice | ChannelKind::Other(13)) {
             return mentions > 0
                 || self
                     .call
@@ -500,14 +690,22 @@ impl Root {
             .stores
             .guild(guild)
             .and_then(|known| known.channels.iter().find(|row| row.id == channel))
-            .is_some_and(|row| row.kind == ChannelKind::Voice);
+            .is_some_and(|row| matches!(row.kind, ChannelKind::Voice | ChannelKind::Other(13)));
         if guild == HOME {
             self.select_home(Some(channel));
-        } else if voice {
-            // The official client shows the voice channel's chat; here the call view is its page.
-            self.select(guild, Some(channel));
         } else {
             self.select(guild, Some(channel));
+            if voice {
+                let open_chat = self.stores.read_states.mentions(channel) > 0
+                    || (self
+                        .call
+                        .as_ref()
+                        .is_some_and(|call| call.channel == channel)
+                        && self.stores.is_unread(channel));
+                if open_chat {
+                    self.vv.chat_open.insert(channel);
+                }
+            }
         }
         self.request_images();
         cx.notify();
@@ -721,7 +919,11 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::categories_to_toggle;
+    use super::super::nav::ServerTarget;
+    use super::{
+        GuildStop, HomeStop, build_home_stops, categories_to_toggle, jump_digit_target,
+        resolve_home_here, step_guild_stops, step_home_stops,
+    };
 
     #[test]
     fn any_open_category_collapses_the_open_ones_else_all_open() {
@@ -729,5 +931,142 @@ mod tests {
         assert_eq!(categories_to_toggle(&[(1, false), (2, false)]), vec![1, 2]);
         assert_eq!(categories_to_toggle(&[(1, true), (2, true)]), vec![1, 2]);
         assert!(categories_to_toggle(&[]).is_empty());
+    }
+
+    #[test]
+    fn home_stops_visit_message_requests_and_pinned_dms_in_sidebar_order() {
+        let mut stores = dc_state::Stores::default();
+        stores.dispatch(
+            "READY",
+            &serde_json::json!({
+                "user": {"id": "1", "username": "self"},
+                "private_channels": [
+                    {"id": "100", "type": 1, "last_message_id": (1u64 << 22).to_string()},
+                    {"id": "200", "type": 1, "last_message_id": (5u64 << 22).to_string()},
+                    {"id": "300", "type": 1, "last_message_id": (3u64 << 22).to_string()},
+                    {"id": "400", "type": 1, "last_message_id": (9u64 << 22).to_string(), "is_message_request": true}
+                ],
+                "user_guild_settings": {"entries": [{"guild_id": null, "channel_overrides": [{"channel_id": "100", "flags": 2048}]}]}
+            }),
+        );
+        let dm_ids: Vec<u64> = dc_state::private_channels::sorted_channels(&stores)
+            .into_iter()
+            .map(|ch| ch.id)
+            .collect();
+        assert_eq!(dm_ids, vec![100, 200, 300]);
+
+        let stops = build_home_stops(
+            stores.message_requests_entry_visible(),
+            true,
+            true,
+            true,
+            &dm_ids,
+        );
+        assert_eq!(
+            stops,
+            vec![
+                HomeStop::Friends,
+                HomeStop::MessageRequests,
+                HomeStop::Nitro,
+                HomeStop::Shop,
+                HomeStop::FamilyCenter,
+                HomeStop::Quests,
+                HomeStop::Dm(100),
+                HomeStop::Dm(200),
+                HomeStop::Dm(300),
+            ]
+        );
+
+        let mut here = HomeStop::Friends;
+        let mut visited_down = Vec::new();
+        for _ in 0..stops.len() {
+            here = step_home_stops(&stops, here, 1).unwrap();
+            visited_down.push(here);
+        }
+        assert_eq!(
+            visited_down,
+            vec![
+                HomeStop::MessageRequests,
+                HomeStop::Nitro,
+                HomeStop::Shop,
+                HomeStop::FamilyCenter,
+                HomeStop::Quests,
+                HomeStop::Dm(100),
+                HomeStop::Dm(200),
+                HomeStop::Dm(300),
+                HomeStop::Friends,
+            ]
+        );
+        assert_eq!(step_home_stops(&stops, HomeStop::Friends, -1), Some(HomeStop::Dm(300)));
+        assert_eq!(
+            step_home_stops(&stops, HomeStop::Dm(100), -1),
+            Some(HomeStop::Quests)
+        );
+    }
+
+    #[test]
+    fn home_stops_omit_hidden_entries_and_preserve_message_requests_when_previewing() {
+        let stops = build_home_stops(false, false, false, true, &[10, 20]);
+        assert_eq!(
+            stops,
+            vec![
+                HomeStop::Friends,
+                HomeStop::Nitro,
+                HomeStop::Quests,
+                HomeStop::Dm(10),
+                HomeStop::Dm(20),
+            ]
+        );
+        assert_eq!(
+            resolve_home_here(true, false, false, false, Some(400)),
+            HomeStop::MessageRequests
+        );
+        assert_eq!(
+            resolve_home_here(false, false, false, false, Some(10)),
+            HomeStop::Dm(10)
+        );
+        assert_eq!(
+            resolve_home_here(false, false, false, false, None),
+            HomeStop::Friends
+        );
+    }
+
+    #[test]
+    fn guild_stops_visit_server_guide_and_digits_account_for_favorites() {
+        assert_eq!(
+            step_guild_stops(true, &[10, 20], true, Some(10), 1),
+            Some(GuildStop::Channel(10))
+        );
+        assert_eq!(
+            step_guild_stops(true, &[10, 20], false, Some(10), -1),
+            Some(GuildStop::Guide)
+        );
+        assert_eq!(
+            step_guild_stops(true, &[10, 20], true, None, -1),
+            Some(GuildStop::Channel(20))
+        );
+        assert_eq!(
+            step_guild_stops(false, &[10, 20], true, Some(20), 1),
+            Some(GuildStop::Channel(10))
+        );
+
+        let guilds = [100, 200];
+        assert_eq!(jump_digit_target(&guilds, false, 1), Some(ServerTarget::Home));
+        assert_eq!(
+            jump_digit_target(&guilds, false, 2),
+            Some(ServerTarget::Guild(100))
+        );
+        assert_eq!(jump_digit_target(&guilds, false, 4), None);
+
+        assert_eq!(jump_digit_target(&guilds, true, 1), Some(ServerTarget::Home));
+        assert_eq!(
+            jump_digit_target(&guilds, true, 2),
+            Some(ServerTarget::Favorites)
+        );
+        assert_eq!(
+            jump_digit_target(&guilds, true, 3),
+            Some(ServerTarget::Guild(100))
+        );
+        assert_eq!(jump_digit_target(&guilds, true, 5), None);
     }
 }

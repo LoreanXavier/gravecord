@@ -82,7 +82,12 @@ pub(super) enum EdgeLoadPlan {
 /// The list only measures items inside the viewport plus overdraw, so unmeasured skeleton rows
 /// contribute zero height to the scrollbar metrics. Checking the last real row's measured distance
 /// from the viewport bottom avoids falsely treating unmeasured trailing content as within `TRIGGER`.
+#[cfg(test)]
 pub(super) fn edge_to_load(query: EdgeQuery) -> Option<EdgeLoad> {
+    edge_to_load_with(query, TRIGGER)
+}
+
+pub(super) fn edge_to_load_with(query: EdgeQuery, trigger: f32) -> Option<EdgeLoad> {
     if query.viewport_height <= 0. {
         return None;
     }
@@ -95,10 +100,10 @@ pub(super) fn edge_to_load(query: EdgeQuery) -> Option<EdgeLoad> {
         false
     } else if first_real > 0 {
         query.top_ix < first_real
-            || (query.top_ix == first_real && query.top_offset_in_item <= TRIGGER)
+            || (query.top_ix == first_real && query.top_offset_in_item <= trigger)
             || query.top_ix <= first_real + BEFORE_TRIGGER_ROWS
     } else {
-        query.scroll_into <= TRIGGER
+        query.scroll_into <= trigger
     };
     let near_after = if !query.has_more_after {
         false
@@ -107,7 +112,7 @@ pub(super) fn edge_to_load(query: EdgeQuery) -> Option<EdgeLoad> {
     } else {
         query
             .last_real_distance_from_viewport_bottom
-            .is_some_and(|distance| distance <= TRIGGER)
+            .is_some_and(|distance| distance <= trigger)
     };
     if near_before {
         Some(EdgeLoad::Before)
@@ -119,24 +124,39 @@ pub(super) fn edge_to_load(query: EdgeQuery) -> Option<EdgeLoad> {
 }
 
 /// Guards an edge load from truncating away the message currently anchored at the top of the view.
+#[cfg(test)]
 pub(super) fn edge_load_plan(
     direction: EdgeLoad,
     loaded_len: usize,
     limit: usize,
     anchor_msg_index: Option<usize>,
 ) -> EdgeLoadPlan {
+    edge_load_plan_with(
+        direction,
+        loaded_len,
+        limit,
+        anchor_msg_index,
+        message_window::TRUNCATE_LIMIT,
+        message_window::TRUNCATE_KEEP,
+    )
+}
+
+pub(super) fn edge_load_plan_with(
+    direction: EdgeLoad,
+    loaded_len: usize,
+    limit: usize,
+    anchor_msg_index: Option<usize>,
+    truncate_limit: usize,
+    truncate_keep: usize,
+) -> EdgeLoadPlan {
     let projected = loaded_len.saturating_add(limit);
-    if projected <= message_window::TRUNCATE_LIMIT {
+    if projected <= truncate_limit {
         return EdgeLoadPlan::Load { truncate: true };
     }
     let anchor_survives = match (direction, anchor_msg_index) {
         (_, None) => true,
-        (EdgeLoad::Before, Some(index)) => {
-            index.saturating_add(limit) < message_window::TRUNCATE_KEEP
-        }
-        (EdgeLoad::After, Some(index)) => {
-            index >= projected.saturating_sub(message_window::TRUNCATE_KEEP)
-        }
+        (EdgeLoad::Before, Some(index)) => index.saturating_add(limit) < truncate_keep,
+        (EdgeLoad::After, Some(index)) => index >= projected.saturating_sub(truncate_keep),
     };
     if anchor_survives {
         EdgeLoadPlan::Load { truncate: true }
@@ -267,13 +287,17 @@ impl Root {
     }
 
     /// The page size of the window now (module 326337).
-    fn page(&self) -> u32 {
+    pub(super) fn page(&self) -> u32 {
         message_window::page_size(self.viewport.1, false, 16.)
     }
 
     /// `MessageManager` on a channel select (module 123363): the jump state is cleared, and the channel's newest
     /// page is fetched unless the route carries a message, which is fetched instead.
     pub(super) fn open_channel_messages(&mut self, channel: Id) {
+        self.open_channel_messages_reselecting(channel, false);
+    }
+
+    pub(super) fn open_channel_messages_reselecting(&mut self, channel: Id, same_channel: bool) {
         super::motion::arrival::clear();
         super::motion::reactions::clear();
         self.jump.pending = None;
@@ -302,6 +326,11 @@ impl Root {
             self.stores.clear_messages(channel);
         }
         if self.jump.route.is_some_and(|(routed, _)| routed == channel) {
+            return;
+        }
+        if !(same_channel && self.stores.window(channel).ready)
+            && self.better_backreading_open_channel(channel)
+        {
             return;
         }
         // 123363 `P` on `CHANNEL_SELECT`: a channel whose messages are loading, or loaded and kept current by the
@@ -373,9 +402,14 @@ impl Root {
             }
             self.jump.route = None;
         }
+        if flash {
+            super::plugin_hooks::better_backreading::clear_opening_offset(channel);
+        }
         let spec = FetchSpec {
             channel,
-            limit: message_window::JUMP_PAGE,
+            limit: super::plugin_hooks::better_backreading::message_count(
+                message_window::JUMP_PAGE,
+            ),
             jump: Some(Jump::to_message(message, flash, return_to)),
             last_message_id: self.stores.read_states.latest.get(&channel).copied(),
             started_ms: now_ms(),
@@ -414,6 +448,7 @@ impl Root {
             return;
         };
         super::unread::set_window_detached(channel, false);
+        self.better_backreading_clear_channel(channel);
         let spec = FetchSpec {
             channel,
             limit,
@@ -425,6 +460,10 @@ impl Root {
     }
 
     /// `fetchMessages`: the store decides whether the window can answer, else the request goes out.
+    pub(super) fn fetch_window_spec(&mut self, spec: FetchSpec) {
+        self.fetch(spec);
+    }
+
     fn fetch(&mut self, spec: FetchSpec) {
         let channel = spec.channel;
         if self.stores.fetch_messages(&spec) {
@@ -452,7 +491,11 @@ impl Root {
             .plugins_loaded_page(channel, newest, first, &page)
             .unwrap_or(page);
         let anchor = self.scroll_anchor();
+        if Some(channel) == self.channel {
+            self.sync_window_scroll_state(channel);
+        }
         self.stores.messages_loaded(&spec, &page);
+        self.message_peek_on_messages_loaded(channel);
         self.reinsert_local_sends(channel);
         self.after_window_change(channel, Some(anchor));
         cx.notify();
@@ -475,6 +518,9 @@ impl Root {
         if window.jumped_to_present && !window.has_more_after {
             self.list.scroll_to_end();
             self.jump.pending = None;
+            if let Some(w) = self.stores.windows.get_mut(&channel) {
+                w.clear_jump();
+            }
         } else if let (true, Some(target)) = (window.jumped, window.jump_target_id) {
             self.jump.flash = None;
             self.jump.pending = Some(Pending {
@@ -520,7 +566,10 @@ impl Root {
             let offset = if at == top.item_ix {
                 f32::from(top.offset_in_item)
             } else {
-                0.
+                let above: f32 = (top.item_ix..at)
+                    .map(|ix| self.row_height_for_anchor(ix))
+                    .sum();
+                negative_anchor_offset(f32::from(top.offset_in_item), above)
             };
             return Some((row, offset));
         }
@@ -544,17 +593,25 @@ impl Root {
             return;
         };
         if let Some(row) = self.row_of(message) {
-            self.list.scroll_to(ListOffset {
-                item_ix: row,
-                offset_in_item: px(offset),
-            });
+            if offset < 0. {
+                self.list.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: px(0.),
+                });
+                self.list.scroll_by(px(offset));
+            } else {
+                self.list.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: px(offset),
+                });
+            }
             return;
         }
         // The anchored message left the window (e.g. deleted): land on the nearest surviving message instead
         // of leaving the reset bottom-aligned list snapped to the bottom.
         let fallback = self.channel.and_then(|channel| {
             let messages = self.stores.messages.get(&channel)?;
-            let ids: Vec<Id> = messages.iter().map(|known| known.id).collect();
+            let ids = visible_row_message_ids(&self.rows, messages);
             resolve_anchor_message(&ids, message)
         });
         if let Some(row) = fallback.and_then(|id| self.row_of(id)) {
@@ -581,16 +638,34 @@ impl Root {
             .position(|row| matches!(row, Row::Message { .. }))
     }
 
+    /// Whether the open channel list is following the bottom rather than detached or scrolled up.
+    pub(super) fn is_at_bottom(&self) -> bool {
+        !self.window_detached()
+            && (self.list.logical_scroll_top().item_ix >= self.list.item_count()
+                || self.list.is_scrolled_to_end() == Some(true))
+    }
+
+    /// Synchronizes the open channel's `at_bottom` and `anchor_message_id` fields before a window transition.
+    pub(super) fn sync_window_scroll_state(&mut self, channel: Id) {
+        let at_bottom = self.is_at_bottom();
+        let anchor = if at_bottom {
+            None
+        } else {
+            self.scroll_anchor().map(|(id, _)| id)
+        };
+        if let Some(state) = self.stores.windows.get_mut(&channel) {
+            state.at_bottom = at_bottom;
+            state.anchor_message_id = anchor;
+        }
+    }
+
     /// Called every frame, before the rows are built: moves a jump along, starts the loads the scroll position
     /// asks for, and tells the store whether the view is at the bottom.
     pub(super) fn pump_window(&mut self, window: &mut Window) {
         let Some(channel) = self.channel else {
             return;
         };
-        let at_bottom = !self.window_detached() && self.list.is_scrolled_to_end() == Some(true);
-        if let Some(state) = self.stores.windows.get_mut(&channel) {
-            state.at_bottom = at_bottom;
-        }
+        self.sync_window_scroll_state(channel);
         if self
             .jump
             .flash
@@ -603,6 +678,7 @@ impl Root {
             return;
         }
         self.load_when_near_the_edge(channel);
+        self.better_backreading_on_pump(channel);
     }
 
     /// The scroll of a jump: first the target's row goes to the top of the list, which makes the list measure it,
@@ -647,6 +723,19 @@ impl Root {
         };
         pending.message = target_id;
         if !pending.anchored {
+            if let Some(saved_offset) =
+                super::plugin_hooks::better_backreading::take_opening_offset(
+                    pending.channel,
+                    pending.message,
+                )
+            {
+                self.list.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: px(saved_offset),
+                });
+                self.finish_jump(&pending);
+                return;
+            }
             self.list.scroll_to(ListOffset {
                 item_ix: row,
                 offset_in_item: px(0.),
@@ -696,6 +785,9 @@ impl Root {
     }
 
     fn finish_jump(&mut self, pending: &Pending) {
+        if let Some(w) = self.stores.windows.get_mut(&pending.channel) {
+            w.clear_jump();
+        }
         if pending.flash {
             self.jump.flash = Some(Flash {
                 channel: pending.channel,
@@ -748,21 +840,27 @@ impl Root {
             .and_then(|row| self.list.bounds_for_item(row))
             .map(|bounds| f32::from(bounds.bottom() - viewport.bottom()));
         let history_blocked = self.impersonate_history_cutoff(channel).is_some();
-        let Some(direction) = edge_to_load(EdgeQuery {
-            has_more_before: state.has_more_before,
-            has_more_after: state.has_more_after,
-            history_blocked,
-            viewport_height,
-            top_ix: top.item_ix,
-            top_offset_in_item: f32::from(top.offset_in_item),
-            scroll_into: into,
-            first_real_row,
-            last_real_row,
-            last_real_distance_from_viewport_bottom,
-        }) else {
+        let trigger = super::plugin_hooks::better_backreading::load_buffer().unwrap_or(TRIGGER);
+        let Some(direction) = edge_to_load_with(
+            EdgeQuery {
+                has_more_before: state.has_more_before,
+                has_more_after: state.has_more_after,
+                history_blocked,
+                viewport_height,
+                top_ix: top.item_ix,
+                top_offset_in_item: f32::from(top.offset_in_item),
+                scroll_into: into,
+                first_real_row,
+                last_real_row,
+                last_real_distance_from_viewport_bottom,
+            },
+            trigger,
+        ) else {
             return;
         };
-        let limit = message_window::load_more_limit(self.page());
+        let limit = super::plugin_hooks::better_backreading::message_count(
+            message_window::load_more_limit(self.page()),
+        );
         let anchor_msg_index = self
             .rows
             .iter()
@@ -771,9 +869,20 @@ impl Root {
                 Row::Message { index, .. } => Some(*index),
                 _ => None,
             });
-        let EdgeLoadPlan::Load { truncate } =
-            edge_load_plan(direction, messages.len(), limit as usize, anchor_msg_index)
-        else {
+        let projected = messages.len().saturating_add(limit as usize);
+        let custom_bounds = super::plugin_hooks::better_backreading::truncate_bounds(projected);
+        let (truncate_limit, truncate_keep) = custom_bounds.unwrap_or((
+            message_window::TRUNCATE_LIMIT,
+            message_window::TRUNCATE_KEEP,
+        ));
+        let EdgeLoadPlan::Load { truncate } = edge_load_plan_with(
+            direction,
+            messages.len(),
+            limit as usize,
+            anchor_msg_index,
+            truncate_limit,
+            truncate_keep,
+        ) else {
             return;
         };
         let (before, after) = match direction {
@@ -786,6 +895,8 @@ impl Root {
             after,
             limit,
             truncate,
+            truncate_limit: custom_bounds.map(|(l, _)| l),
+            truncate_keep: custom_bounds.map(|(_, k)| k),
             started_ms: now_ms(),
             ..FetchSpec::default()
         };
@@ -1033,6 +1144,7 @@ impl Root {
                             let Some((top, height)) = span else {
                                 return;
                             };
+                            super::smooth_scroll::cancel();
                             let thumb_top = top - 4.;
                             let thumb_box = height + 8.;
                             if local_y >= thumb_top && local_y <= thumb_top + thumb_box {
@@ -1165,6 +1277,19 @@ fn track_click_scroll(viewport: f32, max: f32, local_y: f32) -> f32 {
         return 0.;
     };
     thumb_drag_scroll(viewport, max, local_y - thumb / 2.)
+}
+
+fn negative_anchor_offset(top_offset: f32, above_height: f32) -> f32 {
+    top_offset - above_height
+}
+
+fn visible_row_message_ids(rows: &[Row], messages: &[dc_state::Message]) -> Vec<Id> {
+    rows.iter()
+        .filter_map(|row| match row {
+            Row::Message { index, .. } => messages.get(*index).map(|m| m.id),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1389,5 +1514,90 @@ mod tests {
         let mut targeted = message_window::ChannelWindow::default();
         targeted.jump_target_id = Some(42);
         assert!(should_ignore_initial_load(&targeted, false));
+    }
+
+    #[test]
+    fn negative_anchor_offset_preserves_distance_above_first_message() {
+        assert_eq!(negative_anchor_offset(12., 64.), -52.);
+        assert_eq!(negative_anchor_offset(0., 28.), -28.);
+    }
+
+    #[test]
+    fn visible_row_message_ids_skips_collapsed_blocked_rows() {
+        let msg = |id: u64| {
+            dc_state::Message::from_value(&serde_json::json!({
+                "id": id.to_string(),
+                "channel_id": "1",
+                "author": { "id": "2", "username": "u" },
+                "content": "hi",
+                "timestamp": "2026-01-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+        let messages = [msg(100), msg(200), msg(300)];
+        let rows = vec![
+            Row::Message {
+                index: 0,
+                head: true,
+            },
+            Row::Blocked {
+                first: 200,
+                count: 1,
+                kind: crate::ui::blocked::Fold::Blocked,
+            },
+            Row::Message {
+                index: 2,
+                head: true,
+            },
+        ];
+        let ids = visible_row_message_ids(&rows, &messages);
+        assert_eq!(ids, vec![100, 300]);
+        // Anchoring near collapsed message 200 resolves to visible message 300 rather than hidden 200.
+        assert_eq!(resolve_anchor_message(&ids, 200), Some(300));
+    }
+
+    #[test]
+    fn message_height_estimate_grows_with_head_wraps_and_accessories() {
+        let mut plain = dc_state::Message::from_value(&serde_json::json!({
+            "id": "1",
+            "channel_id": "1",
+            "author": { "id": "2", "username": "u" },
+            "content": "hello",
+            "timestamp": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        let cont = super::super::estimate_message_height(&plain, false, false, 16., 16., 600.);
+        let head = super::super::estimate_message_height(&plain, true, false, 16., 16., 600.);
+        assert!(head > cont);
+        plain.content = "line1\nline2\nline3\nline4".into();
+        let multiline = super::super::estimate_message_height(&plain, true, false, 16., 16., 600.);
+        assert!(multiline > head);
+        plain.embeds = dc_state::Embed::list(
+            &serde_json::json!([{ "type": "rich", "title": "t" }]),
+            Some(1),
+        );
+        let with_embed =
+            super::super::estimate_message_height(&plain, true, false, 16., 16., 600.);
+        assert!(with_embed > multiline);
+    }
+
+    #[test]
+    fn negative_scroll_anchor_restores_into_row_above_via_scroll_by() {
+        let list = gpui::ListState::new(0, gpui::ListAlignment::Bottom, px(1000.));
+        list.reset_with_items((0..8).map(|_| gpui::ListItemInit::Estimated(px(20.))));
+        let row = 5;
+        let offset = -18.0_f32;
+        list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: px(0.),
+        });
+        list.scroll_by(px(offset));
+        assert_eq!(
+            list.logical_scroll_top(),
+            ListOffset {
+                item_ix: 4,
+                offset_in_item: px(2.),
+            }
+        );
     }
 }

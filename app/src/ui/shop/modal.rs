@@ -4,7 +4,7 @@
 //! followed: 987421 (the buttons), 44120 (the checkout), 786953 (the modal).
 
 use super::cards::{decoration_preview_label, item_static, nameplate_preview_label, orbs_badge};
-use super::data::{self, Product};
+use super::data::{self, Product, item_animated};
 use super::{Root, color, icon, text};
 use crate::parity::Parity;
 use crate::ui::motion::Posed as _;
@@ -42,6 +42,7 @@ impl Root {
         self.shop.modal = Some(sku.to_owned());
         self.shop.bundle_slide = 0;
         self.shop.checkout = None;
+        self.shop.fiat_checkout = None;
         self.shop
             .modal_scroll
             .set_offset(gpui::point(px(0.), px(0.)));
@@ -52,6 +53,9 @@ impl Root {
     }
 
     pub(in crate::ui) fn shop_close_modal(&mut self, cx: &mut Context<Self>) {
+        if self.shop_escape_checkout(cx) {
+            return;
+        }
         if self.shop.checkout.is_some() {
             self.shop.checkout = None;
         } else {
@@ -60,7 +64,7 @@ impl Root {
         cx.notify();
     }
 
-    /// "Buy for ..." and the gift button: opens the checkout summary (module 661925 gates unverified accounts).
+    /// "Buy for ..." and the gift button: opens the checkout flow (module 661925 gates unverified accounts).
     pub(super) fn shop_buy(&mut self, sku: &str, gift: bool, cx: &mut Context<Self>) {
         #[cfg(not(feature = "capture"))]
         if !self.stores.account.verified {
@@ -76,19 +80,28 @@ impl Root {
             && self
                 .shop_product(sku)
                 .is_some_and(|product| product.orbs_exclusive());
-        self.shop.checkout = Some(Checkout {
-            sku: sku.to_owned(),
-            gift,
-            orbs,
-            stage: ClaimStage::Review,
-            error: None,
-            reads: 0,
-            consumed: false,
-        });
+        if orbs {
+            self.shop.fiat_checkout = None;
+            self.shop.checkout = Some(Checkout {
+                sku: sku.to_owned(),
+                gift,
+                orbs,
+                stage: ClaimStage::Review,
+                error: None,
+                reads: 0,
+                consumed: false,
+            });
+            if self.shop.modal.is_none() {
+                self.shop.modal = Some(sku.to_owned());
+            }
+            cx.notify();
+            return;
+        }
+        self.shop.checkout = None;
         if self.shop.modal.is_none() {
             self.shop.modal = Some(sku.to_owned());
         }
-        cx.notify();
+        self.shop_open_fiat_checkout(sku, gift, cx);
     }
 
     /// The heart (module 124557): optimistic toggle guarded by `wishlist_busy`, announces
@@ -103,6 +116,7 @@ impl Root {
         if removed {
             match self.shop.wishlist_id.clone() {
                 Some(id) => {
+                    self.shop.wishlist_order.retain(|s| s != sku);
                     self.shop_send(data::wishlist_remove(&id, sku));
                     self.put_app_toast(dc_intl::t("DSXOiP").to_owned(), true, cx);
                 }
@@ -113,6 +127,9 @@ impl Root {
             }
         } else {
             self.shop.wishlist.insert(sku.to_owned());
+            if !self.shop.wishlist_order.iter().any(|s| s == sku) {
+                self.shop.wishlist_order.push(sku.to_owned());
+            }
             self.shop_send(data::wishlist_add(sku));
             self.put_app_toast(dc_intl::t("3T2jbf").to_owned(), true, cx);
             if !self.shop.wishlist_nux_seen {
@@ -458,7 +475,9 @@ impl Root {
             Some(product) => self.shop_modal_body(&product, window, cx),
             None => div().into_any_element(),
         };
-        let checkout = self.shop_checkout(window, cx);
+        let checkout = self
+            .shop_fiat_checkout_modal(window, cx)
+            .or_else(|| self.shop_checkout(window, cx));
         let modal = div()
             .parity("shop-modal")
             .occlude()
@@ -498,13 +517,20 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let nitro = self.shop_has_nitro();
-        let orbs_only = product.orbs_exclusive();
+        let selected_variant = self.shop_active_variant_index(product);
+        let resolved_variant = product.resolved_variant(selected_variant);
+        let orbs_only = resolved_variant.orbs_exclusive();
         let sku = product.sku_id.clone();
+        let action_sku = if resolved_variant.sku_id.is_empty() {
+            sku.clone()
+        } else {
+            resolved_variant.sku_id.clone()
+        };
         let slide = self
             .shop
             .bundle_slide
-            .min(product.items.len().saturating_sub(1));
-        let view = product.slide(slide);
+            .min(resolved_variant.items.len().saturating_sub(1));
+        let view = resolved_variant.slide(slide);
         let kind = view.kind;
         let category = self
             .shop
@@ -522,25 +548,25 @@ impl Root {
             .and_then(|url| self.shop_img(&url));
         let collection = category.map(|category| category.name);
         let wished = self.shop.wishlist.contains(&sku);
-        let price = product
+        let price = resolved_variant
             .fiat_price(nitro)
-            .or_else(|| product.price(data::PRICE_DEFAULT, Some(data::ORB)))
+            .or_else(|| resolved_variant.price(data::PRICE_DEFAULT, Some(data::ORB)))
             .cloned();
         let nitro_price = (!nitro && !orbs_only)
-            .then(|| product.fiat_price(true).cloned())
+            .then(|| resolved_variant.fiat_price(true).cloned())
             .flatten();
-        let left_preview = self.shop_preview(&view, 330., true, true, window, cx);
-        let claimable = self.shop_claimable(&sku);
-        let orb_state = self.shop_orb_state(product);
+        let left_preview = self.shop_preview(&view, "modal", 330., true, true, window, cx);
+        let claimable = self.shop_claimable(&action_sku);
+        let orb_state = self.shop_orb_state(&resolved_variant);
         let orb_amount = price.as_ref().map(|price| price.amount).unwrap_or_default();
         let buy_label = match (&price, orbs_only) {
-            (Some(_), false) if claimable => "Add to your collection".to_owned(),
-            (Some(price), false) => format!("Buy for {}", price.text()),
-            (Some(_), true) => "Redeem".to_owned(),
-            _ => "Unavailable".to_owned(),
+            (Some(_), false) if claimable => dc_intl::tr("Add to your collection").to_owned(),
+            (Some(price), false) => dc_intl::format("cEgfX9", &[("price", price.text().into())]),
+            (Some(_), true) => dc_intl::tr("Redeem").to_owned(),
+            _ => dc_intl::tr("Unavailable").to_owned(),
         };
         let buy = {
-            let sku = sku.clone();
+            let sku = action_sku.clone();
             let blocked = orbs_only && orb_state != data::OrbButton::Ready;
             let button = div()
                 .id("shop-modal-buy")
@@ -584,7 +610,7 @@ impl Root {
         };
         // Module 878112: "Send a gift" over the button, which is named "Send a gift, {product}".
         let gift = {
-            let sku = sku.clone();
+            let sku = action_sku.clone();
             let button = div()
                 .id("shop-modal-gift")
                 .aria_label(super::cards::gift_button_label(&product.name))
@@ -626,11 +652,11 @@ impl Root {
                             .child(
                                 text(12., 16., 500., "--text-default")
                                     .when(dim, |label| label.opacity(0.5))
-                                    .child(if orb_state == data::OrbButton::NotRedeemable {
+                                    .child(dc_intl::tr(if orb_state == data::OrbButton::NotRedeemable {
                                         "Not available"
                                     } else {
                                         "Using Orbs"
-                                    }),
+                                    })),
                             )
                             .child(
                                 div()
@@ -664,24 +690,30 @@ impl Root {
                     }),
             )
             .children(nitro_price.map(|nitro_price| {
+                let runs = dc_intl::format_runs("Sv8iic", &[("price", nitro_price.text().into())]);
                 div()
                     .mt(px(-8.))
                     .flex()
                     .items_center()
                     .gap(px(4.))
                     .child(icon("shop_nitro_16", 16., "--interactive-text-default"))
-                    .child(
-                        text(12., 16., 500., "--interactive-text-default")
-                            .child(format!("{} with Nitro.", nitro_price.text())),
-                    )
-                    .child(
-                        text(12., 16., 600., "--interactive-text-default")
-                            .id("shop-modal-subscribe")
-                            .underline()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.open_purchase(false, cx)))
-                            .child("Subscribe now"),
-                    )
+                    .children(runs.into_iter().map(|(part, tag)| {
+                        if tag.as_deref() == Some("subscribeNowHook") {
+                            text(12., 16., 600., "--interactive-text-default")
+                                .id("shop-modal-subscribe")
+                                .underline()
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.open_purchase(false, cx)),
+                                )
+                                .child(part)
+                                .into_any_element()
+                        } else {
+                            text(12., 16., 500., "--interactive-text-default")
+                                .child(part)
+                                .into_any_element()
+                        }
+                    }))
             }))
             .child(
                 div()
@@ -795,6 +827,7 @@ impl Root {
                     cx.stop_propagation();
                     this.shop.modal = None;
                     this.shop.checkout = None;
+                    this.shop.fiat_checkout = None;
                     cx.notify();
                 }))
                 .child(icon("shop_close_16", 16., "--text-strong"))
@@ -828,7 +861,7 @@ impl Root {
                 cx.stop_propagation();
                 let link = data::share_link(&share_sku, this.shop.tab == super::Tab::Orbs);
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-                this.show_success_toast("Link Copied!".to_owned(), cx);
+                this.show_success_toast(dc_intl::tr("Link Copied!").to_owned(), cx);
             },
         ));
         // Module 60831 `p`: the button carries the "Share" tooltip above it.
@@ -845,15 +878,37 @@ impl Root {
             .map(|user| user.username.clone())
             .unwrap_or_default();
         let user_name = user.clone();
-        let deco_art = (kind == data::KIND_AVATAR_DECORATION)
-            .then(|| {
-                let id = view
-                    .items
-                    .first()
-                    .map_or(view.sku_id.clone(), |item| item.sku_id.clone());
-                self.shop_img(&item_static(&id))
-            })
-            .flatten();
+        let deco_id = (kind == data::KIND_AVATAR_DECORATION).then(|| {
+            view.items
+                .first()
+                .map_or(view.sku_id.clone(), |item| item.sku_id.clone())
+        });
+        let profile_deco = deco_id.as_deref().and_then(|id| {
+            self.shop_animated_media(
+                &format!("shop-modal-profile-deco-{id}"),
+                &item_animated(id),
+                &item_static(id),
+                true,
+                (80. * 1.2, 80. * 1.2),
+                0.,
+                false,
+                window,
+                cx,
+            )
+        });
+        let chat_deco = deco_id.as_deref().and_then(|id| {
+            self.shop_animated_media(
+                &format!("shop-modal-chat-deco-{id}"),
+                &item_animated(id),
+                &item_static(id),
+                true,
+                (32. * 1.2, 32. * 1.2),
+                0.,
+                false,
+                window,
+                cx,
+            )
+        });
         let deco_label = (kind == data::KIND_AVATAR_DECORATION)
             .then(|| {
                 view.items
@@ -861,7 +916,7 @@ impl Root {
                     .map(|item| decoration_preview_label(&item.label))
             })
             .flatten();
-        let avatar = |size: f32, art: Option<std::sync::Arc<gpui::Image>>| {
+        let avatar = |size: f32, art: Option<AnyElement>| {
             div()
                 .relative()
                 .size(px(size * 1.2))
@@ -879,14 +934,7 @@ impl Root {
                         .justify_center()
                         .child(icon("sb_discord", size * 0.6, "--white")),
                 )
-                .children(art.map(|art| {
-                    img(art)
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size(px(size * 1.2))
-                        .object_fit(ObjectFit::Contain)
-                }))
+                .children(art)
         };
         let ring = |inner: AnyElement| {
             div()
@@ -960,12 +1008,17 @@ impl Root {
         } else {
             Vec::new()
         };
+        let effect_sku = view
+            .items
+            .first()
+            .and_then(|item| item.sku_id.parse::<u64>().ok())
+            .or_else(|| view.sku_id.parse::<u64>().ok());
         let effect = (kind == data::KIND_PROFILE_EFFECT)
-            .then(|| view.sku_id.parse::<u64>().ok())
+            .then_some(effect_sku)
             .flatten()
             .and_then(|sku| {
                 let surface = crate::ui::profile_effects::Surface::shop_preview(302., true, true);
-                self.profile_effect_layer("shop-modal", sku, surface, window, cx)
+                self.profile_effect_layer(&format!("shop-modal-card-{sku}"), sku, surface, window, cx)
             });
         let profile = div()
             .relative()
@@ -988,7 +1041,7 @@ impl Root {
                         div()
                             .id("shop-modal-decoration-preview")
                             .when_some(deco_label, |preview, label| preview.aria_label(label))
-                            .child(avatar(80., deco_art.clone()))
+                            .child(avatar(80., profile_deco))
                             .into_any_element(),
                     ))
                     .child(status),
@@ -1051,7 +1104,7 @@ impl Root {
                     div()
                         .flex()
                         .gap(px(12.))
-                        .child(avatar(32., deco_art))
+                        .child(avatar(32., chat_deco))
                         .child(
                             div()
                                 .flex()
@@ -1068,7 +1121,7 @@ impl Root {
                                 )
                                 .child(
                                     text(16., 22., 400., "--text-default")
-                                        .child("Look at my beautiful decoration"),
+                                        .child(dc_intl::tr("Look at my beautiful decoration")),
                                 ),
                         ),
                 )
@@ -1091,7 +1144,7 @@ impl Root {
         } else if external && !orb_badge_shown {
             self.shop_external_preview(product).into_any_element()
         } else if kind == data::KIND_NAMEPLATE {
-            self.shop_nameplate_pane(&view, &user_name)
+            self.shop_nameplate_pane(&view, &user_name, window, cx)
                 .into_any_element()
         } else {
             div()
@@ -1145,7 +1198,7 @@ impl Root {
                     .child(icon("shop_collection_16", 16., "--text-strong"))
                     .child(
                         text(14., 18., 600., "--text-strong")
-                            .child(collection.unwrap_or_else(|| "Shop".to_owned())),
+                            .child(collection.unwrap_or_else(|| dc_intl::tr("Shop").to_owned())),
                     ),
             )
             .child(
@@ -1278,12 +1331,28 @@ impl Root {
 
     /// The nameplate's right pane (`eB` of module 355735): a member list of five other members with the shopper's own
     /// row, wearing the nameplate, among them.
-    fn shop_nameplate_pane(&mut self, view: &Product, user: &str) -> impl IntoElement {
+    fn shop_nameplate_pane(
+        &mut self,
+        view: &Product,
+        user: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let plate = view
             .items
             .first()
             .map_or(view.sku_id.clone(), |item| item.sku_id.clone());
-        let art = self.shop_img(&item_static(&plate));
+        let art = self.shop_animated_media(
+            &format!("shop-modal-plate-{plate}"),
+            &item_animated(&plate),
+            &item_static(&plate),
+            true,
+            (224., 42.),
+            8.,
+            true,
+            window,
+            cx,
+        );
         // Module 872200 on the shopper's row (`role: img`).
         let plate_label =
             nameplate_preview_label(view.items.first().map(|item| item.label.as_str()));
@@ -1318,14 +1387,7 @@ impl Root {
             .mx(px(8.))
             .rounded(px(8.))
             .overflow_hidden()
-            .children(art.map(|art| {
-                img(art)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-            }))
+            .children(art)
             .child(
                 div()
                     .absolute()
@@ -1416,88 +1478,17 @@ impl Root {
         data::product_summary(product)
     }
 
-    /// The checkout summary (`payment-modal` / `gift-payment-modal`): what is bought, for whom and the total. The
-    /// payment step is not reached from here: nothing is sent.
+    /// Renders the Orbs claim checkout modal; fiat Buy/Gift checkout is handled by `shop_fiat_checkout_modal`.
     fn shop_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let checkout = self.shop.checkout.clone()?;
-        let product = self.shop_product(&checkout.sku)?;
-        let nitro = self.shop_has_nitro();
-        let total = product
-            .fiat_price(nitro)
-            .or_else(|| product.price(data::PRICE_DEFAULT, Some(data::ORB)))
-            .map(|price| price.text())
-            .unwrap_or_default();
-        if checkout.orbs {
-            if checkout.stage == ClaimStage::Done {
-                return Some(self.shop_collected(&product, checkout.consumed, window, cx));
-            }
-            return Some(self.shop_orb_checkout(&product, checkout.stage, window, cx));
+        if !checkout.orbs {
+            return None;
         }
-        let title = if checkout.gift {
-            "Send a Gift"
-        } else {
-            "Checkout"
-        };
-        Some(
-            div()
-                .id("shop-checkout")
-                .parity("shop-checkout")
-                .occlude()
-                .absolute()
-                .w(px(480.))
-                .rounded(px(8.))
-                .bg(color("--modal-background"))
-                .flex()
-                .flex_col()
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .px(px(24.))
-                        .pt(px(24.))
-                        .pb(px(16.))
-                        .child(text(24., 32., 600., "--text-strong").child(title)),
-                )
-                .child(
-                    div()
-                        .px(px(24.))
-                        .py(px(16.))
-                        .flex()
-                        .justify_between()
-                        .child(text(16., 20., 500., "--text-default").child(product.name))
-                        .child(text(16., 20., 600., "--text-strong").child(total)),
-                )
-                .child(
-                    div()
-                        .px(px(24.))
-                        .py(px(16.))
-                        .flex()
-                        .justify_between()
-                        .bg(color("--background-base-low"))
-                        .child(
-                            div()
-                                .id(SharedString::from("shop-checkout-back"))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.shop.checkout = None;
-                                    cx.notify();
-                                }))
-                                .child(text(14., 18., 600., "--text-strong").child("Back")),
-                        )
-                        .child(
-                            div()
-                                .h(px(32.))
-                                .px(px(16.))
-                                .rounded(px(8.))
-                                .bg(color("--background-brand"))
-                                .opacity(0.5)
-                                .flex()
-                                .items_center()
-                                .child(text(14., 18., 500., "--white").child("Add Payment Method")),
-                        ),
-                )
-                .into_any_element(),
-        )
+        let product = self.shop_product(&checkout.sku)?;
+        if checkout.stage == ClaimStage::Done {
+            return Some(self.shop_collected(&product, checkout.consumed, window, cx));
+        }
+        Some(self.shop_orb_checkout(&product, checkout.stage, window, cx))
     }
 
     /// The Orbs "Review" step of the unified checkout (`ORB_CHECKOUT`, module 141393 `sc`): the "Checkout" header, the
@@ -1528,7 +1519,7 @@ impl Root {
                     .children(art.map(|art| img(art).size_full().object_fit(ObjectFit::Contain)))
                     .into_any_element()
             }
-            None => self.shop_preview(product, 64., false, false, window, cx),
+            None => self.shop_preview(product, "orb-checkout", 64., false, false, window, cx),
         };
         let summary = self.shop_summary(product);
         let notice = error.map(|message| {
@@ -1571,7 +1562,7 @@ impl Root {
                         this.shop_claim_orbs(cx);
                     }))
             })
-            .child(text(16., 20., 500., "--white").child("Claim with Orbs"));
+            .child(text(16., 20., 500., "--white").child(dc_intl::tr("Claim with Orbs")));
         let claim = match state.checkout_tip().filter(|_| !working) {
             Some(tip) => self
                 .with_tip(
@@ -1632,7 +1623,7 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(text(14., 18., 600., "--text-strong").child("Payment method"))
+            .child(text(14., 18., 600., "--text-strong").child(dc_intl::tr("Payment method")))
             .child(
                 div()
                     .px(px(12.))
@@ -1644,7 +1635,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(text(16., 20., 400., "--text-default").child("Orbs Balance"))
+                    .child(text(16., 20., 400., "--text-default").child(dc_intl::tr("Orbs Balance")))
                     .child(
                         div()
                             .flex()
@@ -1676,7 +1667,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(text(20., 24., 600., "--text-strong").child("Checkout"))
+                    .child(text(20., 24., 600., "--text-strong").child(dc_intl::tr("Checkout")))
                     .child(close),
             )
             .child(
@@ -1743,6 +1734,7 @@ impl Root {
             return;
         }
         self.shop.checkout = None;
+        self.shop.fiat_checkout = None;
         self.shop.modal = None;
         match action {
             Close | UseNow => {}
@@ -1776,13 +1768,14 @@ impl Root {
             self.show_success_toast(text.to_owned(), cx);
         }
         self.shop.checkout = None;
+        self.shop.fiat_checkout = None;
         self.shop.modal = None;
         cx.notify();
     }
 
     /// The celebration modal after a claim (`COLLECTIBLES_COLLECTED_MODAL`, modules 393870 and 328064): the
     /// item, a title, the line under it and the buttons. The product modal closes behind it.
-    fn shop_collected(
+    pub(super) fn shop_collected(
         &mut self,
         product: &Product,
         consumed: bool,
@@ -1839,7 +1832,7 @@ impl Root {
             data::KIND_NAMEPLATE | data::KIND_AVATAR_DECORATION | data::KIND_BUNDLE
         );
         let height = if wide { 162. } else { 192. };
-        let art = self.shop_preview(product, 288., false, false, window, cx);
+        let art = self.shop_preview(product, "collected", 288., false, true, window, cx);
         let panel = div()
             .id("shop-collected")
             .parity("shop-collected")

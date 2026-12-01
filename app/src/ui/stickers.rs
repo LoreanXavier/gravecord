@@ -16,9 +16,8 @@ use dc_state::stickers::{
     Category, CategoryInputs, CategoryKind, Format, SendContext, Sendability, Sticker,
 };
 use gpui::{
-    AnyElement, Bounds, Context, Entity, Focusable, FontWeight, IntoElement, ListAlignment,
-    ListOffset, ListState, SharedString, Subscription, Window, canvas, div, fill, img, list, point,
-    prelude::*, px, size, svg,
+    AnyElement, Context, Entity, Focusable, FontWeight, IntoElement, ListAlignment, ListOffset,
+    ListState, SharedString, Subscription, Window, div, img, list, prelude::*, px, svg,
 };
 use std::collections::HashSet;
 
@@ -65,6 +64,7 @@ enum StickerRow {
 }
 
 pub(crate) struct StickerPicker {
+    columns: usize,
     search: Entity<Editor>,
     _events: Subscription,
     sections: Vec<Section>,
@@ -112,8 +112,11 @@ impl Stickers {
 
 /// Module 378058 `zg`: the picture's address for a sticker.
 pub(super) fn art_url(sticker: &Sticker) -> String {
-    let id = sticker.id;
-    match sticker.format() {
+    format_art_url(sticker.id, sticker.format())
+}
+
+pub(super) fn format_art_url(id: Id, format: Option<Format>) -> String {
+    match format {
         Some(Format::Lottie) => format!("https://discord.com/stickers/{id}.json"),
         Some(Format::Apng) => format!(
             "https://media.discordapp.net/stickers/{id}.png?size={ART_SIZE}&passthrough=false"
@@ -200,7 +203,12 @@ fn sections_of(
         .collect()
 }
 
-fn rows_of(sections: &[Section], collapsed: &HashSet<String>, headings: bool) -> Vec<StickerRow> {
+fn rows_of(
+    sections: &[Section],
+    collapsed: &HashSet<String>,
+    headings: bool,
+    columns: usize,
+) -> Vec<StickerRow> {
     let mut rows = Vec::new();
     for (index, section) in sections.iter().enumerate() {
         if headings {
@@ -217,7 +225,7 @@ fn rows_of(sections: &[Section], collapsed: &HashSet<String>, headings: bool) ->
             rows.push(StickerRow::Upsell(index));
             continue;
         }
-        for start in (0..section.cells.len()).step_by(COLUMNS) {
+        for start in (0..section.cells.len()).step_by(columns) {
             rows.push(StickerRow::Cells {
                 section: index,
                 start,
@@ -267,10 +275,10 @@ impl Root {
             .unwrap_or_default()
     }
 
-    /// Module 361670 `W$`'s inputs for the channel the composer sends to.
+    /// Module 361670 `W$`'s inputs for the channel (or thread parent) the composer sends to.
     fn sticker_context(&self) -> SendContext {
-        let channel = self.current_channel();
-        let external = channel.is_some_and(|channel| {
+        let channel = self.autocomplete_channel();
+        let external = channel.as_ref().is_some_and(|channel| {
             self.guild.is_none()
                 || self.can_in_channel(channel, dc_state::stickers::USE_EXTERNAL_STICKERS)
         });
@@ -321,9 +329,9 @@ impl Root {
                 dc_state::permissions::CREATE_GUILD_EXPRESSIONS,
             )
         });
-        let can_use_external = self.current_channel().is_none_or(|channel| {
+        let can_use_external = self.autocomplete_channel().as_ref().is_none_or(|channel| {
             self.guild.is_none()
-                || self.can_in_channel(channel, dc_state::stickers::USE_EXTERNAL_EMOJIS)
+                || self.can_in_channel(channel, dc_state::stickers::USE_EXTERNAL_STICKERS)
         });
         let favorites = self.favorite_sticker_ids();
         let now = super::picker::now_ms();
@@ -422,6 +430,7 @@ impl Root {
             });
         }
         self.sticker_ui.picker = Some(StickerPicker {
+            columns: COLUMNS,
             search: search.clone(),
             _events: events,
             sections: Vec::new(),
@@ -526,7 +535,12 @@ impl Root {
             .as_ref()
             .map(|picker| picker.collapsed.clone())
             .unwrap_or_default();
-        let rows = rows_of(&sections, &me_collapsed, !searching);
+        let columns = self
+            .sticker_ui
+            .picker
+            .as_ref()
+            .map_or(COLUMNS, |p| p.columns);
+        let rows = rows_of(&sections, &me_collapsed, !searching, columns);
         // The rail's pictures: pack covers and guild icons load at once, the grid's as its rows appear.
         let mut covers: Vec<Sticker> = Vec::new();
         for category in &categories {
@@ -570,7 +584,7 @@ impl Root {
                     .filter_map(|row| match row {
                         StickerRow::Cells { section, start } => {
                             let all = &picker.sections[*section].cells;
-                            Some(&all[*start..(*start + COLUMNS).min(all.len())])
+                            Some(&all[*start..(*start + picker.columns).min(all.len())])
                         }
                         _ => None,
                     })
@@ -599,7 +613,7 @@ impl Root {
         if !picker.collapsed.remove(key) {
             picker.collapsed.insert(key.to_owned());
         }
-        picker.rows = rows_of(&picker.sections, &picker.collapsed, true);
+        picker.rows = rows_of(&picker.sections, &picker.collapsed, true, picker.columns);
         picker.list.reset(picker.rows.len());
         cx.notify();
     }
@@ -676,7 +690,7 @@ impl Root {
                     index,
                     *section,
                     *start,
-                    (picker.sections[*section].cells.len() - start).min(COLUMNS),
+                    (picker.sections[*section].cells.len() - start).min(picker.columns),
                 )),
                 _ => None,
             })
@@ -833,10 +847,14 @@ impl Root {
     }
 
     pub(super) fn sticker_picture(&self, id: Id, size: f32) -> Option<AnyElement> {
-        self.images
-            .get(&art_key(id))
-            .cloned()
-            .map(|picture| img(picture).size(px(size)).into_any_element())
+        let key = art_key(id);
+        let picture = self.images.get(&key).cloned();
+        if picture.is_none()
+            && let Some(sticker) = self.stores.stickers.sticker(id)
+        {
+            self.images.want(key, art_url(sticker));
+        }
+        picture.map(|picture| img(picture).size(px(size)).into_any_element())
     }
 
     fn sticker_heading(&self, section: usize, sticky: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1150,7 +1168,7 @@ impl Root {
                     .as_ref()
                     .map(|picker| {
                         let all = &picker.sections[section].cells;
-                        all[start..(start + COLUMNS).min(all.len())].to_vec()
+                        all[start..(start + picker.columns).min(all.len())].to_vec()
                     })
                     .unwrap_or_default();
                 div()
@@ -1462,45 +1480,56 @@ impl Root {
         .into_any_element()
     }
 
-    /// The thin scroll bar over the list's right edge (`thin_tqapBM`): a 4px thumb 2px from the edge, at least 36px
-    /// tall, inset 2px from the top and bottom.
+    /// The thin scroll bar over the list's right edge (`thin_tqapBM`): a 4px thumb 2px from the edge, draggable and
+    /// track-clickable.
     fn sticker_scrollbar(&self) -> impl IntoElement {
-        let (heights, offset) = self
-            .sticker_ui
-            .picker
-            .as_ref()
-            .map(|picker| {
-                let top = picker.list.logical_scroll_top();
-                let before: f32 = picker.rows[..top.item_ix.min(picker.rows.len())]
-                    .iter()
-                    .map(row_height)
-                    .sum();
-                let total: f32 = picker.rows.iter().map(row_height).sum();
-                (total, before + f32::from(top.offset_in_item))
-            })
-            .unwrap_or_default();
-        canvas(
-            |_, _, _| {},
-            move |bounds: Bounds<gpui::Pixels>, _, window, _| {
-                let view = f32::from(bounds.size.height);
-                let max = heights - view;
-                if max <= 1. {
+        let Some(picker) = self.sticker_ui.picker.as_ref() else {
+            return div().into_any_element();
+        };
+        let heights: Vec<f32> = picker.rows.iter().map(row_height).collect();
+        let top = picker.list.logical_scroll_top();
+        let before: f32 = heights[..top.item_ix.min(heights.len())].iter().sum();
+        let total: f32 = heights.iter().sum();
+        let offset = before + f32::from(top.offset_in_item);
+        let list_for_jump = picker.list.clone();
+        let scroll_to_px: std::rc::Rc<dyn Fn(f32)> = std::rc::Rc::new(move |target: f32| {
+            let mut acc = 0.0f32;
+            for (ix, &h) in heights.iter().enumerate() {
+                if acc + h > target || ix + 1 == heights.len() {
+                    list_for_jump.scroll_to(ListOffset {
+                        item_ix: ix,
+                        offset_in_item: px((target - acc).max(0.)),
+                    });
                     return;
                 }
-                let track = view - 4.;
-                let thumb = (track * view / heights).max(36.);
-                let top = 2. + (offset / max).clamp(0., 1.) * (track - thumb);
-                let area = Bounds::new(
-                    point(bounds.right() - px(6.), bounds.top() + px(top)),
-                    size(px(4.), px(thumb)),
-                );
-                window.paint_quad(fill(area, color("--scrollbar-thin-thumb")).corner_radii(px(2.)));
-            },
+                acc += h;
+            }
+        });
+        super::scrollbar::list_vertical(
+            picker.list.clone(),
+            super::scrollbar::PICKER_THIN,
+            false,
+            Some((total, offset)),
+            Some(scroll_to_px),
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
+        .into_any_element()
+    }
+
+    pub(super) fn resize_sticker_columns(&mut self, width: f32) {
+        let Some(picker) = self.sticker_ui.picker.as_mut() else {
+            return;
+        };
+        let columns = (((width - 66. + 13.) / (CELL + 13.)).floor() as usize).max(1);
+        if picker.columns != columns {
+            picker.columns = columns;
+            picker.rows = rows_of(
+                &picker.sections,
+                &picker.collapsed,
+                picker.query.trim().is_empty(),
+                columns,
+            );
+            picker.list.reset(picker.rows.len());
+        }
     }
 
     /// The tab's panel under the tab bar: the search field, the rail, the list and the inspector.
@@ -1513,7 +1542,7 @@ impl Root {
         let header = div().h(px(53.)).px(px(16.)).pb(px(12.)).flex().child(
             div()
                 .parity_with_border("sticker-search", 1.)
-                .w(px(464.))
+                .w_full()
                 .h(px(40.))
                 .rounded(px(8.))
                 .border_1()
@@ -1567,7 +1596,7 @@ impl Root {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .w(px(432.))
+                    .right(px(16.))
                     .child(self.sticker_heading(section, true, cx))
             }));
         div()
@@ -1584,7 +1613,8 @@ impl Root {
                     .child(self.sticker_rail(cx))
                     .child(
                         div()
-                            .w(px(448.))
+                            .flex_1()
+                            .min_w(px(0.))
                             .flex()
                             .flex_col()
                             .child(body)
@@ -1652,6 +1682,8 @@ impl Root {
         let interacting = self.hovered == Some(message);
         Some(
             div()
+                .flex_none()
+                .min_h(px(MESSAGE_STICKER))
                 .flex()
                 .flex_wrap()
                 .gap(px(4.))
@@ -1787,7 +1819,7 @@ mod tests {
             }),
             cells: (0..9).map(|_| Cell::Sticker(sticker(1))).collect(),
         };
-        let rows = rows_of(&[upsell, pack], &HashSet::new(), true);
+        let rows = rows_of(&[upsell, pack], &HashSet::new(), true, COLUMNS);
         assert_eq!(rows.len(), 2 + 1 + 3);
         let mut collapsed = HashSet::new();
         collapsed.insert("1".to_owned());
@@ -1799,6 +1831,7 @@ mod tests {
             }],
             &collapsed,
             true,
+            COLUMNS,
         );
         assert_eq!(folded.len(), 1);
     }

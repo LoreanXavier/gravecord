@@ -30,9 +30,6 @@ pub(super) struct TileMenu;
 const GRAPHIC: &str = "https://cdn.discordapp.com/assets/content/ef7fa86f8c519fe9764867c1ba473ee1939292fddb2c897885aab732e3bd31d2.svg";
 /// The age coachmark's graphic (`image_sYj23M` in stage-ann/stage-live-controls).
 const COACH_ART: &str = "https://cdn.discordapp.com/assets/content/971d3a140aa11a3830346a83266ea28b2f4e586e9b4f02eed4315538f6a9ebbe.svg";
-/// The age notice of the start modal and its link (`ageVerificationNotice_CWLnwx`, stage-ann/stage-start-modal).
-const AGE_NOTICE: &str = "You must confirm you're an adult to speak on Stages. Confirm age";
-const AGE_LINK: &str = "Confirm age";
 /// `maxLength` of the topic field (module 128347).
 const MAX_TOPIC: usize = 120;
 /// `privacy_level` 2: `GUILD_ONLY`, what the modal starts with.
@@ -192,6 +189,7 @@ fn stage_header(
     audience: usize,
     audience_btn: Option<AnyElement>,
     requests: Option<AnyElement>,
+    chat_btn: AnyElement,
 ) -> gpui::Div {
     div()
         .flex_none()
@@ -262,7 +260,7 @@ fn stage_header(
                 .children(audience_btn)
                 // The requests toggle of module 482877 (`stage_requests`), for someone with Mute Members.
                 .children(requests)
-                .child(icon("voice_view_chat", 24., "--interactive-icon-default")),
+                .child(chat_btn),
         )
 }
 
@@ -327,6 +325,44 @@ impl Root {
             .all(|permission| self.can_in_channel(channel, permission))
     }
 
+    fn stage_chat_button(&self, channel: Id, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.vv.chat_open.contains(&channel);
+        let tip = if open { "Hide Chat" } else { "Open Chat" };
+        let tint = if open {
+            "--interactive-icon-active"
+        } else {
+            "--interactive-icon-default"
+        };
+        self.with_tip(
+            format!("stage-chat-tip-{channel}"),
+            super::tooltip::Tip::text(tip, super::tooltip::Side::Bottom),
+            div()
+                .id("stage-open-chat")
+                .size(px(32.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|style| style.bg(color("--background-mod-subtle")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.vv.chat_open.contains(&channel) {
+                        this.vv.chat_open.remove(&channel);
+                    } else {
+                        this.vv.chat_open.insert(channel);
+                        if !this.stores.messages.contains_key(&channel) {
+                            let _ = this.requests.send(crate::net::Request::LoadMessages { channel });
+                        }
+                        this.rebuild_rows();
+                    }
+                    cx.notify();
+                }))
+                .child(icon("voice_view_chat", 24., tint)),
+            cx,
+        )
+        .into_any_element()
+    }
+
     /// The Stage view: the waiting view over its gradient, or the live/pre-start Stage room.
     /// Module 717965: after clicking "Continue without starting", stays in the Stage room (`is_live = false`) with
     /// event prompts (`394412`) and "Start the Stage" (`859894`) above bottom controls.
@@ -334,7 +370,7 @@ impl Root {
         let Some(channel) = self.current_channel() else {
             return div().into_any_element();
         };
-        match self.stores.stage_instances.get_by_channel(channel.id) {
+        let stage_body = match self.stores.stage_instances.get_by_channel(channel.id) {
             None => {
                 let connected_here = self
                     .call
@@ -358,7 +394,29 @@ impl Root {
                     self.stage_not_connected_card(channel, &topic, cx)
                 }
             }
+        };
+        let chat = self.vv.chat_open.contains(&channel.id);
+        let chat_room = if chat { super::voice_view::CHAT_WIDTH } else { 0. };
+        let mut container = div()
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .bottom_0()
+                    .right(px(chat_room))
+                    .flex()
+                    .child(stage_body),
+            );
+        if chat && let Some(guild) = self.guild {
+            container = container.child(self.voice_chat_panel(guild, channel.id, cx));
         }
+        container.into_any_element()
     }
 
     /// Module 623413 — Not-Connected Stage Channel Card (`_mBjXoo`): shown when viewing a live
@@ -445,6 +503,7 @@ impl Root {
                         audience_count,
                         None,
                         None,
+                        self.stage_chat_button(target, cx),
                     )),
             )
             .child(
@@ -761,6 +820,7 @@ impl Root {
                         audience,
                         None,
                         None,
+                        self.stage_chat_button(target, cx),
                     )),
             )
             .child(
@@ -1183,6 +1243,7 @@ impl Root {
             audience.len(),
             Some(audience_btn),
             requests,
+            self.stage_chat_button(target, cx),
         );
         let round = |id: &'static str, glyph: &'static str| {
             div()
@@ -2127,17 +2188,31 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-strong"))
-                    .child(gpui::StyledText::new(AGE_NOTICE).with_highlights([(
-                        AGE_NOTICE.len() - AGE_LINK.len()..AGE_NOTICE.len(),
-                        gpui::HighlightStyle {
-                            underline: Some(gpui::UnderlineStyle {
-                                thickness: px(1.),
-                                color: None,
-                                wavy: false,
-                            }),
-                            ..Default::default()
-                        },
-                    )])),
+                    .child({
+                        let runs = dc_intl::format_runs("edpbxy", &[]);
+                        let mut notice = String::new();
+                        let mut highlight = None;
+                        for (part, tag) in runs {
+                            let start = notice.len();
+                            notice.push_str(&part);
+                            if tag.as_deref() == Some("hook") {
+                                highlight = Some(start..notice.len());
+                            }
+                        }
+                        gpui::StyledText::new(notice).with_highlights(highlight.map(|range| {
+                            (
+                                range,
+                                gpui::HighlightStyle {
+                                    underline: Some(gpui::UnderlineStyle {
+                                        thickness: px(1.),
+                                        color: None,
+                                        wavy: false,
+                                    }),
+                                    ..Default::default()
+                                },
+                            )
+                        }))
+                    }),
             );
         // `blockedUsersContainer_CWLnwx` (module 128347): for a Stage not live yet with blocked or ignored people in it,
         // the notice of module 918192.

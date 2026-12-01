@@ -407,12 +407,19 @@ impl Root {
     ) -> AnyElement {
         let dragging = self.rail_folders.drag == Some((id, folder));
         let guild = (!folder).then(|| self.stores.guild(id)).flatten();
+        let image = (!folder)
+            .then(|| self.images.get(&format!("guild:{id}")).cloned())
+            .flatten();
+        if image.is_none()
+            && let Some(hash) = guild.and_then(|guild| guild.icon.as_deref())
+        {
+            self.images
+                .want(format!("guild:{id}"), super::guild_icon_url(id, hash));
+        }
         let drag = RailDrag {
             id,
             folder,
-            image: (!folder)
-                .then(|| self.images.get(&format!("guild:{id}")).cloned())
-                .flatten(),
+            image,
             label: guild
                 .map(|guild| guild.acronym())
                 .unwrap_or_default()
@@ -526,17 +533,23 @@ impl Root {
                             .map_corner(corner, outer),
                     )
                     .into_any_element(),
-                None => tile
-                    .bg(color("--background-base-lower"))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    // `.acronym_qqAqr1` at the mini size: 10px over a 20px line.
-                    .text_size(px(10.))
-                    .line_height(px(20.))
-                    .text_color(color("--text-default"))
-                    .child(guild.acronym())
-                    .into_any_element(),
+                None => {
+                    if let Some(hash) = guild.icon.as_deref() {
+                        self.images
+                            .want(format!("guild:{id}"), super::guild_icon_url(id, hash));
+                    }
+                    tile
+                        .bg(color("--background-base-lower"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        // `.acronym_qqAqr1` at the mini size: 10px over a 20px line.
+                        .text_size(px(10.))
+                        .line_height(px(20.))
+                        .text_color(color("--text-default"))
+                        .child(guild.acronym())
+                        .into_any_element()
+                }
             },
             // An unknown server: the red error tile (`folderPreviewGuildIconError`).
             None => tile
@@ -834,6 +847,10 @@ impl Root {
             None,
         )
         .map(|badge| badge.right(px(10.)));
+        let upper_badge = (!expanded)
+            .then(|| super::unread_dms::guild_media_badge(self.folder_media_state(&folder.guilds)))
+            .flatten()
+            .map(|(glyph, bg)| super::unread_dms::render_rail_upper_badge(glyph, bg, 10.));
         div()
             .relative()
             .w(px(WIDTH))
@@ -850,6 +867,7 @@ impl Root {
                 cx,
             ))
             .children(badge)
+            .children(upper_badge)
             .into_any_element()
     }
 

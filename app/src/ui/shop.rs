@@ -6,6 +6,7 @@
 pub(crate) mod art_cache;
 mod browse;
 pub(in crate::ui) mod cards;
+pub(crate) mod checkout;
 pub(crate) mod checkout_review;
 pub(in crate::ui) mod collections;
 pub(super) mod data;
@@ -113,6 +114,7 @@ pub(super) struct State {
     pub shelves: HashMap<String, ScrollHandle>,
     pub notice: Option<String>,
     pub checkout: Option<modal::Checkout>,
+    pub(crate) fiat_checkout: Option<checkout::FiatCheckout>,
     /// The sort of the "Find your style" feed, its select being open, and how many times Shuffle was pressed.
     /// The feed's chosen sort; `None` is the block's default ("For You" when it has recommendations).
     pub feed_sort: Option<Sort>,
@@ -420,6 +422,10 @@ impl Root {
             self.shop_order_fetched(key, &body, cx);
             return;
         }
+        if key.starts_with("shop:checkout:") {
+            self.shop_checkout_fetched(key, &body, cx);
+            return;
+        }
         if body["fetch_failed"] == true {
             // A failed batch may be asked for again.
             self.shop.sku_batches.remove(key);
@@ -577,7 +583,7 @@ impl Root {
     }
 
     /// The wishlist an answer carries: its id, its skus, and the products behind them.
-    fn shop_take_wishlist(&mut self, list: &serde_json::Value) {
+    pub(super) fn shop_take_wishlist(&mut self, list: &serde_json::Value) {
         if let Some(id) = list["id"].as_str() {
             self.shop.wishlist_id = Some(id.to_owned());
         }
@@ -731,7 +737,7 @@ impl Root {
             style.caret = super::hsla("--input-text-default");
             style.placeholder = super::hsla("--input-placeholder-text-default");
             let mut editor = Editor::new(style, cx);
-            editor.set_placeholder("Search the Shop".into());
+            editor.set_placeholder(dc_intl::tr("Search the Shop").into());
             editor.set_reports_all_edits(true);
             editor
         });
@@ -1131,14 +1137,20 @@ impl Root {
         for option in &visible {
             nav = nav.child(self.shop_nav_item(
                 option.id,
-                option.label,
+                dc_intl::tr(option.label),
                 option.tab.is_some_and(|tab| tab == self.shop.tab),
                 option.menu,
                 cx,
             ));
         }
         if !overflow.is_empty() {
-            nav = nav.child(self.shop_nav_item("more", "More", false, Some(Menu::More), cx));
+            nav = nav.child(self.shop_nav_item(
+                "more",
+                dc_intl::tr("More"),
+                false,
+                Some(Menu::More),
+                cx,
+            ));
         }
         let search = self.shop_search_field(window, cx);
         let wishlist = self.shop_wishlist_button(cx);
@@ -1505,7 +1517,11 @@ impl Root {
             .into_iter()
             .map(|(label, icon_url, beta, tab, game)| {
                 let art = icon_url.and_then(|url| self.shop_img_box(&url, 32., 32.));
-                let shown = label.clone();
+                let shown = if game.is_some() {
+                    label.clone()
+                } else {
+                    dc_intl::tr(&label).to_owned()
+                };
                 div()
                     .id(SharedString::from(format!("shop-menu-{label}")))
                     .h(px(34.))
@@ -1646,8 +1662,10 @@ impl Root {
                                 .gap(px(8.))
                                 .child(icon("shop_orb_18", 20., "--text-strong"))
                                 .child(
-                                    text(16., 20., 600., "--text-strong")
-                                        .child(format!("{amount} Orbs")),
+                                    text(16., 20., 600., "--text-strong").child(dc_intl::format(
+                                        "UDwsvL",
+                                        &[("orbsCount", amount.to_string().into())],
+                                    )),
                                 ),
                         )
                         .child(
@@ -1669,7 +1687,10 @@ impl Root {
                                     this.shop.menu_open = None;
                                     this.open_quests(cx);
                                 }))
-                                .child(text(14., 18., 500., "--white").child("Open Quest Home")),
+                                .child(
+                                    text(14., 18., 500., "--white")
+                                        .child(dc_intl::tr("Open Quest Home")),
+                                ),
                         ),
                 ),
         )

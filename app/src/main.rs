@@ -6,6 +6,7 @@
 mod autostart;
 #[cfg(target_os = "macos")]
 mod avif;
+mod bidi;
 mod branding;
 mod clipboard_image;
 #[cfg(any(windows, target_os = "macos"))]

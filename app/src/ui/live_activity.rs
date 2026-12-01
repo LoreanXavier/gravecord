@@ -43,7 +43,16 @@ fn component(value: &str) -> String {
 }
 
 pub(super) fn millis(value: &Value) -> Option<i64> {
-    value.as_i64().or_else(|| value.as_str()?.parse().ok())
+    let raw = value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|f| f as i64))
+        .or_else(|| value.as_str()?.parse::<i64>().ok())
+        .or_else(|| value.as_str()?.parse::<f64>().ok().map(|f| f as i64))?;
+    Some(if (1_000_000_000..10_000_000_000).contains(&raw) {
+        raw * 1000
+    } else {
+        raw
+    })
 }
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value[key].as_str().filter(|s| !s.is_empty())
@@ -321,8 +330,8 @@ impl Root {
         if let Some(profile) = &self.full_profile {
             users.push(profile.user);
         }
-        // The editor is your own full profile (module 927071 in editing mode): its Activity tab shows your cards.
-        if self.profile_editor.is_some()
+        // The editor and bottom-left account popout show your own Activity cards too.
+        if (self.profile_editor.is_some() || self.status_popout.is_some())
             && let Some(me) = self.stores.current_user.as_ref()
         {
             users.push(me.id);
@@ -458,6 +467,7 @@ impl Root {
                             let has_overlay = this.profile.is_some()
                                 || this.full_profile.is_some()
                                 || this.profile_editor.is_some()
+                                || this.status_popout.is_some()
                                 || this.voice_popout_user().is_some();
                             if has_overlay {
                                 cx.notify();
@@ -656,16 +666,25 @@ impl Root {
             return Vec::new();
         };
         let bot = self.stores.users.get(&user).is_some_and(|u| u.bot);
-        let palette = self.profile_palette(user, self.guild, surface == Surface::Sidebar);
+        let guild = if surface == Surface::Popout
+            && self.status_popout.is_some()
+            && self.profile.is_none()
+            && self
+                .stores
+                .current_user
+                .as_ref()
+                .is_some_and(|me| me.id == user)
+        {
+            None
+        } else {
+            self.guild
+        };
+        let palette = self.profile_palette(user, guild, surface == Surface::Sidebar);
         let profile_theme = palette
             .theme
             .as_ref()
             .map_or_else(super::theme, |theme| theme.tokens);
-        let card_background = if self.dm_palette(user).themed {
-            color("--background-mod-normal")
-        } else {
-            color("--user-profile-overlay-background")
-        };
+        let card_background = palette.token("--user-profile-overlay-background");
         let now = chrono::Utc::now().timestamp_millis();
         let activities = presence.visible_activities();
         let stacked = pick.is_none() && !large && activities.len() > 1;
@@ -699,8 +718,13 @@ impl Root {
                 let has_large = asset_url(activity, "large_image").is_some()
                     || application.and_then(|app| field(app, "icon")).is_some();
                 let art = asset_url(activity, "large_image")
-                    .and_then(|url| self.images.get(&url))
-                    .cloned()
+                    .and_then(|url| {
+                        let cached = self.images.get(&url).cloned();
+                        if cached.is_none() {
+                            self.want_image(url.clone(), url, cx);
+                        }
+                        cached
+                    })
                     .or_else(|| {
                         app_id.and_then(|id| self.images.get(&format!("app-icon:{id}")).cloned())
                     })
@@ -722,8 +746,13 @@ impl Root {
                 // 325158 `b`: a Crunchyroll activity's small image is not drawn.
                 let small = asset_url(activity, "small_image")
                     .filter(|_| !platform_presence::is_crunchyroll(activity))
-                    .and_then(|url| self.images.get(&url))
-                    .cloned();
+                    .and_then(|url| {
+                        let cached = self.images.get(&url).cloned();
+                        if cached.is_none() {
+                            self.want_image(url.clone(), url, cx);
+                        }
+                        cached
+                    });
                 let kind = activity["type"].as_u64().unwrap_or(0);
                 let spotify = dc_state::now_playing::is_spotify(activity);
                 let missing_spotify_art = spotify && asset_url(activity, "large_image").is_none();
@@ -818,8 +847,11 @@ impl Root {
                         div()
                             .flex()
                             .flex_col()
+                            .min_w(px(0.))
                             .child(
                                 div()
+                                    .min_w(px(0.))
+                                    .truncate()
                                     .text_size(px(14.))
                                     .line_height(px(18.))
                                     .font_weight(FontWeight(600.))
@@ -844,16 +876,20 @@ impl Root {
                         .is_some_and(|entry| entry.first_time());
                 let mut new_player_badge = new_player.then(|| {
                     div()
+                        .min_w(px(0.))
+                        .max_w_full()
                         .flex()
                         .items_center()
                         .gap(px(4.))
                         .child(icon("activity_new_player", 12., "--text-subtle"))
                         .child(
                             div()
+                                .min_w(px(0.))
+                                .truncate()
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(color("--text-subtle"))
-                                .child("New Player"),
+                                .child(dc_intl::t("keY6mW")),
                         )
                 });
                 // `cy` of module 78871 (282197 `A` puts it first for a game): the party's size behind the group glyph.
@@ -862,12 +898,16 @@ impl Root {
                     .flatten()
                     .map(|text| {
                         div()
+                            .min_w(px(0.))
+                            .max_w_full()
                             .flex()
                             .items_center()
                             .gap(px(4.))
                             .child(icon("activity_party", 12., "--text-subtle"))
                             .child(
                                 div()
+                                    .min_w(px(0.))
+                                    .truncate()
                                     .text_size(px(12.))
                                     .line_height(px(16.))
                                     .text_color(color("--text-subtle"))
@@ -877,6 +917,8 @@ impl Root {
                 if duration.is_none() && (party_chip.is_some() || new_player_badge.is_some()) {
                     details = details.child(
                         div()
+                            .min_w(px(0.))
+                            .max_w_full()
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -888,6 +930,8 @@ impl Root {
                 if let Some(duration) = duration {
                     details = details.child(
                         div()
+                            .min_w(px(0.))
+                            .max_w_full()
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -1099,7 +1143,7 @@ impl Root {
                                 .gap(px(4.))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.follow_link(&url, "Connect Account", cx)
+                                    this.follow_link(&url, dc_intl::t("sbdnpw"), cx)
                                 }))
                                 .child(icon("game_controller_link", 16., "--text-strong"))
                                 .child(
@@ -1359,7 +1403,10 @@ impl Root {
                             .into_any_element(),
                     );
                 }
-                if spotify && !own && activity["flags"].as_u64().unwrap_or_default() & 48 != 0 {
+                if spotify
+                    && (!own || super::plugin_hooks::equi_tweaks::show_your_own_activity_buttons())
+                    && activity["flags"].as_u64().unwrap_or_default() & 48 != 0
+                {
                     actions = Some(self.spotify_buttons(user, activity, surface, &palette, cx));
                 }
                 if bare {
@@ -1374,6 +1421,7 @@ impl Root {
                         "live-activity-{user}-{index}-{large}"
                     )))
                     .when(index == 0, |this| this.parity("live-activity-card"))
+                    .overflow_hidden()
                     .p(px(if large { 12. } else { 8. }))
                     .rounded(px(if large { 12. } else { 8. }))
                     .bg(card_background)

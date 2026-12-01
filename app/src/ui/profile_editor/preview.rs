@@ -262,11 +262,55 @@ impl Root {
             });
         let palette = self.profile_editor_palette();
         let upsell = self.profile_editor_upsell_shown();
+        let is_main_profile = self
+            .profile_editor
+            .as_ref()
+            .is_some_and(|open| open.guild.is_none());
         let badge_pill = if nitro {
             None
         } else {
             self.badge_pill("profile-editor", user.id, &palette, cx)
         };
+        let badge_edit_trigger = (!nitro && is_main_profile).then(|| {
+            let hover_bg = palette.pill_background(true);
+            let target = div()
+                .id("profile-editor-badge-edit")
+                .relative()
+                .size(px(24.))
+                .rounded_full()
+                .bg(palette.pill_background(false))
+                .hover(move |s| s.bg(hover_bg))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(self.anchor_probe("profile-editor-badge-edit"))
+                .child(tinted_icon(
+                    "pm_edit",
+                    14.,
+                    palette.token("--interactive-text-default"),
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.seed_badge_customization();
+                    if let Some(open) = this.profile_editor.as_mut() {
+                        open.badge_customize_open = !open.badge_customize_open;
+                        open.avatar_menu_open = false;
+                        open.banner_color = None;
+                        open.tag_select_open = false;
+                    }
+                    cx.notify();
+                }));
+            self.with_tip(
+                "profile-editor-badge-edit-tip",
+                super::super::tooltip::Tip::text(
+                    dc_intl::t!("PXIyjF"),
+                    super::super::tooltip::Side::Top,
+                ),
+                target,
+                cx,
+            )
+            .into_any_element()
+        });
         let server_tag = if nitro {
             None
         } else {
@@ -508,78 +552,123 @@ impl Root {
                     cx.notify();
                 }))
                 .when(menu_open, |el| {
-                    // `B` of module 641318: Avatar Actions popout menu (`ldIeAd`, `4OynCD`, `BVcYCx`).
+                    // `B` of module 641318 in a `Popout` (module 265872: `position` right, `align` top, `spacing` 8):
+                    // deferred so that the card's fields draw under it and cannot take its clicks.
                     el.child(
-                        div()
-                            .id("profile-editor-avatar-actions-menu")
-                            .aria_label(dc_intl::t("ldIeAd"))
-                            .occlude()
-                            .absolute()
-                            .left(px(0.))
-                            .top(px(ring + 6.))
-                            .w(px(188.))
-                            .p(px(6.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(color("--border-subtle"))
-                            .bg(color("--background-surface-higher"))
-                            .shadow(vec![gpui::BoxShadow {
-                                color: gpui::hsla(0., 0., 0., 0.28),
-                                offset: gpui::point(px(0.), px(8.)),
-                                blur_radius: px(16.),
-                                spread_radius: px(0.),
-                                inset: false,
-                            }])
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .id("profile-editor-menu-change-avatar")
-                                    .px(px(10.))
-                                    .py(px(8.))
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(color("--background-mod-subtle")))
-                                    .text_size(px(14.))
-                                    .text_color(color("--text-strong"))
-                                    .child(dc_intl::t("4OynCD"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(open) = this.profile_editor.as_mut() {
-                                            open.avatar_menu_open = false;
-                                        }
-                                        this.profile_editor_pick_image(
-                                            super::upload::Target::Avatar,
-                                            cx,
-                                        );
-                                    })),
+                        div().absolute().left(px(0.)).top(px(0.)).child(
+                            gpui::deferred(
+                                gpui::anchored()
+                                    .anchor(gpui::Anchor::TopLeft)
+                                    .offset(gpui::point(px(ring + 8.), px(0.)))
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(
+                                        div()
+                                            .id("profile-editor-avatar-actions-menu")
+                                            .aria_label(dc_intl::t("ldIeAd"))
+                                            .occlude()
+                                            .w(px(188.))
+                                            .p(px(6.))
+                                            .rounded(px(8.))
+                                            .border_1()
+                                            .border_color(color("--border-subtle"))
+                                            .bg(color("--background-surface-higher"))
+                                            .shadow(vec![gpui::BoxShadow {
+                                                color: gpui::hsla(0., 0., 0., 0.28),
+                                                offset: gpui::point(px(0.), px(8.)),
+                                                blur_radius: px(16.),
+                                                spread_radius: px(0.),
+                                                inset: false,
+                                            }])
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .on_click(|_, _, cx| cx.stop_propagation())
+                                            .child(
+                                                div()
+                                                    .id("profile-editor-menu-change-avatar")
+                                                    .px(px(10.))
+                                                    .py(px(8.))
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(color("--background-mod-subtle"))
+                                                    })
+                                                    .text_size(px(14.))
+                                                    .text_color(color("--text-strong"))
+                                                    .child(dc_intl::t("4OynCD"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(open) =
+                                                            this.profile_editor.as_mut()
+                                                        {
+                                                            open.avatar_menu_open = false;
+                                                        }
+                                                        this.profile_editor_pick_image(
+                                                            super::upload::Target::Avatar,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("profile-editor-menu-change-decoration")
+                                                    .px(px(10.))
+                                                    .py(px(8.))
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(color("--background-mod-subtle"))
+                                                    })
+                                                    .text_size(px(14.))
+                                                    .text_color(color("--text-strong"))
+                                                    .child(dc_intl::t("BVcYCx"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(open) =
+                                                            this.profile_editor.as_mut()
+                                                        {
+                                                            open.avatar_menu_open = false;
+                                                        }
+                                                        this.profile_editor_pick(
+                                                            super::Kind::Decoration,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .id("profile-editor-menu-change-decoration")
-                                    .px(px(10.))
-                                    .py(px(8.))
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(color("--background-mod-subtle")))
-                                    .text_size(px(14.))
-                                    .text_color(color("--text-strong"))
-                                    .child(dc_intl::t("BVcYCx"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(open) = this.profile_editor.as_mut() {
-                                            open.avatar_menu_open = false;
-                                        }
-                                        this.profile_editor_pick(super::Kind::Decoration, cx);
-                                    })),
-                            ),
+                            .with_priority(3),
+                        ),
                     )
                 })
                 .into_any_element()
         };
         // The status bubble (`e0.A` with the prompt of module 645507): grows automatically when text wraps inside `bubble_width`.
         let bubble_width = (width - bubble_left - 20.).clamp(120., 180.);
+        // A custom status already set shows in the bubble; without one it is the add button with the prompt, and
+        // either opens the "Set your status" modal over the editor (`eR` of module 680581).
+        let custom = self
+            .stores
+            .status_state()
+            .and_then(|state| state.custom)
+            .filter(|custom| {
+                !custom.text.is_empty() || custom.emoji_id != 0 || !custom.emoji_name.is_empty()
+            });
+        let custom_is_empty = custom.is_none();
+        let bubble_emoji = custom.as_ref().and_then(|custom| {
+            let id = (custom.emoji_id != 0).then(|| custom.emoji_id.to_string());
+            (!custom.emoji_name.is_empty() || id.is_some())
+                .then(|| {
+                    self.status_emoji(
+                        id.as_deref(),
+                        Some(custom.emoji_name.as_str()),
+                        false,
+                        16.,
+                        cx,
+                    )
+                })
+                .flatten()
+        });
         let bubble = div()
+            .id("profile-editor-status-bubble")
             .absolute()
             .left(px(bubble_left))
             .top(px(132.))
@@ -592,22 +681,35 @@ impl Root {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(
-                gpui::svg()
-                    .path("icons/status_add.svg")
-                    .size(px(16.))
-                    .text_color(palette.token("--icon-subtle")),
-            )
+            .cursor_pointer()
+            .when(custom.is_none(), |this| {
+                this.child(
+                    gpui::svg()
+                        .path("icons/status_add.svg")
+                        .size(px(16.))
+                        .text_color(palette.token("--icon-subtle")),
+                )
+            })
+            .children(bubble_emoji.map(|art| div().flex_none().child(art)))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .italic()
                     .text_size(px(14.))
                     .line_height(px(18.))
-                    .text_color(palette.token("--text-muted"))
-                    .child(dc_intl::tr(prompt)),
-            );
+                    .map(|this| match &custom {
+                        Some(custom) => this
+                            .text_color(palette.token("--text-default"))
+                            .child(custom.text.clone()),
+                        None => this
+                            .italic()
+                            .text_color(palette.token("--text-muted"))
+                            .child(dc_intl::tr(prompt)),
+                    }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_custom_status_with(custom_is_empty.then_some(prompt), window, cx);
+            }));
 
         let name_row = if styled_name {
             div()
@@ -624,37 +726,43 @@ impl Root {
         } else {
             div().h(px(32.)).child(name)
         };
-        // `usernameAndPronounsRow_C2XpHA` (9.33px apart, wrapping 4px apart): the handle and the pronouns, the server
-        // tag select (`uP`) and the badges (`eW.A`).
+        // `usernameAndPronounsRow_C2XpHA.hasPronouns_C2XpHA` (6px apart, wrapping 4px apart): the handle, `dotSpacer`
+        // (4px, 1px aside), the pronouns field that hugs its text (`hugContents_CJLDJI`: 5px of padding, `-5px`
+        // margin), the server tag select (`uP`) and the badges (`eW.A`).
+        let pronouns_width = pronouns.read(cx).hugged_width(window).ceil();
         let handle_row = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(9.33))
+            .gap_x(px(6.))
             .gap_y(px(4.))
             .when(!nitro, |this| this.min_h(px(24.)).mt(px(3.)))
+            .child(tinted_text(
+                username,
+                14.,
+                18.,
+                400.,
+                palette.token("--text-strong"),
+            ))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(tinted_text(
-                        username,
-                        14.,
-                        18.,
-                        400.,
-                        palette.token("--text-strong"),
-                    ))
-                    .child(
-                        div()
-                            .size(px(4.))
-                            .rounded_full()
-                            .bg(palette.token("--text-default")),
-                    )
-                    .child(div().min_w(px(80.)).child(pronouns)),
+                    .size(px(4.))
+                    .mx(px(1.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(palette.token("--text-default")),
+            )
+            .child(
+                div()
+                    .w(pronouns_width + px(10.))
+                    .max_w_full()
+                    .mx(px(-5.))
+                    .px(px(5.))
+                    .child(pronouns),
             )
             .children(server_tag)
-            .children(badge_pill);
+            .children(badge_pill)
+            .children(badge_edit_trigger);
         let buttons = div()
             .flex()
             .gap(px(8.))
@@ -707,7 +815,7 @@ impl Root {
                     div()
                         .flex()
                         .child(div().flex_1().child(tinted_text(
-                            "Amp up your profile",
+                            dc_intl::tr("Amp up your profile"),
                             14.,
                             18.,
                             400.,
@@ -756,7 +864,7 @@ impl Root {
                                     sec_fg,
                                 ))
                                 .child(tinted_text(
-                                    if premium { "View Perks" } else { "Get Nitro" },
+                                    dc_intl::tr(if premium { "View Perks" } else { "Get Nitro" }),
                                     14.,
                                     18.,
                                     500.,
@@ -788,7 +896,13 @@ impl Root {
                                 .gap(px(4.))
                                 .cursor_pointer()
                                 .child(tinted_icon("shop", 16., sec_fg))
-                                .child(tinted_text("Shop", 14., 18., 500., sec_fg))
+                                .child(tinted_text(
+                                    dc_intl::tr("Shop"),
+                                    14.,
+                                    18.,
+                                    500.,
+                                    sec_fg,
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.profile_editor = None;
                                     this.close_settings(cx);
@@ -799,7 +913,7 @@ impl Root {
         });
         let bio_section = if !nitro {
             Some(
-                section("Bio", &palette)
+                section(dc_intl::tr("Bio"), &palette)
                     .child(div().ml(px(-7.)).px(px(7.)).child(bio))
                     .into_any_element(),
             )
@@ -820,12 +934,12 @@ impl Root {
                 },
                 cx,
             )
-            .map(|el| section("Bio", &palette).child(el).into_any_element())
+            .map(|el| section(dc_intl::tr("Bio"), &palette).child(el).into_any_element())
         };
         let connections = (!nitro).then(|| {
             let muted = palette.token("--text-muted");
             // Module 927071: the button opens the Add Connection grid (`tQ`).
-            section("Connections", &palette).child(
+            section(dc_intl::tr("Connections"), &palette).child(
                 div()
                     .id("profile-editor-add-connection")
                     .cursor_pointer()
@@ -833,7 +947,7 @@ impl Root {
                     .items_center()
                     .gap(px(2.))
                     .child(tinted_icon("plus_small", 18., muted))
-                    .child(tinted_text("Add Connection", 12., 16., 500., muted))
+                    .child(tinted_text(dc_intl::tr("Add Connection"), 12., 16., 500., muted))
                     .on_click(cx.listener(|this, _, _, cx| this.open_add_connection(cx))),
             )
         });
@@ -863,7 +977,7 @@ impl Root {
             .child(div().mt(px(if nitro { 2. } else { 4. })).child(buttons))
             .children(upsell_card)
             .children(bio_section)
-            .child(section("Member Since", &palette).child(tinted_text(
+            .child(section(dc_intl::tr("Member Since"), &palette).child(tinted_text(
                 since,
                 14.,
                 18.,
@@ -872,9 +986,9 @@ impl Root {
             )))
             .children(connections)
             .child(
-                section("Note (only visible to you)", &palette).child(
+                section(dc_intl::tr("Note (only visible to you)"), &palette).child(
                     tinted_text(
-                        "Click to add a note",
+                        dc_intl::tr("Click to add a note"),
                         14.,
                         18.,
                         400.,
@@ -1058,6 +1172,7 @@ impl Root {
         if tag.is_none() && !any_tag_server {
             return None;
         }
+        let tag_guild_id = tag.as_ref().map(|tag| tag.guild_id);
         let placeholder = tag.is_none();
         let editable = open.guild.is_none();
         let expanded = open.tag_select_open && editable;
@@ -1111,6 +1226,21 @@ impl Root {
                         }
                         this.profile_editor_request_tag_art();
                         cx.notify();
+                    }))
+            })
+            .when(!editable && tag_guild_id.is_some(), |this| {
+                let guild = tag_guild_id.expect("checked");
+                this.hover(move |style| style.bg(pill_hover))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let anchor = this
+                            .tip_anchors
+                            .borrow()
+                            .get("profile-editor-server-tag")
+                            .copied();
+                        if let Some(anchor) = anchor {
+                            this.open_guild_tag_popout(guild, anchor, cx);
+                        }
                     }))
             })
             .flex()
@@ -1363,11 +1493,13 @@ impl Root {
         let saving = open.saving;
         let save_error = (!nitro).then(|| open.error.clone()).flatten();
         let message: SharedString = if nitro {
-            SharedString::from("You're previewing what your profile could look like with Nitro")
+            SharedString::from(dc_intl::tr(
+                "You're previewing what your profile could look like with Nitro",
+            ))
         } else if let Some(err) = save_error.as_ref() {
             SharedString::from(err.clone())
         } else {
-            SharedString::from("Careful — you have unsaved changes!")
+            SharedString::from(dc_intl::tr("Careful — you have unsaved changes!"))
         };
         let message_token = if save_error.is_some() {
             "--text-feedback-critical"
@@ -1389,7 +1521,7 @@ impl Root {
                         .items_center()
                         .cursor_pointer()
                         .child(text(
-                            "Exit Preview",
+                            dc_intl::tr("Exit Preview"),
                             14.,
                             18.,
                             500.,
@@ -1415,7 +1547,7 @@ impl Root {
                         .gap(px(4.))
                         .cursor_pointer()
                         .child(icon("settings_nitro", 16., "--black-500"))
-                        .child(text("Get Nitro", 14., 18., 500., "--black-500"))
+                        .child(text(dc_intl::tr("Get Nitro"), 14., 18., 500., "--black-500"))
                         .on_click(cx.listener(|this, _, _, cx| this.open_nitro(cx))),
                 )
         } else {
@@ -1430,7 +1562,7 @@ impl Root {
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .child(text("Reset", 14., 18., 500., "--text-strong"))
+                        .child(text(dc_intl::tr("Reset"), 14., 18., 500., "--text-strong"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.profile_editor_reset(cx);
                         })),
@@ -1447,7 +1579,7 @@ impl Root {
                         .items_center()
                         .cursor_pointer()
                         .child(text(
-                            "Save Changes",
+                            dc_intl::tr("Save Changes"),
                             14.,
                             18.,
                             500.,
@@ -1504,6 +1636,7 @@ impl Root {
             open.picker = None;
             open.banner_color = None;
             open.tag_select_open = false;
+            open.badge_customize_open = false;
             open.game_picker = None;
             open.widget_modal = None;
             open.widget_confirm_remove = None;
@@ -1516,6 +1649,9 @@ impl Root {
             pronouns.update(cx, |editor, _| editor.set_text(&saved_pronouns));
             bio.update(cx, |editor, _| editor.set_text(&saved_bio));
         }
+        self.context.badge_display_order.clear();
+        self.context.badge_hidden_badges.clear();
+        self.better_image_editor_profile_discarded();
         cx.notify();
     }
 }
@@ -1556,7 +1692,7 @@ const PROMPTS: [&str; 31] = [
 ];
 
 /// `Math.floor(Math.random() * list.length)` of module 645507, from the clock's nanoseconds.
-pub(super) fn random_prompt() -> &'static str {
+pub(in crate::ui) fn random_prompt() -> &'static str {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.subsec_nanos());

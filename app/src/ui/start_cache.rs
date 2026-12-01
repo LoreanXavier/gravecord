@@ -934,6 +934,10 @@ fn read_pictures_within(pictures: &[(String, String)], budget: usize) -> Vec<(St
     let mut total = 0;
     let mut out = Vec::new();
     for (key, url) in pictures {
+        // Raw Lottie JSON needs the sticker poster worker before it can be mounted as an image.
+        if crate::net::is_lottie_still(key, url) {
+            continue;
+        }
         let bytes = if kept_for_the_start(key) {
             read_start_picture(key)
         } else {
@@ -1435,6 +1439,7 @@ impl Root {
                     nick,
                     roles,
                     status,
+                    premium_since,
                 } => {
                     let mut member = self
                         .stores
@@ -1445,6 +1450,9 @@ impl Root {
                     member["user"] = user.to_cache_value();
                     member["nick"] = json!(nick);
                     member["roles"] = roles.iter().map(|role| json!(role.to_string())).collect();
+                    if let Some(since) = premium_since.as_deref() {
+                        member["premium_since"] = json!(since);
+                    }
                     let presence = self.stores.presence.get(user.id, Some(guild));
                     member["presence"] = json!({
                         "user": {"id": user.id.to_string()},

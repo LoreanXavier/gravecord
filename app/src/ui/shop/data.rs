@@ -60,7 +60,13 @@ pub const KIND_PROFILE_EFFECT: i64 = 1;
 pub const KIND_NAMEPLATE: i64 = 2;
 pub const KIND_PROFILE_FRAME: i64 = 3;
 pub const KIND_BUNDLE: i64 = 1000;
+pub const KIND_VARIANTS_GROUP: i64 = 2000;
 pub const KIND_EXTERNAL: i64 = 3000;
+
+/// Animated Shop item URL (`/animated`) matching `item_static`.
+pub(super) fn item_animated(id: &str) -> String {
+    format!("https://cdn.discordapp.com/media/v1/collectibles-shop/{id}/animated")
+}
 
 /// External skus with their own art (`EXTERNAL_FRACTIONAL_NITRO` coins and `EXTERNAL_ORB_BADGE`).
 pub const NITRO_3_DAY: &str = "1333912750274904064";
@@ -137,6 +143,13 @@ pub struct ProductVariant {
     /// CSS color string (e.g. `"#ff6b9d"` or `"5865f2"`) painted inside the circular swatch.
     pub variant_value: String,
     pub purchased: bool,
+    pub kind: i64,
+    pub name: String,
+    pub items: Vec<Item>,
+    pub prices: Vec<(String, Vec<Price>)>,
+    pub fg_static: Option<String>,
+    pub fg_animated: Option<String>,
+    pub bg_static: Option<String>,
 }
 
 /// Parses a `#RRGGBB` / `RRGGBB` swatch color string to `0xRRGGBB`, falling back to Blurple.
@@ -182,13 +195,7 @@ pub enum DiscountSource {
     ThirdParty,
 }
 
-/// One product as the storefront and `/collectibles-products` return it (`fromServer` of module 623373):
-/// `{sku_id, name, summary, type, premium_type, category_sku_id, prices{<type>:{country_prices:{prices:[{amount,
-/// currency, exponent}]}}}, preview_assets{fg_static, bg_static, fg_video}, items[{type, sku_id, asset, label}],
-/// bundled_products[...], is_first_party, styles{background_colors, button_colors}}`.
-pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
-    let sku_id = value["sku_id"].as_str()?.to_owned();
-    let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+fn parse_prices_map(value: &serde_json::Value) -> Vec<(String, Vec<Price>)> {
     let mut prices: Vec<(String, Vec<Price>)> = value["prices"]
         .as_object()
         .map(|map| {
@@ -216,6 +223,42 @@ pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
         })
         .unwrap_or_default();
     prices.sort_by(|a, b| a.0.cmp(&b.0));
+    prices
+}
+
+fn parse_items_list(value: &serde_json::Value) -> Vec<Item> {
+    value["items"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|item| Item {
+                    kind: item["type"].as_i64().unwrap_or(-1),
+                    sku_id: item["sku_id"].as_str().unwrap_or_default().to_owned(),
+                    asset: item["asset"].as_str().unwrap_or_default().to_owned(),
+                    label: item["label"].as_str().unwrap_or_default().to_owned(),
+                    thumbnail: item["thumbnailPreviewSrc"].as_str().map(str::to_owned),
+                    layers: item["layers"]
+                        .as_array()
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|layer| layer["id"].as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One product as the storefront and `/collectibles-products` return it (`fromServer` of module 623373):
+/// `{sku_id, name, summary, type, premium_type, category_sku_id, prices{<type>:{country_prices:{prices:[{amount,
+/// currency, exponent}]}}}, preview_assets{fg_static, bg_static, fg_video}, items[{type, sku_id, asset, label}],
+/// bundled_products[...], is_first_party, styles{background_colors, button_colors}}`.
+pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
+    let sku_id = value["sku_id"].as_str()?.to_owned();
+    let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+    let prices = parse_prices_map(value);
     let colors = |key: &str| -> Vec<u32> {
         value["styles"][key]
             .as_array()
@@ -245,28 +288,7 @@ pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
         bg_static: value["preview_assets"]["bg_static"]
             .as_str()
             .map(str::to_owned),
-        items: value["items"]
-            .as_array()
-            .map(|list| {
-                list.iter()
-                    .map(|item| Item {
-                        kind: item["type"].as_i64().unwrap_or(-1),
-                        sku_id: item["sku_id"].as_str().unwrap_or_default().to_owned(),
-                        asset: item["asset"].as_str().unwrap_or_default().to_owned(),
-                        label: item["label"].as_str().unwrap_or_default().to_owned(),
-                        thumbnail: item["thumbnailPreviewSrc"].as_str().map(str::to_owned),
-                        layers: item["layers"]
-                            .as_array()
-                            .map(|list| {
-                                list.iter()
-                                    .filter_map(|layer| layer["id"].as_str().map(str::to_owned))
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        items: parse_items_list(value),
         bundled: value["bundled_products"]
             .as_array()
             .map(|list| list.iter().filter_map(parse_product).collect())
@@ -296,6 +318,19 @@ pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
                                 .unwrap_or_default()
                                 .to_owned(),
                             purchased: v["purchased"].as_bool().unwrap_or(false),
+                            kind: v["type"].as_i64().unwrap_or(-1),
+                            name: v["name"].as_str().unwrap_or_default().to_owned(),
+                            items: parse_items_list(v),
+                            prices: parse_prices_map(v),
+                            fg_static: v["preview_assets"]["fg_static"]
+                                .as_str()
+                                .map(str::to_owned),
+                            fg_animated: v["preview_assets"]["fg_animated"]
+                                .as_str()
+                                .map(str::to_owned),
+                            bg_static: v["preview_assets"]["bg_static"]
+                                .as_str()
+                                .map(str::to_owned),
                         })
                     })
                     .collect()
@@ -308,6 +343,59 @@ pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
 }
 
 impl Product {
+    /// Resolves a `KIND_VARIANTS_GROUP` (`2000`) container to the chosen variant's concrete product fields.
+    pub fn resolved_variant(&self, selected: usize) -> Product {
+        if self.kind != KIND_VARIANTS_GROUP {
+            return self.clone();
+        }
+        let Some(v) = self
+            .variants
+            .get(selected)
+            .or_else(|| self.variants.first())
+        else {
+            return self.clone();
+        };
+        let kind = if v.kind >= 0 && v.kind != KIND_VARIANTS_GROUP {
+            v.kind
+        } else if let Some(item) = v.items.first() {
+            item.kind
+        } else {
+            self.kind
+        };
+        Product {
+            sku_id: if v.sku_id.is_empty() {
+                self.sku_id.clone()
+            } else {
+                v.sku_id.clone()
+            },
+            store_listing_id: if v.store_listing_id.is_empty() {
+                self.store_listing_id.clone()
+            } else {
+                v.store_listing_id.clone()
+            },
+            name: if v.name.is_empty() {
+                self.name.clone()
+            } else {
+                v.name.clone()
+            },
+            kind,
+            prices: if v.prices.is_empty() {
+                self.prices.clone()
+            } else {
+                v.prices.clone()
+            },
+            fg_static: v.fg_static.clone().or_else(|| self.fg_static.clone()),
+            fg_animated: v.fg_animated.clone().or_else(|| self.fg_animated.clone()),
+            bg_static: v.bg_static.clone().or_else(|| self.bg_static.clone()),
+            items: if v.items.is_empty() {
+                self.items.clone()
+            } else {
+                v.items.clone()
+            },
+            ..self.clone()
+        }
+    }
+
     /// What the modal previews for the bundle's selected slide (`selectedBundleSlide` of module 355735): the item
     /// alone, as a product of its own kind. Any other product previews itself.
     pub fn slide(&self, index: usize) -> Product {
@@ -887,6 +975,9 @@ fn collect_effects_from_product(
     }
     for sub in product["bundled_products"].as_array().into_iter().flatten() {
         collect_effects_from_product(sub, out);
+    }
+    for variant in product["variants"].as_array().into_iter().flatten() {
+        collect_effects_from_product(variant, out);
     }
     for sku in product["skus"].as_array().into_iter().flatten() {
         collect_effects_from_sku(sku, out);
@@ -1720,6 +1811,216 @@ pub fn shelf_page_target(
     (next != index).then(|| target(next))
 }
 
+/// Payment source types that execute `POST /store/skus/{sku_id}/purchase` directly without a browser
+/// redirect setup (`DYY` table from Discord module 44120 / 773882).
+pub(crate) const DYY_DIRECT_PAYMENT_TYPES: &[u64] = &[1, 2, 6, 8, 10, 11, 12, 13, 17, 19, 21];
+
+pub(crate) fn supports_direct_purchase(payment_source_type: u64) -> bool {
+    DYY_DIRECT_PAYMENT_TYPES.contains(&payment_source_type)
+}
+
+pub(crate) fn validate_gift_recipient_route(sku_id: &str, recipient_id: dc_state::Id) -> String {
+    format!(
+        "/users/@me/valid-collectibles-gift-recipient?sku_id={sku_id}&recipient_id={recipient_id}"
+    )
+}
+
+pub(crate) fn sku_purchase_preview_route(
+    sku_id: &str,
+    gift: bool,
+    payment_source_id: Option<&str>,
+    currency: Option<&str>,
+) -> String {
+    let mut route = format!("/store/skus/{sku_id}/purchase?gift={gift}");
+    if let Some(ps) = payment_source_id.filter(|id| !id.is_empty()) {
+        route.push_str(&format!("&payment_source_id={ps}"));
+    }
+    if let Some(curr) = currency.filter(|c| !c.is_empty()) {
+        route.push_str(&format!("&currency={}", curr.to_ascii_lowercase()));
+    }
+    route
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OtpInvoicePreview {
+    pub subtotal: i64,
+    pub tax: i64,
+    pub total: i64,
+    pub currency: String,
+    pub tax_inclusive: bool,
+    pub available_currencies: Vec<String>,
+}
+
+pub(crate) fn parse_otp_invoice_preview(body: &serde_json::Value) -> Option<OtpInvoicePreview> {
+    let preview = if body
+        .get("invoice_preview")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        &body["invoice_preview"]
+    } else if body.get("currency").is_some() || body.get("total").is_some() {
+        body
+    } else {
+        return None;
+    };
+    let currency = preview["currency"]
+        .as_str()
+        .or_else(|| body["currency"].as_str())?
+        .to_ascii_lowercase();
+    let subtotal = preview["subtotal"].as_i64().unwrap_or(0);
+    let tax = preview["tax"].as_i64().unwrap_or(0);
+    let total = preview["total"].as_i64().unwrap_or(subtotal + tax);
+    let tax_inclusive = preview["tax_inclusive"].as_bool().unwrap_or(false);
+    let available_currencies = body["available_currencies"]
+        .as_array()
+        .or_else(|| preview["available_currencies"].as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_ascii_lowercase)
+                .collect::<Vec<_>>()
+        })
+        .filter(|list| !list.is_empty())
+        .unwrap_or_else(|| vec![currency.clone()]);
+    Some(OtpInvoicePreview {
+        subtotal,
+        tax,
+        total,
+        currency,
+        tax_inclusive,
+        available_currencies,
+    })
+}
+
+fn currency_exponent(currency: &str) -> u32 {
+    match currency.to_ascii_lowercase().as_str() {
+        "bhd" | "jod" | "kwd" | "omr" | "tnd" => 3,
+        "bif" | "clp" | "djf" | "gnf" | "isk" | "jpy" | "kmf" | "krw" | "mga" | "pyg"
+        | "rwf" | "ugx" | "vnd" | "vuv" | "xaf" | "xof" | "xpf" => 0,
+        _ => 2,
+    }
+}
+
+pub(crate) fn format_minor_amount(amount: i64, currency: &str) -> String {
+    if currency.eq_ignore_ascii_case(ORB) {
+        return amount.to_string();
+    }
+    let exponent = currency_exponent(currency);
+    let price = Price {
+        amount: amount.saturating_abs(),
+        currency: currency.to_owned(),
+        exponent,
+        sale_amount: None,
+    };
+    let formatted = if exponent == 0 {
+        price.text()
+    } else {
+        price.text_exact()
+    };
+    if amount < 0 {
+        format!("-{formatted}")
+    } else {
+        formatted
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SkuGiftInfoOptions {
+    pub recipient_id: dc_state::Id,
+    pub custom_message: String,
+    pub gift_style: Option<u32>,
+    pub sound_id: Option<String>,
+    pub emoji_id: Option<dc_state::Id>,
+    pub emoji_name: Option<String>,
+}
+
+pub(crate) struct SkuPurchaseParams<'a> {
+    pub gift: bool,
+    pub payment_source_id: &'a str,
+    pub expected_amount: i64,
+    pub expected_currency: &'a str,
+    pub purchase_token: &'a str,
+    pub load_id: &'a str,
+    pub country_code: Option<&'a str>,
+    pub gift_info: Option<&'a SkuGiftInfoOptions>,
+}
+
+pub(crate) fn sku_purchase_body(params: &SkuPurchaseParams<'_>) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "gift": params.gift,
+        "payment_source_id": params.payment_source_id,
+        "payment_source_token": serde_json::Value::Null,
+        "gateway_checkout_context": serde_json::Value::Null,
+        "expected_amount": params.expected_amount,
+        "expected_currency": params.expected_currency.to_ascii_lowercase(),
+        "purchase_token": params.purchase_token,
+        "load_id": params.load_id,
+        "quantity": 1,
+        "apply_wallet_balance": false,
+    });
+    if let Some(country) = params.country_code.filter(|c| !c.is_empty()) {
+        body["country_code"] = serde_json::json!(country.to_ascii_uppercase());
+    }
+    if let Some(info) = params.gift_info {
+        let mut opt = serde_json::json!({
+            "recipient_id": info.recipient_id.to_string(),
+            "custom_message": info.custom_message,
+        });
+        if let Some(style) = info.gift_style {
+            opt["gift_style"] = serde_json::json!(style);
+        }
+        if let Some(sound_id) = info.sound_id.as_deref().filter(|id| !id.is_empty()) {
+            opt["sound_effect"] = serde_json::json!({ "sound_id": sound_id });
+        }
+        if info.emoji_id.is_some()
+            || info
+                .emoji_name
+                .as_deref()
+                .is_some_and(|name| !name.is_empty())
+        {
+            opt["emoji_confetti"] = serde_json::json!({
+                "id": info.emoji_id.map(|id| id.to_string()),
+                "name": info.emoji_name,
+            });
+        }
+        body["gift_info_options"] = opt;
+    }
+    body
+}
+
+pub(crate) fn resend_payment_verification_body(purchase_token: &str) -> serde_json::Value {
+    serde_json::json!({ "purchase_token": purchase_token })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PurchaseError {
+    EmailVerificationRequired,
+    RequiresAuthentication { redirect_url: Option<String> },
+    Message(String),
+}
+
+pub(crate) fn parse_purchase_error(status: u16, body: &serde_json::Value) -> PurchaseError {
+    let code = body["code"].as_u64().unwrap_or(0);
+    if code == 100027 {
+        return PurchaseError::EmailVerificationRequired;
+    }
+    let redirect_url = body["redirect_url"]
+        .as_str()
+        .or_else(|| body["payment_gateway_url"].as_str())
+        .or_else(|| body["confirmation_url"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if code == 100029 || (body.get("payment_id").is_some() && redirect_url.is_some()) {
+        return PurchaseError::RequiresAuthentication { redirect_url };
+    }
+    let msg = body["message"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Purchase failed (HTTP {status})."));
+    PurchaseError::Message(msg)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2473,5 +2774,138 @@ mod tests {
         assert_eq!(effects[0].0, 200);
         assert_eq!(effects[0].1.sku_id, 201);
         assert_eq!(effects[0].1.layers.len(), 1);
+    }
+
+    #[test]
+    fn variants_group_resolves_selected_variant_and_extracts_effects() {
+        let group_json = json!({
+            "sku_id": "900",
+            "name": "Aura Group",
+            "type": 2000,
+            "variants": [
+                {
+                    "sku_id": "901",
+                    "store_listing_id": "911",
+                    "variant_label": "Crimson",
+                    "variant_value": "#ff0000",
+                    "type": 0,
+                    "items": [{"type": 0, "sku_id": "901", "label": "Crimson Halo"}]
+                },
+                {
+                    "sku_id": "902",
+                    "store_listing_id": "912",
+                    "variant_label": "Azure Effect",
+                    "variant_value": "#0000ff",
+                    "type": 1,
+                    "items": [{
+                        "type": 1,
+                        "sku_id": "902",
+                        "label": "Azure Spark",
+                        "effects": [{"src": "https://cdn.discordapp.com/azure.png", "zIndex": 1}]
+                    }]
+                }
+            ]
+        });
+        let p = parse_product(&group_json).expect("group product");
+        assert_eq!(p.kind, KIND_VARIANTS_GROUP);
+        let first = p.resolved_variant(0);
+        assert_eq!(first.sku_id, "901");
+        assert_eq!(first.kind, KIND_AVATAR_DECORATION);
+        let second = p.resolved_variant(1);
+        assert_eq!(second.sku_id, "902");
+        assert_eq!(second.kind, KIND_PROFILE_EFFECT);
+        assert_eq!(
+            item_animated("901"),
+            "https://cdn.discordapp.com/media/v1/collectibles-shop/901/animated"
+        );
+        let effects = parse_profile_effects(&json!({"products": [group_json]}));
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].0, 902);
+    }
+
+    #[test]
+    fn checkout_builders_and_error_parsers_match_discord_routes() {
+        assert!(supports_direct_purchase(1));
+        assert!(supports_direct_purchase(21));
+        assert!(!supports_direct_purchase(3));
+        assert_eq!(
+            validate_gift_recipient_route("123", 456),
+            "/users/@me/valid-collectibles-gift-recipient?sku_id=123&recipient_id=456"
+        );
+        assert_eq!(
+            sku_purchase_preview_route("123", true, Some("ps1"), Some("USD")),
+            "/store/skus/123/purchase?gift=true&payment_source_id=ps1&currency=usd"
+        );
+        let preview = parse_otp_invoice_preview(&json!({
+            "invoice_preview": {
+                "subtotal": 499,
+                "tax": 50,
+                "total": 549,
+                "currency": "USD",
+                "tax_inclusive": false
+            },
+            "available_currencies": ["usd", "eur"]
+        }))
+        .expect("preview");
+        assert_eq!(preview.subtotal, 499);
+        assert_eq!(preview.tax, 50);
+        assert_eq!(preview.total, 549);
+        assert_eq!(preview.currency, "usd");
+        assert_eq!(preview.available_currencies, vec!["usd", "eur"]);
+        assert_eq!(format_minor_amount(549, "usd"), "USD 5.49");
+        assert_eq!(format_minor_amount(500, "jpy"), "JPY 500");
+
+        let gift_body = sku_purchase_body(&SkuPurchaseParams {
+            gift: true,
+            payment_source_id: "ps_1",
+            expected_amount: 549,
+            expected_currency: "USD",
+            purchase_token: "pt_1",
+            load_id: "ld_1",
+            country_code: Some("us"),
+            gift_info: Some(&SkuGiftInfoOptions {
+                recipient_id: 999,
+                custom_message: "Enjoy!".to_owned(),
+                gift_style: Some(1),
+                sound_id: Some("snd_1".to_owned()),
+                emoji_id: None,
+                emoji_name: Some("✨".to_owned()),
+            }),
+        });
+        assert_eq!(gift_body["gift"], true);
+        assert_eq!(gift_body["payment_source_id"], "ps_1");
+        assert_eq!(gift_body["payment_source_token"], serde_json::Value::Null);
+        assert_eq!(gift_body["expected_currency"], "usd");
+        assert_eq!(gift_body["country_code"], "US");
+        assert_eq!(gift_body["gift_info_options"]["recipient_id"], "999");
+        assert_eq!(
+            gift_body["gift_info_options"]["sound_effect"]["sound_id"],
+            "snd_1"
+        );
+        assert_eq!(
+            gift_body["gift_info_options"]["emoji_confetti"]["name"],
+            "✨"
+        );
+        assert_eq!(
+            resend_payment_verification_body("pt_1"),
+            json!({ "purchase_token": "pt_1" })
+        );
+        assert_eq!(
+            parse_purchase_error(400, &json!({ "code": 100027 })),
+            PurchaseError::EmailVerificationRequired
+        );
+        assert_eq!(
+            parse_purchase_error(
+                400,
+                &json!({ "code": 100029, "redirect_url": "https://stripe.test/3ds" })
+            ),
+            PurchaseError::RequiresAuthentication {
+                redirect_url: Some("https://stripe.test/3ds".to_owned()),
+            }
+        );
+        assert_eq!(
+            parse_purchase_error(402, &json!({ "message": "Card declined" })),
+            PurchaseError::Message("Card declined".to_owned())
+        );
     }
 }

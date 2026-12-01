@@ -531,7 +531,7 @@ fn run(
         move || set_closed("The shared window or display was closed".into()),
     )?;
     #[cfg(target_os = "macos")]
-    let (_capture, audio_failed) = {
+    let (capture, audio_failed) = {
         let concealed = state.clone();
         Capture::start(
             settings,
@@ -573,9 +573,18 @@ fn run(
     let mut epoch = 0;
     // The last fresh frame and the stale-source steps taken since.
     #[cfg(windows)]
-    let mut stale = (Instant::now(), 0);
+    let mut last_fresh = Instant::now();
+    #[cfg(windows)]
+    let mut stale_taken = 0u32;
 
     while !state.stop.load(Ordering::Acquire) {
+        capture.pump_events();
+        if !capture.is_source_alive() {
+            *state.error.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some("The shared window or display was closed".into());
+            state.stop.store(true, Ordering::Release);
+            break;
+        }
         let timeout = if keyframe_wait.is_some() {
             KEYFRAME_WAIT
         } else {
@@ -618,7 +627,8 @@ fn run(
                 #[cfg(windows)]
                 {
                     state.pending.store(false, Ordering::Release);
-                    stale = (Instant::now(), 0);
+                    last_fresh = Instant::now();
+                    stale_taken = 0;
                 }
                 last_frame = Some(frame);
                 last_frame.as_mut()
@@ -638,11 +648,16 @@ fn run(
                 #[cfg(windows)]
                 {
                     if state.held.load(Ordering::Acquire) {
-                        stale.0 = Instant::now();
-                    } else if let Some(step) = stale_step(stale.0.elapsed(), stale.1) {
+                        last_fresh = Instant::now();
+                    } else if let Some(step) = stale_step(last_fresh.elapsed(), stale_taken) {
                         tracing::debug!(?step, "screen share source is stale");
-                        capture.refresh(step);
-                        stale.1 += 1;
+                        if !capture.refresh(step) {
+                            *state.error.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some("The shared window or display was closed".into());
+                            state.stop.store(true, Ordering::Release);
+                            break;
+                        }
+                        stale_taken += 1;
                     }
                 }
                 // A still desktop: repeat the last picture for a keyframe request or to keep the stream alive.

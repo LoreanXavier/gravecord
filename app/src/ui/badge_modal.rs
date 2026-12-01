@@ -103,7 +103,61 @@ const ACCOUNT_AGE: u64 = 18;
 const STREAMING: u64 = 19;
 const GAME_TIME: u64 = 20;
 const GAME_VARIETY: u64 = 21;
-const STAFF: u64 = 22;
+pub(super) const STAFF: u64 = 22;
+
+/// Moves `id` to `to_index` in `order` while keeping `STAFF` (`22`) pinned at index 0 whenever present.
+pub(super) fn reorder_badge_ids(order: &[u64], id: u64, to_index: usize) -> Vec<u64> {
+    let mut ids: Vec<u64> = Vec::with_capacity(order.len() + 1);
+    for &entry in order {
+        if !ids.contains(&entry) {
+            ids.push(entry);
+        }
+    }
+    if id == STAFF {
+        ids.retain(|&entry| entry != STAFF);
+        ids.insert(0, STAFF);
+        return ids;
+    }
+    let had_staff = ids.contains(&STAFF);
+    ids.retain(|&entry| entry != id && entry != STAFF);
+    let min_idx = usize::from(had_staff);
+    let insert_at = to_index.saturating_sub(min_idx).min(ids.len());
+    ids.insert(insert_at, id);
+    if had_staff {
+        ids.insert(0, STAFF);
+    }
+    ids
+}
+
+/// Applies badge visibility (`hidden_badges`) and order (`display_order`), always keeping `STAFF` (`22`) visible and first.
+pub(super) fn apply_badge_customization<'a>(
+    badges: Vec<&'a Value>,
+    display_order: Option<&[u64]>,
+    hidden_badges: Option<&[u64]>,
+) -> Vec<&'a Value> {
+    let hidden = hidden_badges.unwrap_or(&[]);
+    let order = display_order.unwrap_or(&[]);
+    let mut out: Vec<(usize, &'a Value)> = badges
+        .into_iter()
+        .enumerate()
+        .filter(|(_, badge)| {
+            let bid = badge["id"].as_str().and_then(catalog_id);
+            bid == Some(STAFF) || !bid.is_some_and(|id| hidden.contains(&id))
+        })
+        .collect();
+    out.sort_by_key(|(orig, badge)| {
+        let bid = badge["id"].as_str().and_then(catalog_id);
+        let is_staff = bid == Some(STAFF);
+        let order_pos = if order.is_empty() {
+            usize::MAX
+        } else {
+            bid.and_then(|id| order.iter().position(|&entry| entry == id))
+                .unwrap_or(usize::MAX - 1)
+        };
+        (!is_staff, order_pos, *orig)
+    });
+    out.into_iter().map(|(_, badge)| badge).collect()
+}
 
 /// The catalog id of a profile badge id (`w0`, module 731309): the legacy names map to numbers, and the rest are the
 /// enum's names in lower case.
@@ -234,6 +288,18 @@ fn short_date(iso: &str) -> Option<String> {
     ))
 }
 
+/// Whether a catalog icon URL points to an image format our pipeline decodes (skipping WebM/MP4/JSON/Rive).
+fn is_decodable_badge_art(url: &str) -> bool {
+    let Some(path) = url.split(['?', '#']).next() else {
+        return false;
+    };
+    let lower = path.to_ascii_lowercase();
+    !lower.ends_with(".webm")
+        && !lower.ends_with(".mp4")
+        && !lower.ends_with(".json")
+        && !lower.ends_with(".riv")
+}
+
 /// The three pieces of a badge tooltip and the modal title (`em` in module 567556, `e1` in 319842).
 pub(super) struct Naming {
     pub eyebrow: Option<String>,
@@ -243,9 +309,10 @@ pub(super) struct Naming {
 fn naming(badge_id: u64, name: &str, tier: Option<&Value>) -> Naming {
     let tier_name = tier.and_then(|tier| text(tier, "name").or_else(|| text(tier, "key")));
     if badge_id == PREMIUM_TENURE {
+        let nitro_word = dc_intl::t("Ipxkog");
         let title = match tier_name {
-            Some(tier) => format!("Nitro {tier}"),
-            None => "Nitro".to_owned(),
+            Some(tier) => format!("{nitro_word} {tier}"),
+            None => nitro_word.to_owned(),
         };
         return Naming {
             eyebrow: None,
@@ -302,12 +369,32 @@ impl Root {
             .into_iter()
             .flatten()
         {
-            for field in ["simple_icon_url", "complex_icon_static_url"] {
-                urls.extend(text(badge, field).map(str::to_owned));
+            for field in [
+                "simple_icon_url",
+                "complex_icon_static_url",
+                "complex_icon_animated_url",
+            ] {
+                urls.extend(
+                    text(badge, field)
+                        .filter(|url| {
+                            field != "complex_icon_animated_url" || is_decodable_badge_art(url)
+                        })
+                        .map(str::to_owned),
+                );
             }
             if let Some(tier) = shown_tier(badge) {
-                for field in ["simple_icon_url", "complex_icon_static_url"] {
-                    urls.extend(text(tier, field).map(str::to_owned));
+                for field in [
+                    "simple_icon_url",
+                    "complex_icon_static_url",
+                    "complex_icon_animated_url",
+                ] {
+                    urls.extend(
+                        text(tier, field)
+                            .filter(|url| {
+                                field != "complex_icon_animated_url" || is_decodable_badge_art(url)
+                            })
+                            .map(str::to_owned),
+                    );
                 }
             }
         }
@@ -350,9 +437,19 @@ impl Root {
             .into_iter()
             .flatten()
             .flat_map(|tier| {
-                ["simple_icon_url", "complex_icon_static_url"]
-                    .into_iter()
-                    .filter_map(|field| text(tier, field).map(str::to_owned))
+                [
+                    "simple_icon_url",
+                    "complex_icon_static_url",
+                    "complex_icon_animated_url",
+                ]
+                .into_iter()
+                .filter_map(|field| {
+                    text(tier, field)
+                        .filter(|url| {
+                            field != "complex_icon_animated_url" || is_decodable_badge_art(url)
+                        })
+                        .map(str::to_owned)
+                })
             })
             .collect();
         for url in urls {
@@ -377,9 +474,18 @@ impl Root {
         let id = badge["badge_id"].as_u64().unwrap_or(0);
         let Naming { eyebrow, title } = naming(id, name, current);
         let body = text(badge, "info_label").map(str::to_owned).or_else(|| {
-            obtained_at(badge)
-                .and_then(short_date)
-                .map(|date| format!("Unlocked on {date}"))
+            obtained_at(badge).and_then(short_date).map(|date| {
+                dc_intl::format(
+                    "0aEh2a",
+                    &[(
+                        "date",
+                        dc_intl::Arg::When {
+                            date: date.into(),
+                            time: String::new().into(),
+                        },
+                    )],
+                )
+            })
         });
         let image = text(badge, "complex_icon_static_url")
             .or_else(|| text(badge, "simple_icon_url"))
@@ -394,10 +500,11 @@ impl Root {
 
     /// The badges of a profile (`eJ`): each draws its picture, shows its tooltip on hover and opens the directory
     /// on its tab when pressed. `place` names the surface so every tooltip has its own key.
-    pub(super) fn profile_badges(
+    pub(super) fn profile_badges_in(
         &self,
         place: &'static str,
         user: Id,
+        guild: Option<Id>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(body) = self.fetched.get(&format!("profile:{user}")) else {
@@ -410,11 +517,43 @@ impl Root {
             .stores
             .users
             .get(&user)
+            .or_else(|| self.stores.current_user.as_ref().filter(|me| me.id == user))
             .map(|user| user.display_name().to_owned());
+        let me = self.stores.current_user.as_ref().map(|me| me.id);
+        let raw_badges = super::profile::display_badges(body, guild);
+        let badges = if Some(user) == me && guild.is_none() {
+            let (order, hidden): (Option<&[u64]>, Option<&[u64]>) = match self
+                .profile_editor
+                .as_ref()
+                .filter(|ed| ed.guild.is_none())
+            {
+                Some(ed) => (
+                    ed.pending.badge_display_order.as_deref().or((!self
+                        .context
+                        .badge_display_order
+                        .is_empty())
+                    .then_some(self.context.badge_display_order.as_slice())),
+                    ed.pending.badge_hidden_badges.as_deref().or((!self
+                        .context
+                        .badge_hidden_badges
+                        .is_empty())
+                    .then_some(self.context.badge_hidden_badges.as_slice())),
+                ),
+                None => (
+                    (!self.context.badge_display_order.is_empty())
+                        .then_some(self.context.badge_display_order.as_slice()),
+                    (!self.context.badge_hidden_badges.is_empty())
+                        .then_some(self.context.badge_hidden_badges.as_slice()),
+                ),
+            };
+            apply_badge_customization(raw_badges, order, hidden)
+        } else {
+            raw_badges
+        };
         leading
             .into_iter()
             .chain(
-                super::profile::display_badges(body, self.guild)
+                badges
                     .into_iter()
                     .enumerate()
                     .filter_map(|(index, badge)| {
@@ -425,7 +564,11 @@ impl Root {
                             &id,
                             badge["description"].as_str().unwrap_or_default(),
                         );
-                        let picture = self.images.get(&format!("badge:{icon_hash}")).cloned();
+                        let key = format!("badge:{icon_hash}");
+                        let picture = self.images.get(&key).cloned();
+                        if picture.is_none() {
+                            self.want_image(key, super::cdn::badge_icon(icon_hash), cx);
+                        }
                         let tip = Tip::body(self.badge_tip(user, &id, &description), Side::Top)
                             .after(300);
                         let username = name.clone();
@@ -496,9 +639,8 @@ pub(crate) struct BadgeModal {
 
 /// One slot of the left column: 48px, the 24px picture centred.
 const SLOT: f32 = 48.;
-/// The art of the detail column, `badgeGraphic`: 120 high at the catalog's 25:16 shape.
+/// The art height of the detail column (`badgeGraphic_Nw13mb`: 120px high, `object-fit: contain`).
 const ART_HEIGHT: f32 = 120.;
-const ART_WIDTH: f32 = 187.1875;
 
 /// `BadgeDirectorySeenStore` (module 319842): the badges whose "new" dot was already seen, kept across restarts.
 const SEEN_KEY: &str = "BadgeDirectorySeenStore";
@@ -659,7 +801,7 @@ impl Root {
         let requirement = if unlocked || !show_requirement {
             text(tier, "milestone_text").unwrap_or("").to_owned()
         } else {
-            "Locked".to_owned()
+            dc_intl::t("VPu695").to_owned()
         };
         let name_color = if unlocked {
             "--text-default"
@@ -719,26 +861,26 @@ impl Root {
         Some(match badge_id {
             PREMIUM_TENURE => (
                 if viewer_owns {
-                    "Nitro Home"
+                    dc_intl::t("xGjjkd")
                 } else {
-                    "Get Nitro"
+                    dc_intl::t("BTxm69")
                 },
                 !viewer_owns,
                 PREMIUM_TENURE,
             ),
             GUILD_BOOSTER => (
                 if viewer_owns {
-                    "Manage Boosts"
+                    dc_intl::t("VMvz3m")
                 } else {
-                    "Boost a server"
+                    dc_intl::t("xFVZeU")
                 },
                 false,
                 GUILD_BOOSTER,
             ),
-            STAFF => ("Work With Us", false, STAFF),
-            16 => ("Orbs Shop", false, 16),
-            14 => ("Quests Home", false, 14),
-            17 => ("Send Gift", false, 17),
+            STAFF => (dc_intl::t("q7A8hP"), false, STAFF),
+            16 => (dc_intl::t("fG3RIg"), false, 16),
+            14 => (dc_intl::t("swICIT"), false, 14),
+            17 => (dc_intl::t("nUA/JW"), false, 17),
             _ => return None,
         })
     }
@@ -746,6 +888,8 @@ impl Root {
     fn badge_cta_pressed(&mut self, badge_id: u64, cx: &mut Context<Self>) {
         self.badge_modal = None;
         self.profile = None;
+        self.full_profile = None;
+        self.profile_editor = None;
         if badge_id == PREMIUM_TENURE {
             self.open_nitro(cx);
         } else if badge_id == GUILD_BOOSTER {
@@ -761,6 +905,8 @@ impl Root {
         } else if badge_id == 14 {
             // QUEST_COMPLETED: `QUEST_HOME`.
             self.open_quests(cx);
+        } else if badge_id == 17 {
+            self.open_purchase(true, cx);
         }
         cx.notify();
     }
@@ -815,14 +961,11 @@ impl Root {
             .and_then(|user| self.images.get(&avatar_source(user).0).cloned());
         let (title, lead) = if other && !display.is_empty() {
             (
-                format!("{shortened}'s badges"),
-                "Explore their badges, or view your badges to find out what you can unlock next.",
+                dc_intl::format("EIcwoe", &[("username", shortened.clone().into())]),
+                dc_intl::t("75s2Rq"),
             )
         } else {
-            (
-                "Your badges".to_owned(),
-                "Browse your badges and discover new ones you can unlock.",
-            )
+            (dc_intl::t("UqnlQF").to_owned(), dc_intl::t("62xU4E"))
         };
         let title_row = div()
             .flex()
@@ -870,9 +1013,9 @@ impl Root {
         };
         let grid = |tabs: Vec<AnyElement>| div().flex().flex_wrap().gap(px(8.)).children(tabs);
         let left_footer_label = if other {
-            "View Your Badges"
+            dc_intl::t("msyp90")
         } else {
-            "Customize Your Badges"
+            dc_intl::t("6CLLyH")
         };
         let left = div()
             .w(px(265.))
@@ -928,7 +1071,7 @@ impl Root {
                                         .line_height(px(18.))
                                         .font_weight(FontWeight(600.))
                                         .text_color(color("--opacity-white-96"))
-                                        .child("Available to unlock"),
+                                        .child(dc_intl::t("0YzU//")),
                                 )
                                 .child(grid(earnable_tabs)),
                         )
@@ -957,7 +1100,7 @@ impl Root {
                             .font_weight(FontWeight(500.))
                             .text_color(color("--control-secondary-text-default"))
                             .child(left_footer_label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, _window, cx| {
                                 if other {
                                     // `W`: View Your Badges.
                                     let (target, username) = this
@@ -967,12 +1110,15 @@ impl Root {
                                         .unwrap_or_default();
                                     this.badge_modal = None;
                                     this.open_badge_modal(target, username, None, true, cx);
-                                } else if let Some(me) =
-                                    this.stores.current_user.as_ref().map(|me| me.id)
-                                {
-                                    // `ee`: Customize Your Badges closes the directory and opens the own profile editor.
+                                } else {
+                                    // `ee`: Customize Your Badges closes the directory and opens the own profile editor with badge popout open.
                                     this.badge_modal = None;
-                                    this.open_full_profile(me, window, cx);
+                                    this.open_profile_editor(cx);
+                                    this.seed_badge_customization();
+                                    if let Some(ed) = this.profile_editor.as_mut() {
+                                        ed.badge_customize_open = true;
+                                    }
+                                    cx.notify();
                                 }
                             })),
                     ),
@@ -1062,7 +1208,7 @@ impl Root {
                     }))
                     .child(card),
             )
-            .with_priority(1)
+            .with_priority(5)
             .into_any_element(),
         )
     }
@@ -1082,13 +1228,27 @@ impl Root {
         let _ = catalog;
         let owned = badge["owned"].as_bool().unwrap_or(false);
         let shown = shown_tier(badge);
-        let art = self.art(
-            shown
-                .and_then(|tier| text(tier, "complex_icon_static_url"))
-                .or_else(|| text(badge, "complex_icon_static_url"))
-                .or_else(|| shown.and_then(|tier| text(tier, "simple_icon_url")))
-                .or_else(|| text(badge, "simple_icon_url")),
-        );
+        let animated_url = (!cx.reduce_motion())
+            .then(|| {
+                shown
+                    .and_then(|tier| text(tier, "complex_icon_animated_url"))
+                    .or_else(|| text(badge, "complex_icon_animated_url"))
+                    .filter(|url| is_decodable_badge_art(url))
+            })
+            .flatten();
+        let static_complex_url = shown
+            .and_then(|tier| text(tier, "complex_icon_static_url"))
+            .or_else(|| text(badge, "complex_icon_static_url"));
+        let simple_url = shown
+            .and_then(|tier| text(tier, "simple_icon_url"))
+            .or_else(|| text(badge, "simple_icon_url"));
+        let (art, is_complex, is_animated) = if let Some(img) = self.art(animated_url) {
+            (Some(img), true, true)
+        } else if let Some(img) = self.art(static_complex_url) {
+            (Some(img), true, false)
+        } else {
+            (self.art(simple_url), false, false)
+        };
         let name = text(badge, "name").unwrap_or("");
         let nitro = id == PREMIUM_TENURE;
         let tier_name = shown.and_then(|tier| {
@@ -1099,9 +1259,13 @@ impl Root {
             }
         });
         let (eyebrow, title) = if nitro {
+            let nitro_word = dc_intl::t("Ipxkog");
             (
                 None,
-                tier_name.map_or("Nitro".to_owned(), |tier| format!("Nitro {tier}")),
+                tier_name.map_or_else(
+                    || nitro_word.to_owned(),
+                    |tier| format!("{nitro_word} {tier}"),
+                ),
             )
         } else if tier_name.is_some() && owned {
             (
@@ -1117,15 +1281,24 @@ impl Root {
         let obtained = obtained_at(badge);
         let status = if owned {
             if id == APRIL_FOOLS_2026 {
-                "April 2026".to_owned()
+                dc_intl::t("5LcHT0").to_owned()
             } else {
                 match obtained.and_then(short_date) {
-                    Some(date) if id != STAFF => format!("Unlocked {date}"),
-                    _ => "Unlocked".to_owned(),
+                    Some(date) if id != STAFF => dc_intl::format(
+                        "XmaiRQ",
+                        &[(
+                            "date",
+                            dc_intl::Arg::When {
+                                date: date.into(),
+                                time: String::new().into(),
+                            },
+                        )],
+                    ),
+                    _ => dc_intl::t("sTFApF").to_owned(),
                 }
             }
         } else {
-            "Not unlocked yet".to_owned()
+            dc_intl::t("uHtDcT").to_owned()
         };
         let mut segments: Vec<String> = Vec::new();
         segments.extend(text(badge, "info_label").map(str::to_owned));
@@ -1139,8 +1312,7 @@ impl Root {
                     .is_some_and(|tiers| !tiers.is_empty())
                 && viewer["next_tier"].is_null()
         }) {
-            "You've maxed out this badge. Sit back, relax, and enjoy the view from the top."
-                .to_owned()
+            dc_intl::t("jY5xAL").to_owned()
         } else {
             viewer
                 .and_then(|viewer| text(viewer, "description"))
@@ -1241,7 +1413,7 @@ impl Root {
                         .line_height(px(18.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--text-default"))
-                        .child("Your progress"),
+                        .child(dc_intl::t("2m/g2c")),
                 )
                 .child(
                     div()
@@ -1389,7 +1561,10 @@ impl Root {
                                     .line_height(px(18.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-default"))
-                                    .child(format!("{username}'s Progress")),
+                                    .child(dc_intl::format(
+                                        "KyTwIh",
+                                        &[("username", username.clone().into())],
+                                    )),
                             )
                         })
                         .child(
@@ -1412,7 +1587,7 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-default"))
-                    .child("This badge is no longer available, but others are waiting. View your badges to see what you can unlock.")
+                    .child(dc_intl::format("vFekBs", &[]))
             });
         div()
             .id(SharedString::from(format!("badge-directory-detail-{id}")))
@@ -1426,13 +1601,53 @@ impl Root {
             .items_center()
             .gap(px(12.))
             .child(div().h(px(24.)).flex_none())
-            .child(
+            .child(if is_animated && nitro {
                 div()
-                    .w(px(ART_WIDTH))
+                    .w_full()
+                    .h(px(126.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .children(art.map(|art| {
+                        img(art)
+                            .h(px(150.))
+                            .my(px(-12.))
+                            .max_w_full()
+                            .object_fit(gpui::ObjectFit::Contain)
+                    }))
+            } else if is_complex {
+                div()
+                    .w_full()
                     .h(px(ART_HEIGHT))
                     .flex_none()
-                    .children(art.map(|art| img(art).w(px(ART_WIDTH)).h(px(ART_HEIGHT)))),
-            )
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .children(art.map(|art| {
+                        img(art)
+                            .h(px(ART_HEIGHT))
+                            .max_w_full()
+                            .object_fit(gpui::ObjectFit::Contain)
+                    }))
+            } else {
+                div()
+                    .w_full()
+                    .h(px(108.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .children(art.map(|art| {
+                        img(art)
+                            .h(px(100.))
+                            .max_w_full()
+                            .object_fit(gpui::ObjectFit::Contain)
+                    }))
+            })
             .child(
                 div()
                     .w_full()
@@ -2138,5 +2353,57 @@ mod tests {
         for key in ["f/OGgM", "hsvh0i", "erUSmA", "qOdyDe"] {
             assert!(dc_intl::has_key(key), "missing 748579 key {key}");
         }
+    }
+
+    #[test]
+    fn badge_customization_pins_staff_filters_hidden_and_reorders() {
+        assert_eq!(
+            reorder_badge_ids(&[STAFF, 1, 2, 3], 3, 0),
+            vec![STAFF, 3, 1, 2]
+        );
+        assert_eq!(
+            reorder_badge_ids(&[STAFF, 1, 2, 3], 1, 99),
+            vec![STAFF, 2, 3, 1]
+        );
+        assert_eq!(
+            reorder_badge_ids(&[1, 2, 3], 3, 0),
+            vec![3, 1, 2]
+        );
+        assert_eq!(
+            reorder_badge_ids(&[1, STAFF, 2], STAFF, 2),
+            vec![STAFF, 1, 2]
+        );
+
+        let b_staff = json!({"id": "staff", "icon": "s", "description": "Staff"});
+        let b_nitro = json!({"id": "premium", "icon": "p", "description": "Nitro"});
+        let b_hs = json!({"id": "hypesquad_house_1", "icon": "h", "description": "HS"});
+        let b_age = json!({"id": "account_age", "icon": "a", "description": "Age"});
+        let raw = vec![&b_hs, &b_nitro, &b_staff, &b_age];
+        let out = apply_badge_customization(
+            raw,
+            Some(&[STAFF, ACCOUNT_AGE, PREMIUM_TENURE]),
+            Some(&[STAFF, 5]),
+        );
+        let ids: Vec<_> = out.iter().map(|b| b["id"].as_str().unwrap()).collect();
+        // STAFF stays visible and first even if passed in hidden_badges; 5 (hypesquad_house_1) is hidden; ACCOUNT_AGE before PREMIUM_TENURE.
+        assert_eq!(ids, vec!["staff", "account_age", "premium"]);
+    }
+
+    #[test]
+    fn badge_directory_intl_keys_resolve() {
+        for key in [
+            "0aEh2a", "VPu695", "xGjjkd", "BTxm69", "VMvz3m", "xFVZeU", "q7A8hP", "fG3RIg",
+            "swICIT", "nUA/JW", "EIcwoe", "75s2Rq", "UqnlQF", "62xU4E", "msyp90", "6CLLyH",
+            "0YzU//", "Ipxkog", "5LcHT0", "XmaiRQ", "sTFApF", "uHtDcT", "jY5xAL", "2m/g2c",
+            "KyTwIh", "vFekBs",
+        ] {
+            assert!(dc_intl::has_key(key), "missing badge directory key: {key}");
+        }
+        assert!(is_decodable_badge_art(
+            "https://cdn.discordapp.com/assets/badge_anim.webp?size=256"
+        ));
+        assert!(!is_decodable_badge_art(
+            "https://cdn.discordapp.com/assets/badge_anim.webm"
+        ));
     }
 }

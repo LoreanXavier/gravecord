@@ -421,6 +421,8 @@ pub struct Channel {
     pub member_list_id: Option<String>,
 }
 
+/// `ChannelFlags.IS_GUILD_RESOURCE_CHANNEL` (module 746080, `1 << 7`).
+pub const IS_GUILD_RESOURCE_CHANNEL: u64 = 1 << 7;
 /// `ChannelFlags.IS_MODERATOR_REPORT_CHANNEL` (module 746080 `lx`, `1 << 19`).
 pub const IS_MODERATOR_REPORT_CHANNEL: u64 = 1 << 19;
 
@@ -644,6 +646,7 @@ pub struct Thread {
     /// `thread_metadata.archive_timestamp` and `last_non_message_activity_timestamp`, in Unix milliseconds.
     pub archive_timestamp_ms: Option<i64>,
     pub last_non_message_activity_ms: Option<i64>,
+    pub rate_limit_per_user: u64,
 }
 
 /// `ThreadMemberFlags` (37411).
@@ -723,6 +726,7 @@ impl Thread {
             last_non_message_activity_ms: thread_list::time_ms(
                 &value["last_non_message_activity_timestamp"],
             ),
+            rate_limit_per_user: value["rate_limit_per_user"].as_u64().unwrap_or(0),
             ..Self::default()
         };
         if value["member"].is_object() {
@@ -1238,6 +1242,8 @@ pub struct Reaction {
     /// The unicode emoji, or a custom emoji's name.
     pub name: String,
     pub emoji_id: Option<Id>,
+    /// Whether this custom emoji is animated (`emoji.animated`).
+    pub animated: bool,
     /// Plain reactions (`count_details.normal`, as module 432005 reads the message).
     pub count: u64,
     pub me: bool,
@@ -1255,6 +1261,7 @@ impl Reaction {
         Some(Self {
             name: text(&value["emoji"]["name"])?,
             emoji_id: id(&value["emoji"]["id"]),
+            animated: value["emoji"]["animated"].as_bool().unwrap_or(false),
             count: details["normal"].as_u64().unwrap_or(total),
             me: value["me"].as_bool().unwrap_or(false),
             burst_count: details["burst"].as_u64().unwrap_or(0),
@@ -4316,6 +4323,7 @@ impl Stores {
             return;
         };
         let emoji_id = id(&data["emoji"]["id"]);
+        let animated = data["emoji"]["animated"].as_bool().unwrap_or(false);
         // A super reaction (`burst`, or `type: 1`) counts apart from the plain ones (module 383233).
         let burst = data["burst"].as_bool().unwrap_or(false) || data["type"].as_u64() == Some(1);
         let found = message
@@ -4325,6 +4333,9 @@ impl Stores {
         match (found, change > 0) {
             (Some(index), _) => {
                 let reaction = &mut message.reactions[index];
+                if animated {
+                    reaction.animated = true;
+                }
                 let (count, me) = if burst {
                     (&mut reaction.burst_count, &mut reaction.me_burst)
                 } else {
@@ -4348,6 +4359,7 @@ impl Stores {
                 Reaction {
                     name,
                     emoji_id,
+                    animated,
                     burst_count: 1,
                     me_burst: mine,
                     burst_colors: burst_colors(&data["burst_colors"]),
@@ -4357,6 +4369,7 @@ impl Stores {
                 Reaction {
                     name,
                     emoji_id,
+                    animated,
                     count: 1,
                     me: mine,
                     ..Reaction::default()
@@ -4750,7 +4763,26 @@ impl Stores {
         let window = self.windows.entry(channel).or_default();
         window.load_complete(list, fetched, &loaded);
         if spec.truncate && spec.is_before() != spec.is_after() {
-            window.truncate(list, spec.is_before(), spec.is_after());
+            let limit = spec.truncate_limit.unwrap_or(message_window::TRUNCATE_LIMIT);
+            let keep = spec.truncate_keep.unwrap_or(message_window::TRUNCATE_KEEP);
+            if spec.is_before() {
+                if window.at_bottom {
+                    if list.len() > limit {
+                        window.truncate_top(list, keep);
+                    }
+                } else {
+                    let anchor_survives = window.anchor_message_id.is_none_or(|anchor| {
+                        list.iter()
+                            .position(|m| m.id >= anchor)
+                            .is_some_and(|idx| idx < keep)
+                    });
+                    if list.len() > limit && anchor_survives {
+                        window.truncate_bottom(list, keep);
+                    }
+                }
+            } else {
+                window.truncate_with(list, false, true, limit, keep);
+            }
         }
     }
 
@@ -6368,6 +6400,31 @@ mod tests {
     }
 
     #[test]
+    fn reaction_parses_custom_animated_emoji() {
+        let mut value = message("5", "x");
+        value["reactions"] = json!([
+            {"emoji": {"id": "123", "name": "party", "animated": true}, "count": 1, "me": false},
+            {"emoji": {"id": "456", "name": "pepe"}, "count": 2, "me": true}
+        ]);
+        let parsed = super::Message::from_value(&value).expect("message parses");
+        assert!(parsed.reactions[0].animated);
+        assert!(!parsed.reactions[1].animated);
+
+        let mut stores = Stores::default();
+        stores.dispatch("MESSAGE_CREATE", &message("5", "x"));
+        stores.dispatch(
+            "MESSAGE_REACTION_ADD",
+            &json!({
+                "channel_id": "23",
+                "message_id": "5",
+                "user_id": "99",
+                "emoji": {"id": "789", "name": "wave", "animated": true}
+            }),
+        );
+        assert!(stores.messages[&23][0].reactions[0].animated);
+    }
+
+    #[test]
     fn super_reactions_count_apart_from_plain_ones() {
         let mut stores = Stores {
             current_user: Some(User {
@@ -7267,5 +7324,27 @@ mod tests {
         assert_eq!(stores.private_channels.len(), 1);
         assert_eq!(stores.private_channels[0].id, 900);
         assert_eq!(stores.private_channels[0].last_message_id, 1100);
+    }
+
+    #[test]
+    fn thread_from_value_reads_rate_limit_per_user() {
+        let with_rate = Thread::from_value(&json!({
+            "id": "55",
+            "parent_id": "10",
+            "type": 11,
+            "name": "Slow post",
+            "rate_limit_per_user": 15
+        }))
+        .expect("thread parses");
+        assert_eq!(with_rate.rate_limit_per_user, 15);
+
+        let without_rate = Thread::from_value(&json!({
+            "id": "56",
+            "parent_id": "10",
+            "type": 11,
+            "name": "Normal post"
+        }))
+        .expect("thread parses without slowmode");
+        assert_eq!(without_rate.rate_limit_per_user, 0);
     }
 }

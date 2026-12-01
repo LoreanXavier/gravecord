@@ -330,6 +330,14 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    /// macOS delivers capture events on its own queue; there is no window message queue to pump.
+    pub(super) fn pump_events(&self) {}
+
+    /// A closed window or display is reported through the `closed` callback, which stops the worker.
+    pub(super) fn is_source_alive(&self) -> bool {
+        true
+    }
+
     pub(super) fn start(
         settings: Settings,
         want: impl Fn() -> bool + Send + Sync + 'static,

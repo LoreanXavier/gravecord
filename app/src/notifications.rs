@@ -51,6 +51,8 @@ impl SoundThrottle {
 #[cfg(any(windows, test))]
 #[path = "../../crates/dc-setup/src/app_id.rs"]
 mod app_id;
+#[cfg(windows)]
+pub(crate) mod call_toolbar;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -134,6 +136,8 @@ pub(super) enum Command {
     Badge(i64, crate::branding::IconSet),
     Flash(bool),
     TaskbarReady,
+    #[cfg(windows)]
+    CallButtonsChanged,
 }
 
 pub struct Runtime {
@@ -151,12 +155,16 @@ pub struct Runtime {
     )>,
     #[cfg(target_os = "macos")]
     _worker: Option<gpui::Task<()>>,
+    #[cfg(windows)]
+    call_buttons: std::sync::Arc<Mutex<call_toolbar::Buttons>>,
 }
 impl Runtime {
     pub fn new(updates: UnboundedSender<Update>) -> Self {
         let capture = storage::is_capture_run();
         #[cfg(windows)]
         let taskbar_generation = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        #[cfg(windows)]
+        let call_buttons = std::sync::Arc::new(Mutex::new(call_toolbar::Buttons::default()));
         if capture {
             return Self {
                 sender: None,
@@ -170,15 +178,19 @@ impl Runtime {
                 pending: None,
                 #[cfg(target_os = "macos")]
                 _worker: None,
+                #[cfg(windows)]
+                call_buttons,
             };
         }
         let (sender, receiver) = sync_channel(20);
         #[cfg(windows)]
         let worker_generation = taskbar_generation.clone();
         #[cfg(windows)]
+        let worker_buttons = call_buttons.clone();
+        #[cfg(windows)]
         if std::thread::Builder::new()
             .name("gravecord-notifications".to_owned())
-            .spawn(move || windows::run(receiver, updates, worker_generation))
+            .spawn(move || windows::run(receiver, updates, worker_generation, worker_buttons))
             .is_err()
         {
             tracing::warn!("could not start the notification worker");
@@ -190,6 +202,8 @@ impl Runtime {
                 binding: None,
                 #[cfg(windows)]
                 taskbar_generation,
+                #[cfg(windows)]
+                call_buttons,
             };
         }
         #[cfg(target_os = "linux")]
@@ -219,6 +233,8 @@ impl Runtime {
             pending: Some((receiver, updates)),
             #[cfg(target_os = "macos")]
             _worker: None,
+            #[cfg(windows)]
+            call_buttons,
         }
     }
     pub fn attach(&mut self, window: &gpui::Window, _cx: &gpui::App) {
@@ -241,6 +257,18 @@ impl Runtime {
         #[cfg(target_os = "macos")]
         if let Some((commands, updates)) = self.pending.take() {
             self._worker = Some(macos::start(_cx, commands, updates));
+        }
+    }
+    #[cfg(windows)]
+    pub fn call_buttons(&self, voice: crate::tray::Voice) {
+        if let Some(sender) = &self.sender {
+            let buttons = call_toolbar::Buttons::from_voice(voice);
+            let mut desired = self.call_buttons.lock().unwrap();
+            if *desired != buttons {
+                *desired = buttons;
+                // A full queue already guarantees the worker will check the latest state.
+                let _ = sender.try_send(Command::CallButtonsChanged);
+            }
         }
     }
     pub fn badge(&mut self, count: i64) {

@@ -11,7 +11,36 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// Lossless high-resolution CDN URL for custom reaction emojis (`486020.js` DPR-scaled 96px).
+pub(super) fn custom_reaction_emoji_url(id: Id, animated: bool, animate_emoji: bool) -> String {
+    if animated && animate_emoji {
+        format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96&animated=true")
+    } else {
+        format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96&quality=lossless")
+    }
+}
+
 /// Assets used by the same message renderer in the timeline, pins and forwarded copies.
+pub(super) fn attachment_preview_url(attachment: &Attachment) -> Option<String> {
+    let (width, height) = super::fit_media(
+        attachment.width.unwrap_or(1),
+        attachment.height.unwrap_or(1),
+    );
+    if attachment.is_image() {
+        Some(attachment_url(attachment, width, height))
+    } else if attachment.is_video() {
+        Some(if reqwest::Url::parse(&attachment.proxy_url).is_ok() {
+            scaled_image_url(&attachment.proxy_url, false, width, height)
+        } else {
+            attachment
+                .video_poster_url()
+                .unwrap_or_else(|| attachment.proxy_url.clone())
+        })
+    } else {
+        None
+    }
+}
+
 pub(super) fn wanted(
     message: &Message,
     animate_gifs: bool,
@@ -25,21 +54,7 @@ pub(super) fn wanted(
     media.extend(super::poll::wanted(message));
     media.extend(super::components::wanted(message));
     for attachment in &message.attachments {
-        let (width, height) = super::fit_media(
-            attachment.width.unwrap_or(1),
-            attachment.height.unwrap_or(1),
-        );
-        let url = if attachment.is_image() {
-            attachment_url(attachment, width, height)
-        } else if attachment.is_video() {
-            if reqwest::Url::parse(&attachment.proxy_url).is_ok() {
-                scaled_image_url(&attachment.proxy_url, false, width, height)
-            } else {
-                attachment
-                    .video_poster_url()
-                    .unwrap_or_else(|| attachment.proxy_url.clone())
-            }
-        } else {
+        let Some(url) = attachment_preview_url(attachment) else {
             continue;
         };
         media.push((format!("attachment:{}", attachment.id), url));
@@ -357,6 +372,14 @@ pub(super) fn is_external_avif_url(base: &str) -> bool {
         })
 }
 
+/// `LazyImage.getFormatQuality` (module 619517): still images convert to WebP (`format=webp`),
+/// requesting `quality=lossless` only for PNG and AVIF sources so JPEG photos don't inflate into
+/// multi-megabyte lossless WebPs.
+fn wants_lossless_webp(url: &reqwest::Url) -> bool {
+    let path = url.path().to_ascii_lowercase();
+    path.ends_with(".png") || path.ends_with(".avif")
+}
+
 /// The proxy address with exactly these pixel dimensions (the viewer asks for the original size).
 pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> String {
     let Ok(mut url) = reqwest::Url::parse(base) else {
@@ -371,6 +394,12 @@ pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> 
         // Third-party converters and signed file URLs own their query parameters.
         return base.to_owned();
     }
+    // Direct CDN assets use `?size=N` (486020 / ViewIcons) rather than media proxy `width=`/`height=` params;
+    // rewriting `?size=` to `width=`/`height=` causes the CDN to ignore sizing and return 128px.
+    if url.host_str() == Some("cdn.discordapp.com") {
+        return base.trim_end_matches(['?', '&']).to_owned();
+    }
+    let lossless = !animated && wants_lossless_webp(&url);
     // A proxy URL may already describe a thumbnail. Replace its sizing parameters instead of sending two
     // widths (the proxy can keep the first), while retaining the attachment's signed query.
     let retained: Vec<(String, String)> = url
@@ -390,9 +419,10 @@ pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> 
         if avif {
             query.append_pair("animated", "true");
         } else if !animated {
-            query
-                .append_pair("format", "webp")
-                .append_pair("quality", "lossless");
+            query.append_pair("format", "webp");
+            if lossless {
+                query.append_pair("quality", "lossless");
+            }
         }
         query
             .append_pair("width", &width.to_string())
@@ -722,10 +752,17 @@ impl Root {
                 .into_any_element(),
             Some(wrapper) => {
                 let key = format!("attachment:{}", attachment.id);
+                // macOS draws the video's own frame or a live poster; a still preview here would be stale.
                 let poster = if cfg!(target_os = "macos") {
                     None
                 } else {
-                    self.images.get(&key).cloned()
+                    let poster = self.images.get(&key).cloned();
+                    if poster.is_none()
+                        && let Some(url) = attachment_preview_url(attachment)
+                    {
+                        self.images.want(key.clone(), url);
+                    }
+                    poster
                 };
                 div()
                     .id(SharedString::from(format!("attachment-{}", attachment.id)))
@@ -758,6 +795,11 @@ impl Root {
         let key = format!("attachment:{}", attachment.id);
         let hovered = key.clone();
         let image = self.images.get(&key).cloned();
+        if image.is_none()
+            && let Some(url) = attachment_preview_url(attachment)
+        {
+            self.images.want(key.clone(), url);
+        }
         let clicked = message.clone();
         let (url, media_key) = (attachment.url.clone(), key.clone());
         let (w, h) = size;
@@ -859,9 +901,17 @@ impl Root {
             .child(inner_media)
             .when(!hidden, |this| {
                 let open_key = key.clone();
+                let (hover_msg, press_msg, press_key) =
+                    (clicked.clone(), clicked.clone(), key.clone());
                 // Not in the pinned client: where the viewer opens from (`motion/media_open.rs`).
                 this.child(self.anchor_probe(super::lightbox::source_key(&key)))
                     .children(self.alt_text_overlay(attachment, cx))
+                    .children(self.favorite_anything_star(
+                        format!("{id_prefix}-fav-any-{}", attachment.id),
+                        group.clone(),
+                        attachment,
+                        cx,
+                    ))
                     .children(favorite_target.map(|target| {
                         self.gif_favorite_button(
                             format!("{id_prefix}-gif-fav-{}", attachment.id),
@@ -871,8 +921,17 @@ impl Root {
                         )
                     }))
                     .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                        this.media_hover(&hovered, *inside, cx)
+                        this.media_hover(&hovered, *inside, cx);
+                        if *inside {
+                            this.preload_lightbox_item(&hover_msg, &hovered);
+                        }
                     }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, _| {
+                            this.preload_lightbox_item(&press_msg, &press_key);
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_lightbox(&clicked, &open_key, cx);
                     }))
@@ -1604,6 +1663,8 @@ mod tests {
         let animated = image_url(&result, true, 960, 480);
         assert!(!animated.contains("format="));
         assert!(!animated.contains("quality="));
+        let cdn_avatar = "https://cdn.discordapp.com/avatars/1/abc.webp?size=1024";
+        assert_eq!(image_url(cdn_avatar, false, 512, 512), cdn_avatar);
     }
 
     #[cfg(target_os = "macos")]
@@ -1685,7 +1746,27 @@ mod tests {
         assert!(!attachment.is_animated());
         attachment.proxy_url = "https://example.com/static.webp".into();
         let url = attachment_url(&attachment, 160, 96);
-        assert!(url.contains("?format=webp&quality=lossless&width=160&height=96"));
+        assert!(url.contains("?format=webp&width=160&height=96"));
+        assert!(!url.contains("quality=lossless"));
+
+        for photo in [
+            "https://example.com/photo.jpg",
+            "https://example.com/photo.JPEG",
+        ] {
+            attachment.proxy_url = photo.into();
+            let u = attachment_url(&attachment, 320, 240);
+            assert!(u.contains("?format=webp&width=320&height=240"));
+            assert!(!u.contains("quality=lossless"));
+        }
+
+        for lossless in [
+            "https://example.com/shot.png",
+            "https://example.com/shot.AVIF",
+        ] {
+            attachment.proxy_url = lossless.into();
+            let u = attachment_url(&attachment, 320, 240);
+            assert!(u.contains("?format=webp&quality=lossless&width=320&height=240"));
+        }
     }
 
     #[test]

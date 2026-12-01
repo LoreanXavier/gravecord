@@ -152,7 +152,7 @@ pub(super) fn start(
     let mut local_page = None;
     let captures_stills = matches!(&page, Page::Url { .. });
     builder = match page {
-        Page::Html(html, _) => {
+        Page::Html(html, _, _) => {
             // Discord's Embedded App SDK accepts this origin. A unique path confines IPC to the
             // supplied relay document, and its iframe sends only the origin as the referrer.
             let url = format!(
@@ -170,7 +170,7 @@ pub(super) fn start(
             }
         }
         Page::Site(url) => builder.with_url(url),
-        Page::Url { url, referer } => {
+        Page::Url { url, referer, .. } => {
             let mut headers = wry::http::HeaderMap::new();
             if let Some(referer) =
                 referer.and_then(|value| wry::http::HeaderValue::from_str(&value).ok())

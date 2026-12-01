@@ -289,6 +289,9 @@ impl Root {
     }
 
     pub(super) fn active_now_visible(&self) -> bool {
+        if super::plugin_hooks::equi_tweaks::remove_activity_section() {
+            return false;
+        }
         self.guild.is_none()
             && self.channel.is_none()
             && !self.nitro_open
@@ -1107,10 +1110,16 @@ impl Root {
                             .child(text(dc_intl::t!("eXan7B"), 12., 16., 400., "--text-muted")),
                     )
                     .child(
-                        text("LIVE", 12., 16., 600., "--white")
-                            .px(px(6.))
-                            .rounded(px(8.))
-                            .bg(color("--status-danger")),
+                        text(
+                            dc_intl::t("dI3q4h").to_uppercase(),
+                            12.,
+                            16.,
+                            600.,
+                            "--white",
+                        )
+                        .px(px(6.))
+                        .rounded(px(8.))
+                        .bg(color("--status-danger")),
                     ),
             )
             .child(

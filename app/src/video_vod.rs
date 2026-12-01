@@ -219,6 +219,7 @@ pub(crate) struct VodPlayer {
     playback_rate: f32,
     clock_anchor: Option<Instant>,
     clock_base_secs: f64,
+    audio_started: bool,
     /// The number and time of the last play this video asked of the shared audio engine, until the engine's status
     /// shows it applied ([`voice_player::Status::play_seq`]). The status is published after the engine's next
     /// render, which can take long when the output device opens for the first sound; until then it describes what
@@ -261,6 +262,7 @@ impl VodPlayer {
             playback_rate: 1.0,
             clock_anchor: None,
             clock_base_secs: 0.0,
+            audio_started: false,
             engine_asked: None,
             active_seek_generation: 0,
             current_frame: None,
@@ -289,6 +291,7 @@ impl VodPlayer {
         engine.set_muted(muted);
         let seq = engine.play(&key, clip, from);
         self.engine_asked = Some((seq, Instant::now()));
+        self.audio_started = true;
     }
 
     fn audio_engine(&self) -> &voice_player::Engine {
@@ -498,7 +501,7 @@ impl VodPlayer {
             .shared
             .lock()
             .is_ok_and(|shared| shared.audio.is_some());
-        if has_audio {
+        if has_audio && self.audio_started {
             let engine = self.audio_engine();
             if pending || engine.status().key.as_deref() == Some(&self.key) {
                 engine.pause();
@@ -521,7 +524,10 @@ impl VodPlayer {
             .shared
             .lock()
             .is_ok_and(|shared| shared.audio.is_some());
-        if has_audio && self.audio_engine().status().key.as_deref() == Some(&self.key) {
+        if has_audio
+            && self.audio_started
+            && self.audio_engine().status().key.as_deref() == Some(&self.key)
+        {
             self.audio_engine().set_speed(clamped);
         }
     }
@@ -534,7 +540,7 @@ impl VodPlayer {
             .shared
             .lock()
             .is_ok_and(|shared| shared.audio.is_some());
-        if !has_audio {
+        if !has_audio || !self.audio_started {
             return;
         }
         let (vol, is_muted) = (self.volume, self.muted);
@@ -590,7 +596,9 @@ impl VodPlayer {
         }
         // The picture from before the seek stays until the first one after it is decoded.
         self.frame_stale = self.current_frame.is_some();
-        if let Some(clip) = audio {
+        if self.audio_started
+            && let Some(clip) = audio
+        {
             let status = self.audio_engine().status();
             if self.playing && self.engine_asked.is_some() {
                 // The play has not reached the engine yet: it is asked again from the new position.
@@ -631,7 +639,7 @@ impl VodPlayer {
             self.position_secs = secs;
             return;
         }
-        if audio {
+        if audio && self.audio_started && self.engine_asked.is_none() {
             let status = self.audio_engine().status();
             if status.key.as_deref() == Some(&self.key) {
                 self.position_secs = status.position.max(0.0);
@@ -709,64 +717,75 @@ impl VodPlayer {
 
         if matches!(status, LoadStatus::Failed(_)) {
             self.playing = false;
+            self.audio_started = false;
             self.clock_anchor = None;
             self.av.reset();
         } else if self.playing && has_audio {
-            let engine_status = self.audio_engine().status();
-            let waiting_for_engine = match self.engine_asked {
-                Some((seq, _)) if engine_status.play_seq >= seq => {
-                    self.engine_asked = None;
-                    false
+            if !self.audio_started {
+                if let Some(clip) = audio_clip {
+                    self.start_audio_clip(clip, self.position_secs);
                 }
-                Some((_, asked)) => asked.elapsed() < ENGINE_ACK_GRACE,
-                None => false,
-            };
-            if waiting_for_engine {
-                // The sound has not started yet: the picture waits with it (a browser's `play()` before data).
                 self.clock_base_secs = self.position_secs;
                 self.clock_anchor = Some(Instant::now());
                 self.av.reset();
-            } else if engine_status.key.as_deref() == Some(&self.key) {
-                if !engine_status.playing && !engine_status.ended {
-                    if engine_status.error.is_some() {
-                        if let Some(anchor) = self.clock_anchor {
-                            self.position_secs = self.clock_base_secs
-                                + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
-                        } else {
-                            self.clock_anchor = Some(Instant::now());
-                        }
-                    } else {
-                        self.playing = false;
-                        self.clock_anchor = None;
+            } else {
+                let engine_status = self.audio_engine().status();
+                let waiting_for_engine = match self.engine_asked {
+                    Some((seq, _)) if engine_status.play_seq >= seq => {
+                        self.engine_asked = None;
+                        false
                     }
-                } else if engine_status.ended {
-                    let clip_end = audio_clip.as_ref().map_or(0.0, |clip| clip.seconds());
-                    if duration.is_none_or(|dur| dur <= clip_end + SEEK_END_EPSILON) {
-                        self.position_secs = duration.unwrap_or(clip_end);
-                        self.playing = false;
-                        self.ended = true;
-                        self.clock_anchor = None;
-                    } else if self.clock_anchor.is_none() {
-                        self.clock_base_secs = clip_end;
-                        self.clock_anchor = Some(Instant::now());
-                    } else if let Some(anchor) = self.clock_anchor {
-                        self.position_secs = self.clock_base_secs
-                            + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
-                    }
-                } else {
-                    // The sound is the master clock; the picture eases toward its reports.
-                    let wall = self.epoch.elapsed().as_secs_f64();
-                    self.position_secs = self.av.follow(wall, engine_status.position.max(0.0));
+                    Some((_, asked)) => asked.elapsed() < ENGINE_ACK_GRACE,
+                    None => false,
+                };
+                if waiting_for_engine {
+                    // The sound has not started yet: the picture waits with it (a browser's `play()` before data).
                     self.clock_base_secs = self.position_secs;
                     self.clock_anchor = Some(Instant::now());
+                    self.av.reset();
+                } else if engine_status.key.as_deref() == Some(&self.key) {
+                    if !engine_status.playing && !engine_status.ended {
+                        if engine_status.error.is_some() {
+                            if let Some(anchor) = self.clock_anchor {
+                                self.position_secs = self.clock_base_secs
+                                    + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
+                            } else {
+                                self.clock_anchor = Some(Instant::now());
+                            }
+                        } else {
+                            self.playing = false;
+                            self.clock_anchor = None;
+                        }
+                    } else if engine_status.ended {
+                        let clip_end = audio_clip.as_ref().map_or(0.0, |clip| clip.seconds());
+                        if duration.is_none_or(|dur| dur <= clip_end + SEEK_END_EPSILON) {
+                            self.position_secs = duration.unwrap_or(clip_end);
+                            self.playing = false;
+                            self.ended = true;
+                            self.clock_anchor = None;
+                        } else if self.clock_anchor.is_none() {
+                            self.clock_base_secs = clip_end;
+                            self.clock_anchor = Some(Instant::now());
+                        } else if let Some(anchor) = self.clock_anchor {
+                            self.position_secs = self.clock_base_secs
+                                + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
+                        }
+                    } else {
+                        // The sound is the master clock; the picture eases toward its reports.
+                        let wall = self.epoch.elapsed().as_secs_f64();
+                        self.position_secs = self.av.follow(wall, engine_status.position.max(0.0));
+                        self.clock_base_secs = self.position_secs;
+                        self.clock_anchor = Some(Instant::now());
+                    }
+                } else if engine_status.key.is_some() && engine_status.playing {
+                    // Another voice message, audio card, or video took exclusive playback.
+                    self.playing = false;
+                    self.audio_started = false;
+                    self.clock_anchor = None;
+                } else if let Some(clip) = audio_clip {
+                    // Worker just finished loading audio after user clicked Play.
+                    self.start_audio_clip(clip, self.position_secs);
                 }
-            } else if engine_status.key.is_some() && engine_status.playing {
-                // Another voice message, audio card, or video took exclusive playback.
-                self.playing = false;
-                self.clock_anchor = None;
-            } else if let Some(clip) = audio_clip {
-                // Worker just finished loading audio after user clicked Play.
-                self.start_audio_clip(clip, self.position_secs);
             }
         } else if self.playing {
             if !matches!(status, LoadStatus::Ready) {
@@ -901,6 +920,11 @@ impl VodPlayer {
         self.sync.wake.notify_all();
         out
     }
+
+    #[cfg(test)]
+    pub(crate) fn engine_key(&self) -> &str {
+        &self.key
+    }
 }
 
 impl Drop for VodPlayer {
@@ -910,10 +934,13 @@ impl Drop for VodPlayer {
             shared.clear_ring();
         }
         self.sync.wake.notify_all();
-        if self.playing {
+        if self.audio_started {
             let engine = self.audio_engine();
-            if engine.status().key.as_deref() == Some(&self.key) {
-                engine.pause();
+            let status = engine.status();
+            let still_ours = status.key.as_deref() == Some(&self.key)
+                || self.engine_asked.is_some_and(|(seq, _)| status.play_seq < seq);
+            if still_ours {
+                engine.stop();
             }
         }
     }
@@ -971,7 +998,9 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         let (samples, total_100ns, reorder_depth) = track.vod_timing();
         (samples.to_vec(), total_100ns, reorder_depth)
     };
+    let transform = track.transform();
     let mut dimensions = track.dimensions();
+    let mut display_dimensions = track.display_dimensions();
     let config = VodConfig {
         codec: track.codec(),
         width: dimensions.map(|(w, _)| w),
@@ -1012,7 +1041,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         .map_or(video_secs, |clip| video_secs.max(clip.seconds()));
 
     if let Ok(mut shared) = sync.shared.lock() {
-        shared.dimensions = dimensions;
+        shared.dimensions = display_dimensions;
         shared.duration_secs = Some(duration_secs);
         shared.audio = audio;
         shared.loaded_at = Some(Instant::now());
@@ -1117,11 +1146,13 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 for (pts_100ns, picture) in frames {
                     if dimensions.is_none() {
                         dimensions = Some((picture.width, picture.height));
+                        display_dimensions =
+                            Some(transform.display_dimensions(picture.width, picture.height));
                     }
                     if pts_100ns < target_100ns && lookahead.is_empty() {
                         pre_target = Some((pts_100ns, picture));
                     } else {
-                        let Some(image) = picture_to_render_image(&picture) else {
+                        let Some(image) = picture_to_render_image(&picture, transform) else {
                             continue;
                         };
                         lookahead.push(DecodedFrame {
@@ -1146,7 +1177,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     Some(DecodedFrame {
                         pts_secs: (pts_100ns as f64) / 10_000_000.0,
                         duration_secs: lookup_duration(pts_100ns),
-                        image: picture_to_render_image(&picture)?,
+                        image: picture_to_render_image(&picture, transform)?,
                     })
                 })
             };
@@ -1160,7 +1191,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     }
                 } else {
                     if shared.dimensions.is_none() {
-                        shared.dimensions = dimensions;
+                        shared.dimensions = display_dimensions;
                     }
                     if let Some(frame) = pre_target {
                         shared.ring.push_back(frame);
@@ -1225,6 +1256,8 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         for (pts_100ns, picture) in frames {
             if dimensions.is_none() {
                 dimensions = Some((picture.width, picture.height));
+                display_dimensions =
+                    Some(transform.display_dimensions(picture.width, picture.height));
             }
             let pts_secs = (pts_100ns as f64) / 10_000_000.0;
             let duration_secs = lookup_duration(pts_100ns);
@@ -1238,7 +1271,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 continue;
             }
             skipped_in_a_row = 0;
-            if let Some(image) = picture_to_render_image(&picture) {
+            if let Some(image) = picture_to_render_image(&picture, transform) {
                 converted.push(DecodedFrame {
                     pts_secs,
                     duration_secs,
@@ -1255,7 +1288,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 continue;
             }
             if shared.dimensions.is_none() {
-                shared.dimensions = dimensions;
+                shared.dimensions = display_dimensions;
             }
             shared.decoded_frames += late;
             shared.dropped_frames += late;
@@ -1277,9 +1310,19 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
     }
 }
 
-fn picture_to_render_image(picture: &Picture) -> Option<Arc<RenderImage>> {
-    let (w, h, bgra) = if picture.width > 1920 || picture.height > 1080 {
-        let (w, h, mut rgba) = dc_clips::preview::scaled_rgba_area(picture, 1920, 1080)?;
+fn picture_to_render_image(
+    picture: &Picture,
+    transform: crate::video_container::VideoTransform,
+) -> Option<Arc<RenderImage>> {
+    let (w, h, bgra) = if picture.width.max(picture.height) > 1920
+        || picture.width.min(picture.height) > 1080
+    {
+        let (max_w, max_h) = if picture.height > picture.width {
+            (1080, 1920)
+        } else {
+            (1920, 1080)
+        };
+        let (w, h, mut rgba) = dc_clips::preview::scaled_rgba_area(picture, max_w, max_h)?;
         for px in rgba.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
@@ -1287,7 +1330,10 @@ fn picture_to_render_image(picture: &Picture) -> Option<Arc<RenderImage>> {
     } else {
         (picture.width, picture.height, picture.to_bgra()?)
     };
-    let buffer = image::RgbaImage::from_raw(w, h, bgra)?;
+    let mut buffer = image::RgbaImage::from_raw(w, h, bgra)?;
+    if !transform.is_identity() {
+        buffer = transform.apply_rgba(buffer);
+    }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
@@ -2040,5 +2086,107 @@ mod tests {
         // Clicking play again on an unrecoverable format error must not get stuck playing.
         player.play(1.0, false);
         assert!(!player.playing());
+    }
+
+    #[test]
+    fn a_stale_ended_or_paused_engine_clip_does_not_block_fresh_vod_play() {
+        let palette = [[200, 40, 40], [40, 200, 40], [40, 40, 200], [200, 200, 40]];
+        let mp4 = Arc::new(synthetic_mp4(64, 48, 2, &palette, 2).unwrap());
+
+        for (tag, stale_ended, stale_pos) in [
+            ("video:test-stale-ended", true, 2.0),
+            ("video:test-stale-paused", false, 1.0),
+        ] {
+            let mut player =
+                VodPlayer::new(tag, "https://example.invalid/stale.mp4", Some(mp4.clone()));
+            let (engine, _reported) = voice_player::Engine::stalled(voice_player::Status {
+                key: Some(tag.into()),
+                playing: false,
+                ended: stale_ended,
+                position: stale_pos,
+                play_seq: 1,
+                ..Default::default()
+            });
+            player.test_engine = Some(Arc::new(engine));
+            player.start_load();
+            let _ = wait_ready(&mut player);
+
+            // Simulate clicking Play while worker audio hasn't arrived yet, then audio arriving later.
+            player.play(1.0, false);
+            assert!(player.playing(), "{tag}: play starts before audio arrives");
+            assert!(
+                player.engine_asked.is_none(),
+                "{tag}: engine play deferred until audio exists"
+            );
+
+            player.attach_audio_for_test(Arc::new(Clip::from_samples(vec![0.1; 48_000 * 3])));
+            let tick = player.tick();
+            assert!(
+                tick.playing,
+                "{tag}: stale engine clip must not stop fresh player"
+            );
+            assert!(!tick.ended, "{tag}: fresh player must not inherit ended");
+            assert!(
+                tick.position < 0.05,
+                "{tag}: fresh player starts at 0, got {}",
+                tick.position
+            );
+            assert!(player.audio_started, "{tag}: audio_started armed");
+            assert!(
+                player.engine_asked.is_some(),
+                "{tag}: fresh player submitted audio clip to engine"
+            );
+            let _ = player.take_all_images();
+        }
+    }
+
+    #[test]
+    fn dropping_an_ended_vod_player_unloads_the_engine() {
+        let palette = [[200, 40, 40], [40, 200, 40], [40, 40, 200], [200, 200, 40]];
+        let mp4 = Arc::new(synthetic_mp4(64, 48, 2, &palette, 2).unwrap());
+        let engine = Arc::new(voice_player::Engine::start(true));
+
+        let mut player = VodPlayer::new(
+            "video:test-drop-ended",
+            "https://example.invalid/drop.mp4",
+            Some(mp4),
+        );
+        player.test_engine = Some(engine.clone());
+        player.start_load();
+        let _ = wait_ready(&mut player);
+        player.attach_audio_for_test(Arc::new(Clip::from_samples(vec![0.1; 48_000 * 3])));
+        player.play(1.0, false);
+
+        let mut loaded = false;
+        for _ in 0..50 {
+            let _ = player.tick();
+            if player.audio_started
+                && engine.status().key.as_deref() == Some("video:test-drop-ended")
+            {
+                loaded = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(loaded, "engine loaded active VOD clip before end");
+
+        // Simulate completed playback before channel switch drops the VodPlayer.
+        player.playing = false;
+        player.ended = true;
+        drop(player);
+
+        let mut unloaded = false;
+        for _ in 0..40 {
+            if engine.status().key.is_none() {
+                unloaded = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            unloaded,
+            "dropping an ended VodPlayer must unload the engine clip (got {:?})",
+            engine.status().key
+        );
     }
 }

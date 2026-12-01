@@ -11,7 +11,7 @@ use super::{Root, color, icon, window_controls};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use crate::parity::Parity;
-use dc_state::Id;
+use dc_state::{Id, permissions};
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, SharedString, Subscription, Window,
     deferred, div, img, prelude::*, px,
@@ -291,6 +291,7 @@ pub(crate) struct ServerSettings {
     pub(super) welcome: super::server_welcome::WelcomeState,
     pub(super) landing: super::server_landing::LandingState,
     pub(super) scroll: gpui::ScrollHandle,
+    pub(super) sidebar_scroll: gpui::ScrollHandle,
     /// Members' `settingsHorizontalScroller_mg3aTC`.
     pub(super) members_hscroll: gpui::ScrollHandle,
     /// Bots and Apps' search box and what it holds.
@@ -387,7 +388,120 @@ impl ServerSettings {
     }
 }
 
+fn page_allowed_for_perms(perms: u64, page: Page) -> bool {
+    let has_all = |bits: u64| perms & bits == bits;
+    let has_any = |bits: u64| perms & bits != 0;
+    match page {
+        Page::Profile
+        | Page::Tag
+        | Page::Engagement
+        | Page::BoostPerks
+        | Page::Invites
+        | Page::Access
+        | Page::SafetySetup
+        | Page::AutoMod
+        | Page::Community
+        | Page::Welcome
+        | Page::Landing
+        | Page::Template
+        | Page::AppDirectory => has_all(permissions::MANAGE_GUILD),
+        Page::Emoji | Page::Stickers | Page::Soundboard => has_any(
+            permissions::CREATE_GUILD_EXPRESSIONS | permissions::MANAGE_GUILD_EXPRESSIONS,
+        ),
+        Page::Members => has_any(
+            permissions::ADMINISTRATOR
+                | permissions::MANAGE_GUILD
+                | permissions::BAN_MEMBERS
+                | permissions::KICK_MEMBERS
+                | permissions::MODERATE_MEMBERS
+                | permissions::MANAGE_ROLES
+                | permissions::MANAGE_NICKNAMES,
+        ),
+        Page::Roles => has_all(permissions::MANAGE_ROLES),
+        Page::Integrations => has_any(permissions::MANAGE_GUILD | permissions::MANAGE_WEBHOOKS),
+        Page::AuditLog => has_all(permissions::VIEW_AUDIT_LOG),
+        Page::Bans => has_any(permissions::BAN_MEMBERS | permissions::VIEW_AUDIT_LOG),
+        Page::Onboarding => {
+            has_all(permissions::MANAGE_GUILD) && has_all(permissions::MANAGE_ROLES)
+        }
+        Page::Insights => has_all(permissions::VIEW_GUILD_ANALYTICS),
+    }
+}
+
 impl Root {
+    pub(super) fn server_settings_page_allowed(&self, guild: Id, page: Page) -> bool {
+        let Some(me) = self.stores.me() else {
+            return false;
+        };
+        let Some(known) = self.stores.guild(guild) else {
+            return false;
+        };
+        page_allowed_for_perms(permissions::guild_permissions(known, me), page)
+    }
+
+    fn server_settings_item_visible(&self, guild: Id, community: bool, target: Page) -> bool {
+        if !self.server_settings_page_allowed(guild, target) {
+            return false;
+        }
+        if community && target == Page::AutoMod {
+            return false;
+        }
+        if target == Page::Onboarding && !self.onboarding_allowed(guild) {
+            return false;
+        }
+        if target == Page::Welcome && !self.welcome_listed(guild) {
+            return false;
+        }
+        if target == Page::Landing && !self.landing_listed(guild) {
+            return false;
+        }
+        true
+    }
+
+    fn server_settings_first_page(&self, guild: Id) -> Option<Page> {
+        let community = self
+            .stores
+            .guild(guild)
+            .is_some_and(|known| known.features.iter().any(|feature| feature == "COMMUNITY"));
+        if self.server_settings_item_visible(guild, community, Page::Profile) {
+            return Some(Page::Profile);
+        }
+        SIDEBAR.iter().flatten().find_map(|(_, items)| {
+            let items: &[(Page, &str)] =
+                if community && matches!(items.first(), Some((Page::Community, _))) {
+                    COMMUNITY_ITEMS
+                } else {
+                    items
+                };
+            items.iter().find_map(|(target, _)| {
+                (*target != Page::AppDirectory
+                    && self.server_settings_item_visible(guild, community, *target))
+                .then_some(*target)
+            })
+        })
+    }
+
+    fn server_settings_dirty(&self, cx: &Context<Self>) -> bool {
+        let Some(open) = self.server_settings.as_ref() else {
+            return false;
+        };
+        match open.page {
+            Page::Profile => open.values(cx) != open.saved,
+            Page::Roles => self.roles_dirty(),
+            Page::Template => self.template_dirty(open.guild, cx),
+            Page::Engagement => self.engagement_dirty(),
+            Page::Integrations => self.webhook_dirty(open.guild, cx),
+            Page::Access => self.access_dirty(open.guild, cx),
+            Page::Community => self.overview_dirty(),
+            Page::BoostPerks => self.boost_dirty(),
+            Page::Tag => self.tag_dirty(),
+            Page::Onboarding => self.onboarding_dirty(),
+            Page::Welcome => self.welcome_dirty(),
+            Page::Landing => self.landing_dirty(),
+            _ => false,
+        }
+    }
+
     /// Server Settings opened on one of its pages, as the picker's Add Emoji button lands on Emoji.
     pub(super) fn open_server_settings_at(
         &mut self,
@@ -396,7 +510,12 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.open_server_settings(guild, cx);
-        if let Some(open) = self.server_settings.as_mut() {
+        if !self.server_settings_page_allowed(guild, page) {
+            return;
+        }
+        if let Some(open) = self.server_settings.as_mut()
+            && open.page != page
+        {
             open.page = page;
             self.request_server_page(guild, page, cx);
         }
@@ -406,6 +525,9 @@ impl Root {
         if !self.stores.guilds.iter().any(|known| known.id == guild) {
             return;
         }
+        let Some(initial_page) = self.server_settings_first_page(guild) else {
+            return;
+        };
         let plain = |cx: &mut Context<Self>| cx.new(|cx| Editor::new(super::editor_style(), cx));
         let name = plain(cx);
         let description = cx.new(|cx| {
@@ -450,7 +572,7 @@ impl Root {
         events.push(games_events);
         self.server_settings = Some(ServerSettings {
             guild,
-            page: Page::Profile,
+            page: initial_page,
             name,
             description,
             traits,
@@ -485,6 +607,7 @@ impl Root {
             welcome: Default::default(),
             landing: Default::default(),
             scroll: Default::default(),
+            sidebar_scroll: Default::default(),
             members_hscroll: Default::default(),
             apps_search: None,
             apps_query: String::new(),
@@ -503,15 +626,21 @@ impl Root {
             members: None,
             _events: events,
         });
-        let _ = self.requests.send(Request::Fetch {
-            key: format!("{PROFILE_KEY}{guild}"),
-            route: format!("/guilds/{guild}/profile"),
-        });
-        self.request_profile_games(guild);
-        if self
-            .stores
-            .guild(guild)
-            .is_some_and(|known| known.features.iter().any(|feature| feature == "COMMUNITY"))
+        if self.server_settings_page_allowed(guild, Page::Profile) {
+            let _ = self.requests.send(Request::Fetch {
+                key: format!("{PROFILE_KEY}{guild}"),
+                route: format!("/guilds/{guild}/profile"),
+            });
+            self.request_profile_games(guild);
+        }
+        if initial_page != Page::Profile {
+            self.request_server_page(guild, initial_page, cx);
+        }
+        if self.server_settings_page_allowed(guild, Page::Community)
+            && self
+                .stores
+                .guild(guild)
+                .is_some_and(|known| known.features.iter().any(|feature| feature == "COMMUNITY"))
         {
             self.request_welcome(guild);
             self.request_discovery(guild);
@@ -968,7 +1097,7 @@ impl Root {
         }
 
         // Private Profile beside the card non-members see, faded while the profile is public (module 989433 `I4`).
-        let private_card = self.private_server_card(guild, open.color.as_deref());
+        let private_card = self.private_server_card(guild, open.color.as_deref(), 192.);
         let private_row = div()
             .flex()
             .gap(px(32.))
@@ -1069,18 +1198,23 @@ impl Root {
     }
 
     /// Module 576055: the card non-members see for a private server, the banner over "Private Server".
-    fn private_server_card(&self, guild: Id, color_hex: Option<&str>) -> AnyElement {
+    pub(super) fn private_server_card(
+        &self,
+        guild: Id,
+        color_hex: Option<&str>,
+        width: f32,
+    ) -> AnyElement {
         let base = color_hex
             .and_then(hex_rgb)
             .unwrap_or_else(|| self.guild_banner_base(guild));
-        let banner = self.banner_image(base, 190, 120);
+        let banner = self.banner_image(base, (width - 2.) as u32, 120);
         let known = self.stores.guilds.iter().find(|known| known.id == guild);
         // Module 576055 is given `name: null` here: no picture, a "?" in its place, as captured.
         let _ = known;
         let picture = None;
         let acronym = "?".to_owned();
         div()
-            .w(px(192.))
+            .w(px(width))
             .rounded(px(16.))
             .border_1()
             .border_color(color("--border-subtle"))
@@ -1088,7 +1222,7 @@ impl Root {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(img(banner).w(px(190.)).h(px(120.)).rounded_t(px(15.)))
+            .child(img(banner).w(px(width - 2.)).h(px(120.)).rounded_t(px(15.)))
             .child(
                 div()
                     .mt(px(-34.))
@@ -1104,7 +1238,7 @@ impl Root {
                     .line_height(px(24.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child("Private Server"),
+                    .child(dc_intl::tr("Private Server")),
             )
             .child(
                 div()
@@ -1113,7 +1247,9 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-subtle"))
-                    .child("The server has limited who can see this profile."),
+                    .child(dc_intl::tr(
+                        "The server has limited who can see this profile.",
+                    )),
             )
             .into_any_element()
     }
@@ -1137,22 +1273,7 @@ impl Root {
             .iter()
             .find(|known| known.id == open.guild)?;
         let page = open.page;
-        // The notice belongs to the page: Server Profile's values, or the Roles drafts.
-        let dirty = match page {
-            Page::Profile => open.values(cx) != open.saved,
-            Page::Roles => self.roles_dirty(),
-            Page::Template => self.template_dirty(open.guild, cx),
-            Page::Engagement => self.engagement_dirty(),
-            Page::Integrations => self.webhook_dirty(open.guild, cx),
-            Page::Access => self.access_dirty(open.guild, cx),
-            Page::Community => self.overview_dirty(),
-            Page::BoostPerks => self.boost_dirty(),
-            Page::Tag => self.tag_dirty(),
-            Page::Onboarding => self.onboarding_dirty(),
-            Page::Welcome => self.welcome_dirty(),
-            Page::Landing => self.landing_dirty(),
-            _ => false,
-        };
+        let dirty = self.server_settings_dirty(cx);
         let mut nav = div()
             .w(px(264.))
             .pt(px(60.))
@@ -1166,19 +1287,45 @@ impl Root {
             .stores
             .guild(open.guild)
             .is_some_and(|known| known.features.iter().any(|feature| feature == "COMMUNITY"));
+        let mut had_group = false;
+        let mut pending_sep = false;
         for (index, group) in SIDEBAR.iter().enumerate() {
             match group {
                 None => {
-                    nav = nav.child(
-                        div()
-                            .flex_none()
-                            .mx(px(10.))
-                            .my(px(8.))
-                            .h(px(1.))
-                            .bg(color("--border-subtle")),
-                    )
+                    if had_group {
+                        pending_sep = true;
+                    }
                 }
                 Some((header, items)) => {
+                    let items: &[(Page, &str)] =
+                        if community && matches!(items.first(), Some((Page::Community, _))) {
+                            COMMUNITY_ITEMS
+                        } else {
+                            items
+                        };
+                    let visible: Vec<(Page, &'static str)> = items
+                        .iter()
+                        .copied()
+                        .filter(|(target, _)| {
+                            self.server_settings_item_visible(open.guild, community, *target)
+                        })
+                        .collect();
+                    if visible.is_empty() {
+                        continue;
+                    }
+                    if pending_sep {
+                        nav = nav.child(
+                            div()
+                                .flex_none()
+                                .mx(px(10.))
+                                .my(px(8.))
+                                .h(px(1.))
+                                .bg(color("--border-subtle")),
+                        );
+                        pending_sep = false;
+                    }
+                    let first_visible = !had_group;
+                    had_group = true;
                     let header = if index == 0 {
                         Some(guild.name.clone())
                     } else {
@@ -1188,7 +1335,7 @@ impl Root {
                         nav = nav.child(
                             div()
                                 .flex_none()
-                                .h(px(if index == 0 { 24. } else { 30. }))
+                                .h(px(if first_visible { 24. } else { 30. }))
                                 .px(px(10.))
                                 .pb(px(6.))
                                 .flex()
@@ -1200,26 +1347,7 @@ impl Root {
                                 .child(header),
                         );
                     }
-                    let items: &[(Page, &str)] =
-                        if community && matches!(items.first(), Some((Page::Community, _))) {
-                            COMMUNITY_ITEMS
-                        } else {
-                            items
-                        };
-                    for (target, label) in items.iter() {
-                        let target = *target;
-                        if community && target == Page::AutoMod {
-                            continue;
-                        }
-                        if target == Page::Onboarding && !self.onboarding_allowed(open.guild) {
-                            continue;
-                        }
-                        if target == Page::Welcome && !self.welcome_listed(open.guild) {
-                            continue;
-                        }
-                        if target == Page::Landing && !self.landing_listed(open.guild) {
-                            continue;
-                        }
+                    for (target, label) in visible {
                         // `decoration`.
                         let decoration = if target == Page::Onboarding {
                             self.onboarding_decoration(open.guild)
@@ -1255,7 +1383,7 @@ impl Root {
                                 .when(target != page, |this| {
                                     this.hover(|style| style.bg(color("--background-mod-subtle")))
                                 })
-                                .child(div().flex_1().child(*label))
+                                .child(div().flex_1().child(label))
                                 .when(launch, |this| {
                                     this.child(icon("open_external", 16., "--icon-subtle"))
                                 })
@@ -1278,6 +1406,15 @@ impl Root {
                                                 .as_ref()
                                                 .map_or(0, |open| open.guild)
                                         ));
+                                        return;
+                                    }
+                                    let current_page =
+                                        this.server_settings.as_ref().map(|open| open.page);
+                                    if current_page
+                                        .is_some_and(|current| current != target || to_view)
+                                        && this.server_settings_dirty(cx)
+                                    {
+                                        cx.notify();
                                         return;
                                     }
                                     // `po`: Members leaves settings for the server's own Members view.
@@ -1315,29 +1452,35 @@ impl Root {
                 }
             }
         }
-        nav = nav.child(
-            div()
-                .id("server-settings-delete")
-                .flex_none()
-                .h(px(32.))
-                .px(px(10.))
-                .rounded(px(4.))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .text_size(px(16.))
-                .line_height(px(20.))
-                .font_weight(FontWeight(500.))
-                .text_color(color("--text-feedback-critical"))
-                .hover(|style| style.bg(color("--background-mod-subtle")))
-                .child(div().flex_1().child("Delete Server"))
-                .child(icon(
-                    "channel_settings_trash",
-                    16.,
-                    "--text-feedback-critical",
-                ))
-                .on_click(cx.listener(|this, _, window, cx| this.open_delete_server(window, cx))),
-        );
+        let is_owner = guild.owner_id.is_some()
+            && guild.owner_id == self.stores.current_user.as_ref().map(|me| me.id);
+        if is_owner {
+            nav = nav.child(
+                div()
+                    .id("server-settings-delete")
+                    .flex_none()
+                    .h(px(32.))
+                    .px(px(10.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .text_size(px(16.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--text-feedback-critical"))
+                    .hover(|style| style.bg(color("--background-mod-subtle")))
+                    .child(div().flex_1().child("Delete Server"))
+                    .child(icon(
+                        "channel_settings_trash",
+                        16.,
+                        "--text-feedback-critical",
+                    ))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_delete_server(window, cx)),
+                    ),
+            );
+        }
         let content: AnyElement = match page {
             Page::Profile => self.server_profile_page(open, cx),
             Page::Tag => self.server_tag_page(open.guild, cx),
@@ -1730,19 +1873,28 @@ impl Root {
                     .flex()
                     .child(
                         div()
-                            .id("server-settings-sidebar")
+                            .relative()
                             .flex_grow(1.)
                             .flex_shrink_0()
                             .flex_basis(px(264.))
                             .min_w(px(264.))
                             .h_full()
-                            .pr(px(8.))
-                            .overflow_y_scroll()
-                            .flex()
-                            .justify_end()
-                            // Not stretched, or the list could never be taller than the window and scroll.
-                            .items_start()
-                            .child(nav),
+                            .child(
+                                div()
+                                    .id("server-settings-sidebar")
+                                    .size_full()
+                                    .pr(px(8.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&open.sidebar_scroll)
+                                    .flex()
+                                    .justify_end()
+                                    // Not stretched, or the list could never be taller than the window and scroll.
+                                    .items_start()
+                                    .child(nav),
+                            )
+                            .child(super::scrollbar::thin_vertical_fade(
+                                open.sidebar_scroll.clone(),
+                            )),
                     )
                     .child(
                         div()
@@ -1754,6 +1906,11 @@ impl Root {
                             .h_full()
                             .bg(color("--background-base-low"))
                             .child(body)
+                            .when(!raw, |this| {
+                                this.child(super::scrollbar::auto_vertical_fade(
+                                    open.scroll.clone(),
+                                ))
+                            })
                             // The preview card and ESC hold their place while the page scrolls, clamped inside the pane.
                             .children(preview.map(|preview| {
                                 let preview_left = 495_f32.min((pane_w - 316.).max(200.));
@@ -2006,5 +2163,131 @@ mod tests {
     fn presets_parse() {
         assert_eq!(hex_rgb("#029FFC"), Some([2, 159, 252]));
         assert!(BANNER_PRESETS.iter().all(|(_, hex)| hex_rgb(hex).is_some()));
+    }
+
+    #[test]
+    fn page_permissions_gate_sidebar_tabs_by_official_bits() {
+        assert!(page_allowed_for_perms(permissions::MANAGE_ROLES, Page::Roles));
+        assert!(page_allowed_for_perms(
+            permissions::MANAGE_ROLES,
+            Page::Members
+        ));
+        assert!(!page_allowed_for_perms(
+            permissions::MANAGE_ROLES,
+            Page::Profile
+        ));
+        assert!(!page_allowed_for_perms(permissions::MANAGE_ROLES, Page::Bans));
+        assert!(!page_allowed_for_perms(
+            permissions::MANAGE_ROLES,
+            Page::AuditLog
+        ));
+        assert!(!page_allowed_for_perms(permissions::MANAGE_ROLES, Page::Emoji));
+        assert!(!page_allowed_for_perms(
+            permissions::MANAGE_ROLES,
+            Page::Integrations
+        ));
+
+        assert!(page_allowed_for_perms(permissions::BAN_MEMBERS, Page::Bans));
+        assert!(page_allowed_for_perms(
+            permissions::BAN_MEMBERS,
+            Page::Members
+        ));
+        assert!(!page_allowed_for_perms(
+            permissions::BAN_MEMBERS,
+            Page::AuditLog
+        ));
+        assert!(!page_allowed_for_perms(
+            permissions::BAN_MEMBERS,
+            Page::Profile
+        ));
+
+        assert!(page_allowed_for_perms(
+            permissions::VIEW_AUDIT_LOG,
+            Page::AuditLog
+        ));
+        assert!(page_allowed_for_perms(
+            permissions::VIEW_AUDIT_LOG,
+            Page::Bans
+        ));
+        assert!(!page_allowed_for_perms(
+            permissions::VIEW_AUDIT_LOG,
+            Page::Profile
+        ));
+        assert!(!page_allowed_for_perms(
+            permissions::VIEW_AUDIT_LOG,
+            Page::Roles
+        ));
+
+        assert!(page_allowed_for_perms(
+            permissions::CREATE_GUILD_EXPRESSIONS,
+            Page::Emoji
+        ));
+        assert!(page_allowed_for_perms(
+            permissions::CREATE_GUILD_EXPRESSIONS,
+            Page::Stickers
+        ));
+        assert!(page_allowed_for_perms(
+            permissions::CREATE_GUILD_EXPRESSIONS,
+            Page::Soundboard
+        ));
+        assert!(!page_allowed_for_perms(
+            permissions::CREATE_GUILD_EXPRESSIONS,
+            Page::Profile
+        ));
+
+        assert!(page_allowed_for_perms(
+            permissions::MANAGE_WEBHOOKS,
+            Page::Integrations
+        ));
+        assert!(!page_allowed_for_perms(
+            permissions::MANAGE_WEBHOOKS,
+            Page::Profile
+        ));
+
+        assert!(page_allowed_for_perms(
+            permissions::VIEW_GUILD_ANALYTICS,
+            Page::Insights
+        ));
+        assert!(!page_allowed_for_perms(
+            permissions::VIEW_GUILD_ANALYTICS,
+            Page::Profile
+        ));
+
+        assert!(!page_allowed_for_perms(
+            permissions::MANAGE_GUILD,
+            Page::Onboarding
+        ));
+        assert!(page_allowed_for_perms(
+            permissions::MANAGE_GUILD | permissions::MANAGE_ROLES,
+            Page::Onboarding
+        ));
+
+        for page in [
+            Page::Profile,
+            Page::Tag,
+            Page::Engagement,
+            Page::BoostPerks,
+            Page::Emoji,
+            Page::Stickers,
+            Page::Soundboard,
+            Page::Members,
+            Page::Roles,
+            Page::Invites,
+            Page::Access,
+            Page::Integrations,
+            Page::AppDirectory,
+            Page::SafetySetup,
+            Page::AuditLog,
+            Page::Bans,
+            Page::AutoMod,
+            Page::Community,
+            Page::Onboarding,
+            Page::Insights,
+            Page::Welcome,
+            Page::Landing,
+            Page::Template,
+        ] {
+            assert!(page_allowed_for_perms(permissions::ALL, page));
+        }
     }
 }

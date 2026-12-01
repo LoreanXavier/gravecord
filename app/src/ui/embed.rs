@@ -97,21 +97,18 @@ fn toggle_embed_revealed(message_id: Id, index: usize) -> bool {
     }
 }
 
-/// `d` in module 354777 (`hasSpoilerEmbeds`): true when the message's paragraph content wraps a link inside `||...||`.
+/// `d` in module 354777 (`hasSpoilerEmbeds`): true when a paragraph-rooted message wraps a link inside `||...||`.
 pub(super) fn message_has_spoiler_link(content: &str) -> bool {
     let blocks = parse(content);
-    !blocks.is_empty()
-        && blocks
-            .iter()
-            .all(|block| matches!(block, Block::Paragraph(_)))
-        && blocks.iter().any(|block| {
-            matches!(
-                block,
-                Block::Paragraph(spans)
-                    if spans
-                        .iter()
-                        .any(|span| span.style.spoiler && matches!(span.kind, Kind::Link(_)))
-            )
+    matches!(blocks.first(), Some(Block::Paragraph(_)))
+        && blocks.iter().any(|block| match block {
+            Block::Paragraph(spans)
+            | Block::Heading { spans, .. }
+            | Block::Subtext(spans)
+            | Block::ListItem { spans, .. } => spans.iter().any(|span| {
+                span.style.spoiler && matches!(span.kind, Kind::Link(_) | Kind::AttachmentLink(_))
+            }),
+            Block::Quote(_) | Block::Code { .. } => false,
         })
 }
 
@@ -391,6 +388,12 @@ pub(super) fn wanted(message: &Message, animate: bool) -> Vec<(String, String)> 
     out
 }
 
+fn wanted_url_for(message: &Message, key: &str, animate: bool) -> Option<String> {
+    wanted(message, animate)
+        .into_iter()
+        .find_map(|(candidate, url)| (candidate == key).then_some(url))
+}
+
 /// The pictures of an embed the media viewer pages through, with their keys: the gallery, else the image, else a
 /// GIFV's poster.
 pub(super) fn viewer_pictures(
@@ -485,11 +488,13 @@ impl Root {
                         })
                         .collect()
                 });
-                let element = crate::inline::inline(pieces, px(line)).selectable(
-                    block_key,
-                    self.selection.clone(),
-                    super::hsla_from(super::SELECTION),
-                );
+                let element = crate::inline::inline(pieces, px(line))
+                    .selectable(
+                        block_key,
+                        self.selection.clone(),
+                        super::hsla_from(super::SELECTION),
+                    )
+                    .direction(crate::inline::Direction::AutoStart);
                 self.wire_inline_spans(element, &spans, &spoilers, block_key, &[], &[])
             }))
             .into_any_element()
@@ -785,11 +790,13 @@ impl Root {
                         })
                         .collect()
                 });
-                let element = crate::inline::inline(pieces, px(line)).selectable(
-                    row_key,
-                    self.selection.clone(),
-                    super::hsla_from(super::SELECTION),
-                );
+                let element = crate::inline::inline(pieces, px(line))
+                    .selectable(
+                        row_key,
+                        self.selection.clone(),
+                        super::hsla_from(super::SELECTION),
+                    )
+                    .direction(crate::inline::Direction::AutoStart);
                 if interactive {
                     self.wire_inline_spans(element, &spans, &spoilers, row_key, &[], &[])
                 } else {
@@ -811,6 +818,15 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let picture = self.images.get(&key).cloned();
+        if picture.is_none()
+            && let Some(url) = wanted_url_for(
+                message,
+                &key,
+                self.pref_on("animate_gifs", true) && !super::motion::reduced(),
+            )
+        {
+            self.images.want(key.clone(), url);
+        }
         let (clicked, open, hovered) = (message.clone(), key.clone(), key.clone());
         let item = super::lightbox::items_of(message)
             .into_iter()
@@ -851,12 +867,23 @@ impl Root {
                 }),
             )
             .when(playable, |this| {
+                let (hover_msg, press_msg, press_key) =
+                    (clicked.clone(), clicked.clone(), open.clone());
                 // Not in the pinned client: where the viewer opens from (`motion/media_open.rs`).
                 this.child(self.anchor_probe(super::lightbox::source_key(&open)))
                     .cursor_pointer()
                     .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                         this.media_hover(&hovered, *inside, cx);
+                        if *inside {
+                            this.preload_lightbox_item(&hover_msg, &hovered);
+                        }
                     }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, _| {
+                            this.preload_lightbox_item(&press_msg, &press_key);
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_lightbox(&clicked, &open, cx);
                     }))
@@ -961,6 +988,15 @@ impl Root {
             );
         }
         let poster = self.images.get(&key).cloned();
+        if poster.is_none()
+            && let Some(url) = wanted_url_for(
+                message,
+                &key,
+                self.pref_on("animate_gifs", true) && !super::motion::reduced(),
+            )
+        {
+            self.images.want(key.clone(), url);
+        }
         let (width, height) = (px(size.0), px(size.1));
         let proxied = video.proxy_url.is_some();
         let target = if proxied {
@@ -1314,7 +1350,7 @@ impl Root {
             }
             Media::Audio => {
                 let audio = embed.audio.as_ref()?;
-                Some(self.embed_audio_player(message.id, index, &audio.proxy_url, playable))
+                Some(self.embed_audio_player(message.id, index, &audio.proxy_url, playable, cx))
             }
         }
     }
@@ -1455,7 +1491,9 @@ impl Root {
         let message_id = message.id;
         // 265705: a Spotify link is Spotify's own player, not a card.
         let reason = self.embed_obscure_reason(message, embed);
-        if let Some((url, height)) = super::web_frames::spotify_frame(embed) {
+        if let Some((url, height)) = super::web_frames::spotify_frame(embed)
+            .or_else(|| super::plugin_hooks::tidal_embeds::tidal_frame(embed))
+        {
             if cfg!(target_os = "macos")
                 && let Some(reason) = reason
                 && !is_embed_revealed(message_id, index)
@@ -1560,10 +1598,19 @@ impl Root {
         if let Some(author) = &embed.author {
             has_content = true;
             let icon_key = image_key(message_id, index, "author");
-            let picture = embed
-                .author_icon
-                .as_ref()
-                .map(|_| self.images.get(&icon_key).cloned());
+            let picture = embed.author_icon.as_ref().map(|author| {
+                let pic = self.images.get(&icon_key).cloned();
+                if pic.is_none() {
+                    self.images.want(
+                        icon_key.clone(),
+                        icon_url(
+                            author,
+                            self.pref_on("animate_gifs", true) && !super::motion::reduced(),
+                        ),
+                    );
+                }
+                pic
+            });
             column = column.child(
                 div()
                     .mt(px(8.))
@@ -1602,6 +1649,10 @@ impl Root {
         // `embedTitle_XyW1ZT`: 16px semibold; rich embeds parse `EMBED_TITLE_RULES` (`module 679636` / `605275`).
         if let Some(title) = &embed.title {
             has_content = true;
+            let title_text = self
+                .dearrow_title(message_id, index, embed, cx)
+                .unwrap_or_else(|| title.clone());
+            let dearrow_chip = self.dearrow_toggle_chip(message_id, index, embed, cx);
             let embed_url = embed.url.as_deref().filter(|url| !url.is_empty());
             let title_el = if embed.kind == "rich" {
                 let allow_links = embed_url.is_none();
@@ -1611,7 +1662,7 @@ impl Root {
                     hsla("--text-strong")
                 };
                 let inline_title = self.embed_rich_inline(
-                    title,
+                    &title_text,
                     allow_links,
                     base,
                     (16., 22.),
@@ -1639,7 +1690,7 @@ impl Root {
             } else {
                 self.embed_link_text(
                     format!("embed-title-{message_id}-{index}"),
-                    title.clone(),
+                    title_text,
                     embed_url.filter(|_| visible).map(str::to_owned),
                     if embed_url.is_some() {
                         "--text-link"
@@ -1653,10 +1704,13 @@ impl Root {
                 div()
                     .mt(px(8.))
                     .flex()
+                    .items_center()
+                    .gap(px(6.))
                     .text_size(px(16.))
                     .line_height(px(22.))
                     .font_weight(FontWeight(600.))
-                    .child(title_el),
+                    .child(title_el)
+                    .children(dearrow_chip),
             );
         }
         if embed_layout::shows_description(embed)
@@ -1759,17 +1813,13 @@ impl Root {
             .flatten()
             .map(|size| {
                 let size = (size.0 as f32, size.1 as f32);
+                let thumb_key = self
+                    .dearrow_thumbnail_key(message_id, index, embed, cx)
+                    .unwrap_or_else(|| image_key(message_id, index, "thumbnail"));
                 div().flex_none().ml(px(16.)).mt(px(8.)).child(
                     self.with_blur_nsfw(
-                        self.embed_picture(
-                            message,
-                            image_key(message_id, index, "thumbnail"),
-                            size,
-                            false,
-                            visible,
-                            cx,
-                        )
-                        .into_any_element(),
+                        self.embed_picture(message, thumb_key, size, false, visible, cx)
+                            .into_any_element(),
                         message.channel_id,
                         format!("embed-thumb-{message_id}-{index}"),
                         4.,
@@ -1907,7 +1957,14 @@ impl Root {
             .footer_icon
             .as_deref()
             .filter(|icon| !icon.is_empty())
-            .map(|_| self.images.get(&icon_key).cloned());
+            .map(|footer| {
+                let pic = self.images.get(&icon_key).cloned();
+                if pic.is_none() {
+                    self.images
+                        .want(icon_key.clone(), icon_url(footer, animate_icons));
+                }
+                pic
+            });
         let text = div()
             .flex()
             .flex_wrap()
@@ -2170,6 +2227,15 @@ mod tests {
             "||just text|| https://example.com"
         ));
         assert!(!message_has_spoiler_link("> ||https://example.com||"));
+        assert!(message_has_spoiler_link(
+            "check ||https://example.com||\n```rust\nlet x = 1;\n```"
+        ));
+        assert!(message_has_spoiler_link(
+            "intro\n# ||https://example.com||"
+        ));
+        assert!(message_has_spoiler_link(
+            "intro\n- ||https://example.com||"
+        ));
 
         set_embed_revealed(987_654, 2, false);
         assert!(!is_embed_revealed(987_654, 2));

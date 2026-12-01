@@ -410,14 +410,14 @@ pub(super) fn sections(
     if !favored.is_empty() {
         out.push(Section {
             kind: Kind::Favorites,
-            title: "Favorites".to_owned(),
+            title: dc_intl::tr("Favorites").to_owned(),
             sounds: favored,
             add: None,
         });
     }
     let discord = Section {
         kind: Kind::Discord,
-        title: "Discord Sounds".to_owned(),
+        title: dc_intl::tr("Discord Sounds").to_owned(),
         sounds: defaults.to_vec(),
         add: None,
     };
@@ -542,7 +542,7 @@ pub(super) fn search(
     found.sort_by_key(|found| std::cmp::Reverse(found.0));
     Section {
         kind: Kind::Search,
-        title: "Search Results".to_owned(),
+        title: dc_intl::tr("Search Results").to_owned(),
         sounds: found.into_iter().map(|(_, sound)| sound).collect(),
         add: None,
     }
@@ -611,11 +611,11 @@ pub(super) fn heard(
 /// The panel button's disabled reason, in the official order (`x()`): server mute, suppression, deafening.
 pub(super) fn disabled_reason(mute: bool, suppress: bool, deaf: bool) -> Option<&'static str> {
     if mute {
-        Some("Soundboard disabled when server muted")
+        Some(dc_intl::tr("Soundboard disabled when server muted"))
     } else if suppress {
-        Some("Soundboard disabled when suppressed")
+        Some(dc_intl::tr("Soundboard disabled when suppressed"))
     } else if deaf {
-        Some("Soundboard disabled when deafened")
+        Some(dc_intl::tr("Soundboard disabled when deafened"))
     } else {
         None
     }
@@ -751,6 +751,34 @@ fn parse_id(value: &Value) -> Option<Id> {
 impl Root {
     // ---- panel button ----
 
+    /// Module 123973 `Ay`: whether this voice channel permits opening and triggering the soundboard.
+    pub(super) fn can_use_soundboard(&self) -> bool {
+        let Some(call) = self.call.as_ref() else {
+            return false;
+        };
+        let Some(guild) = self.stores.guild(call.guild) else {
+            return true;
+        };
+        let Some(channel) = guild
+            .channels
+            .iter()
+            .find(|channel| channel.id == call.channel)
+        else {
+            return false;
+        };
+        if channel.kind != dc_state::ChannelKind::Voice {
+            return false;
+        }
+        self.stores.me().is_some_and(|me| {
+            permissions::can_in_channel(
+                guild,
+                channel,
+                me,
+                permissions::USE_SOUNDBOARD | permissions::SPEAK,
+            )
+        })
+    }
+
     /// Why the panel's soundboard button is dead, in the tooltip's words.
     pub(super) fn soundboard_disabled(&self) -> Option<&'static str> {
         let call = self.call.as_ref()?;
@@ -765,7 +793,10 @@ impl Root {
     }
 
     pub(super) fn toggle_soundboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.soundboard_disabled().is_some() || self.call.is_none() {
+        if !self.can_use_soundboard()
+            || self.soundboard_disabled().is_some()
+            || self.call.is_none()
+        {
             return;
         }
         self.toggle_panel_popout(Popout::Soundboard, cx);
@@ -818,7 +849,7 @@ impl Root {
     fn soundboard_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let search = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_placeholder("Find the perfect sound".to_owned());
+            editor.set_placeholder(dc_intl::tr("Find the perfect sound").to_owned());
             editor
         });
         let events = cx.subscribe(&search, |this, _, event: &EditorEvent, cx| {
@@ -1099,7 +1130,8 @@ impl Root {
         let Some(channel) = self.call.as_ref().map(|call| call.channel) else {
             return;
         };
-        if self.soundboard_disabled().is_some()
+        if !self.can_use_soundboard()
+            || self.soundboard_disabled().is_some()
             || access(sound, &self.soundboard_ctx()) != Access::Open
         {
             return;
@@ -1642,7 +1674,7 @@ impl Root {
         }
         let search = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_placeholder("Find the perfect sound".to_owned());
+            editor.set_placeholder(dc_intl::tr("Find the perfect sound").to_owned());
             editor
         });
         let events = cx.subscribe(&search, |this, _, event: &EditorEvent, cx| {
@@ -1940,7 +1972,7 @@ impl Root {
                         .line_height(px(18.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--primary-400"))
-                        .child("No sounds match your search"),
+                        .child(dc_intl::tr("No sounds match your search")),
                 )
             });
 
@@ -2099,13 +2131,15 @@ impl Root {
                                 .text_size(px(16.))
                                 .line_height(px(20.))
                                 .font_weight(FontWeight(600.))
-                                .child("Add sound effect"),
+                                .child(dc_intl::tr("Add sound effect")),
                         )
                         .child(
                             div()
                                 .text_size(px(14.))
                                 .line_height(px(18.))
-                                .child("This will play when your friend opens their gift"),
+                                .child(dc_intl::tr(
+                                    "This will play when your friend opens their gift",
+                                )),
                         ),
                 )
             })
@@ -2189,8 +2223,13 @@ impl Root {
                 .child(picker_box)
                 .when(menu, |this| this.child(self.soundboard_menu(None, cx)))
         };
-        // Under the tooltips (priority 2), which open over its buttons.
-        Some(deferred(wrapper).with_priority(1).into_any_element())
+        // Under the tooltips (priority 2) for Nitro; above Shop modal layer (priority 3) during Shop gift checkout.
+        let priority = if self.shop.fiat_checkout.is_some() {
+            4
+        } else {
+            1
+        };
+        Some(deferred(wrapper).with_priority(priority).into_any_element())
     }
 
     /// `keybindHint_mb9pZg` at the foot of Gift Nitro's picker: a warning icon, the line with its "Edit Keybind"
@@ -2204,10 +2243,46 @@ impl Root {
         if self.soundboard.gift_tip_closed || self.stores.content_dismissed(KEYBIND_TIP_CONTENT) {
             return None;
         }
-        let words: Vec<String> = format!("Hold {keybind} to use Soundboard in a game overlay.")
-            .split(' ')
-            .map(str::to_owned)
-            .collect();
+        let runs = dc_intl::format_runs("udMTth", &[("keybind", keybind.into())]);
+        let mut tip_children: Vec<AnyElement> = Vec::new();
+        for (part, tag) in runs {
+            match tag.as_deref() {
+                Some("$b") => {
+                    tip_children.push(
+                        div()
+                            .font_weight(FontWeight(700.))
+                            .child(part)
+                            .into_any_element(),
+                    );
+                }
+                Some("openSettingsHook") => {
+                    tip_children.push(
+                        div()
+                            .id("sb-edit-keybind")
+                            .cursor_pointer()
+                            .text_color(color("--text-link"))
+                            .hover(|style| style.underline())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                // `i()` closes the picker first.
+                                if this.soundboard.gift_picker.is_some() {
+                                    this.soundboard_gift_close(window, cx);
+                                } else {
+                                    this.close_panel_popout(cx);
+                                }
+                                this.open_soundboard_keybind();
+                                cx.notify();
+                            }))
+                            .child(part)
+                            .into_any_element(),
+                    );
+                }
+                _ => {
+                    for word in part.split_whitespace() {
+                        tip_children.push(div().child(word.to_owned()).into_any_element());
+                    }
+                }
+            }
+        }
         Some(
             div()
                 .absolute()
@@ -2237,31 +2312,7 @@ impl Root {
                         .line_height(px(18.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--text-default"))
-                        .child(div().font_weight(FontWeight(700.)).child("TIP:"))
-                        .children(words.into_iter().map(|word| div().child(word)))
-                        .child(
-                            div()
-                                .flex()
-                                .child(
-                                    div()
-                                        .id("sb-edit-keybind")
-                                        .cursor_pointer()
-                                        .text_color(color("--text-link"))
-                                        .hover(|style| style.underline())
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            // `i()` closes the picker first.
-                                            if this.soundboard.gift_picker.is_some() {
-                                                this.soundboard_gift_close(window, cx);
-                                            } else {
-                                                this.close_panel_popout(cx);
-                                            }
-                                            this.open_soundboard_keybind();
-                                            cx.notify();
-                                        }))
-                                        .child(dc_intl::tr("Edit Keybind")),
-                                )
-                                .child("."),
-                        ),
+                        .children(tip_children),
                 )
                 .child(
                     div()
@@ -2361,15 +2412,9 @@ impl Root {
     fn soundboard_notice(&self, cx: &mut Context<Self>) -> AnyElement {
         let premium = self.premium_wire();
         let text = match premium {
-            Some(2) => {
-                "Choose a Soundboard sound to automatically play whenever you join a voice channel. Now available with Nitro."
-            }
-            None => {
-                "Choose a Soundboard sound to automatically play whenever you join a voice channel. Only with Nitro."
-            }
-            _ => {
-                "Upgrade your Nitro to automatically play a Soundboard sound whenever you join a voice channel."
-            }
+            Some(2) => dc_intl::t("jqO5Qn"),
+            None => dc_intl::t("f2qjw5"),
+            _ => dc_intl::t("SblICW"),
         };
         let nitro = premium == Some(2);
         let tint = |name: &str, alpha: f32| {
@@ -2440,7 +2485,7 @@ impl Root {
                                                     .line_height(px(18.))
                                                     .font_weight(FontWeight(600.))
                                                     .text_color(color("--text-strong"))
-                                                    .child("Drop into voice channels in style"),
+                                                    .child(dc_intl::tr("Drop into voice channels in style")),
                                             ),
                                     )
                                     .child(
@@ -2469,7 +2514,8 @@ impl Root {
                                                     this.close_panel_popout(cx);
                                                     this.open_settings_page("voice-video", cx);
                                                 } else {
-                                                    cx.open_url("https://discord.com/nitro");
+                                                    this.close_panel_popout(cx);
+                                                    this.open_nitro(cx);
                                                 }
                                             }))
                                             .when(!nitro, |this| {
@@ -2489,11 +2535,11 @@ impl Root {
                                                         )),
                                                 )
                                             })
-                                            .child(if nitro {
+                                            .child(dc_intl::tr(if nitro {
                                                 "Check it out"
                                             } else {
                                                 "Get Nitro"
-                                            }),
+                                            })),
                                     ),
                             )
                             .child(
@@ -2690,7 +2736,7 @@ impl Root {
             })
             .when(!allowed, |this| this.opacity(0.5))
             .child(div().mr(px(3.)).child(icon("sb_plus", 18., "--text-muted")))
-            .child("Add Sound");
+            .child(dc_intl::tr("Add Sound"));
         if allowed {
             button.into_any_element()
         } else {
@@ -2698,7 +2744,8 @@ impl Root {
                 format!("sb-add-tip-{column}"),
                 Tip::body(
                     Body::Text(
-                        "You don't have permissions to upload sounds to this server.".into(),
+                        dc_intl::tr("You don't have permissions to upload sounds to this server.")
+                            .into(),
                     ),
                     Side::Top,
                 ),
@@ -2930,7 +2977,7 @@ impl Root {
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-strong"))
                                 .child(icon("sb_plus", 18., "--text-strong"))
-                                .child("Add")
+                                .child(dc_intl::tr("Add"))
                         } else {
                             this.child(icon("sb_play", 20., "--text-strong"))
                         }
@@ -3072,7 +3119,7 @@ impl Root {
             .bg(color("--background-base-lower"))
             .child(body);
         let tip = if state == Access::Unavailable {
-            "Requires higher Server Boost Level".to_owned()
+            dc_intl::tr("Requires higher Server Boost Level").to_owned()
         } else {
             sound.name.clone()
         };

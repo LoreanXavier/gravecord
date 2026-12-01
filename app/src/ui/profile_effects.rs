@@ -112,6 +112,12 @@ impl Surface {
             delay_intro: true,
         }
     }
+
+    /// Starts the preview animation immediately without the 500 ms profile intro pause.
+    pub fn without_intro_delay(mut self) -> Self {
+        self.delay_intro = false;
+        self
+    }
 }
 
 /// What the component draws for one render (`I`, `p` and the null cases of `M`).
@@ -559,11 +565,15 @@ impl Root {
     /// The sku of the effect `user`'s profile shows, from the profile that was read for it (the harness can stand one
     /// in): see `Equipped::from_profile`.
     pub(super) fn profile_effect_sku(&self, user: Id) -> Option<Id> {
+        self.profile_effect_sku_in(user, self.guild)
+    }
+
+    pub(super) fn profile_effect_sku_in(&self, user: Id, guild: Option<Id>) -> Option<Id> {
         if let Some(over) = &self.profile_effects.borrow().harness {
             return Some(over.sku);
         }
         let body = self.fetched.get(&format!("profile:{user}"))?;
-        Equipped::from_profile(body, self.guild, now_ms()).map(|effect| effect.sku_id)
+        Equipped::from_profile(body, guild, now_ms()).map(|effect| effect.sku_id)
     }
 
     pub(super) fn profile_effect_hovered(&self, key: &str) -> bool {
@@ -1417,5 +1427,13 @@ mod tests {
             pixel[0] > 240,
             "premultiplied averaging keeps the colour: {pixel:?}"
         );
+    }
+
+    #[test]
+    fn shop_preview_without_intro_delay_disables_delay() {
+        let s = Surface::shop_preview(242., true, false);
+        assert!(s.delay_intro);
+        let immediate = s.without_intro_delay();
+        assert!(!immediate.delay_intro);
     }
 }
