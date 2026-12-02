@@ -118,7 +118,12 @@ fn decode_with(bytes: Vec<u8>, hint: &Hint, limit: usize) -> Result<Decoded, &'s
         .format(
             hint,
             source,
-            &FormatOptions::default(),
+            // Gapless: an mp3 carries its encoder delay and padding in the Xing/LAME header. The browser's decoder trims
+            // both, so a sound starts at its first audible sample; left in, every sound began about 25 ms late.
+            &FormatOptions {
+                enable_gapless: true,
+                ..FormatOptions::default()
+            },
             &MetadataOptions::default(),
         )
         .map_err(|_| {
@@ -211,8 +216,46 @@ pub fn gain_with_multiplier(output_gain: f32, volume: f32, multiplier: f32) -> f
     (gain(output_gain, volume) * multiplier).clamp(0.0, 1.0)
 }
 
-/// The sound as the device wants it: its rate and channel count, with `gain` applied. Resampling is linear;
-/// mono feeds every channel, stereo feeds the first two, and a mono device gets the mean.
+/// Taps on each side of the centre of the resampling kernel (Chromium's `SincResampler` uses a 32-tap kernel).
+const KERNEL_HALF: usize = 16;
+/// Positions between two input samples the kernel is tabulated at; the weights between are interpolated linearly.
+const KERNEL_PHASES: usize = 256;
+
+/// A windowed sinc (Blackman) for resampling by `ratio` = input rate / output rate. Going down, the cutoff drops to the
+/// output's Nyquist so nothing above it folds back; going up, it stays at the input's.
+fn kernel(ratio: f64) -> Vec<f32> {
+    let cutoff = if ratio > 1.0 { 1.0 / ratio } else { 1.0 };
+    let width = KERNEL_HALF as f64 / cutoff.min(1.0);
+    let taps = 2 * KERNEL_HALF;
+    let mut table = vec![0f32; (KERNEL_PHASES + 1) * taps];
+    for phase in 0..=KERNEL_PHASES {
+        let fraction = phase as f64 / KERNEL_PHASES as f64;
+        let mut sum = 0.0;
+        for tap in 0..taps {
+            // Distance, in input samples, from the output position to input sample `tap - KERNEL_HALF + 1`.
+            let distance = tap as f64 - (KERNEL_HALF as f64 - 1.0) - fraction;
+            let x = std::f64::consts::PI * distance * cutoff;
+            let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+            let t = (distance / width).clamp(-1.0, 1.0);
+            let window = 0.42
+                + 0.5 * (std::f64::consts::PI * t).cos()
+                + 0.08 * (2.0 * std::f64::consts::PI * t).cos();
+            let weight = sinc * window * cutoff;
+            table[phase * taps + tap] = weight as f32;
+            sum += weight;
+        }
+        // Unity gain at every phase, so the level does not ripple with the position.
+        for tap in 0..taps {
+            table[phase * taps + tap] /= sum as f32;
+        }
+    }
+    table
+}
+
+/// The sound as the device wants it: its rate and channel count, with `gain` applied. Resampling is a 32-tap windowed
+/// sinc, as the browser's (and so the official client's) output path does it, not linear interpolation, which rolls the
+/// top of the spectrum off and folds aliases into it; mono feeds every channel, stereo feeds the first two, and a mono
+/// device gets the mean.
 pub fn render(sound: &Decoded, rate: u32, channels: usize, gain: f32) -> Vec<f32> {
     let source_channels = usize::from(sound.channels.max(1));
     let source_frames = sound.frames();
@@ -221,16 +264,39 @@ pub fn render(sound: &Decoded, rate: u32, channels: usize, gain: f32) -> Vec<f32
     }
     let step = f64::from(sound.rate) / f64::from(rate);
     let frames = (source_frames as f64 / step).floor() as usize;
-    let sample = |frame: usize, channel: usize| sound.samples[frame * source_channels + channel];
+    let sample = |frame: i64, channel: usize| {
+        // Before the first sample and after the last there is silence.
+        if frame < 0 || frame as usize >= source_frames {
+            0.0
+        } else {
+            sound.samples[frame as usize * source_channels + channel]
+        }
+    };
+    let resampled = sound.rate != rate;
+    let table = if resampled { kernel(step) } else { Vec::new() };
+    let taps = 2 * KERNEL_HALF;
     let mut out = Vec::with_capacity(frames * channels);
     for index in 0..frames {
         let position = index as f64 * step;
-        let first = (position.floor() as usize).min(source_frames - 1);
-        let second = (first + 1).min(source_frames - 1);
-        let fraction = (position - first as f64) as f32;
-        let at = |channel: usize| {
-            let (a, b) = (sample(first, channel), sample(second, channel));
-            a + (b - a) * fraction
+        let first = position.floor() as i64;
+        let fraction = position - first as f64;
+        let at = |channel: usize| -> f32 {
+            if !resampled {
+                return sample(first, channel);
+            }
+            let scaled = fraction * KERNEL_PHASES as f64;
+            let phase = scaled.floor() as usize;
+            let blend = (scaled - phase as f64) as f32;
+            let (low, high) = (
+                &table[phase * taps..][..taps],
+                &table[(phase + 1) * taps..][..taps],
+            );
+            let mut total = 0.0f32;
+            for tap in 0..taps {
+                let weight = low[tap] + (high[tap] - low[tap]) * blend;
+                total += weight * sample(first + tap as i64 - (KERNEL_HALF as i64 - 1), channel);
+            }
+            total
         };
         for channel in 0..channels {
             let value = if channels == 1 {
@@ -640,7 +706,13 @@ mod tests {
         // 24 kHz to 48 kHz doubles the frames; a stereo device keeps left and right.
         let out = render(&stereo, 48_000, 2, 1.0);
         assert_eq!(out.len(), 2 * 2 * 2400);
-        assert!(out.chunks(2).all(|f| f == [0.5, -0.5]));
+        // A constant stays constant away from the two ends, where the sinc reaches into the silence around the sound.
+        assert!(
+            out.chunks(2)
+                .skip(40)
+                .take(4800 - 80)
+                .all(|f| (f[0] - 0.5).abs() < 1e-3 && (f[1] + 0.5).abs() < 1e-3)
+        );
         // A mono device gets the mean, a 4-channel device only the front pair.
         assert!(
             render(&stereo, 24_000, 1, 1.0)
@@ -661,6 +733,65 @@ mod tests {
                 .all(|f| f == [0.4, 0.4])
         );
         assert!(render(&mono, 48_000, 0, 1.0).is_empty());
+    }
+
+    fn tone(rate: u32, hertz: f64, seconds: f64) -> Decoded {
+        let frames = (f64::from(rate) * seconds) as usize;
+        Decoded {
+            rate,
+            channels: 1,
+            samples: (0..frames)
+                .map(|n| (std::f64::consts::TAU * hertz * n as f64 / f64::from(rate)).sin() as f32)
+                .collect(),
+        }
+    }
+
+    /// The largest difference between `out` and the tone it should be, away from the two ends.
+    fn tone_error(out: &[f32], rate: u32, hertz: f64) -> f32 {
+        let frames = out.len() / 2;
+        (200..frames - 200)
+            .map(|n| {
+                let want =
+                    (std::f64::consts::TAU * hertz * n as f64 / f64::from(rate)).sin() as f32;
+                (out[n * 2] - want).abs()
+            })
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn resampling_keeps_a_tone_and_its_level() {
+        // 44.1 kHz to 48 kHz, the usual case: the sound files are 44.1 kHz and most speakers run at 48.
+        // Linear interpolation was off by several percent at 1 kHz and more above it; the sinc is within 0.1 %.
+        for hertz in [440.0, 1_000.0, 5_000.0, 12_000.0] {
+            let out = render(&tone(44_100, hertz, 0.2), 48_000, 2, 1.0);
+            let error = tone_error(&out, 48_000, hertz);
+            assert!(error < 2e-3, "{hertz} Hz is off by {error}");
+        }
+    }
+
+    #[test]
+    fn downsampling_does_not_fold_what_is_above_the_new_limit_back_in() {
+        // 20 kHz at 48 kHz played at 32 kHz is above that rate's 16 kHz limit: it must go quiet, not alias to 12 kHz.
+        let out = render(&tone(48_000, 20_000.0, 0.2), 32_000, 2, 1.0);
+        let peak = out[800..out.len() - 800]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak < 0.05, "an aliased tone of {peak}");
+    }
+
+    #[test]
+    fn a_sound_at_the_device_rate_is_copied_not_filtered() {
+        let sound = tone(48_000, 1_000.0, 0.05);
+        let out = render(&sound, 48_000, 1, 1.0);
+        assert_eq!(out, sound.samples);
+    }
+
+    #[test]
+    fn gapless_decoding_keeps_a_file_without_a_header_whole() {
+        // Gapless decoding trims the delay and padding a Xing/LAME header declares; the silent test frames carry no
+        // header, so nothing may be trimmed from them.
+        let sound = decode_mp3(silent_mp3(12, false)).expect("a valid mp3 decodes");
+        assert!(sound.frames() >= 11 * 1152);
     }
 
     #[test]
