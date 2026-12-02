@@ -87,7 +87,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("vibing_wumpus", "f4b4eb5a3dd2dbff.mp3"),
     ("voice_message_recording_stopped", "17e98c85a3d66341.mp3"),
     ("winter_call_calling", "a07935fe464c324c.mp3"),
-    ("winter_call_ringing", "daf6c21d9f92979a.mp3"),
+    ("winter_call_ringing", "a4e89378c6268428.mp3"),
     ("winter_deafen", "70fe5e248588bb13.mp3"),
     ("winter_disconnect", "600991ad4560f288.mp3"),
     ("winter_mute", "81034fa14558e50f.mp3"),
