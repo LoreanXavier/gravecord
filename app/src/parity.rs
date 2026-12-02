@@ -109,6 +109,38 @@ mod registry {
                 quad.order
             );
         }
+        // Text and icons: every glyph and icon painted, with its box and colour, so two drawings of the same screen
+        // can be compared where they differ in type as well as in layout (the official boxes' computed `font-size`
+        // and `color` are what these stand against).
+        body.push_str("\n  ],\n  \"sprites\": [\n");
+        let mut first = true;
+        for sprite in window.painted_sprites() {
+            let (kind, rest) = sprite.split_once(' ').unwrap_or(("?", ""));
+            // `subpixel Bounds { origin: Point { x: 5px (scaled), y: 9px (scaled) }, size: Size { 3px (scaled) × 12px (scaled) } } ... Hsla { h: 0.4, s: 0.2, l: 0.9, a: 1 }`
+            let numbers: Vec<f32> = rest
+                .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+                .filter(|part| !part.is_empty() && *part != "-")
+                .filter_map(|part| part.parse().ok())
+                .collect();
+            let color = ["Hsla", "Rgba"]
+                .iter()
+                .find_map(|space| rest.rsplit_once(space).map(|(_, tail)| format!("{space} {tail}")))
+                .map(|text| text.replace('"', ""))
+                .unwrap_or_default();
+            let (Some(x), Some(y), Some(w), Some(h)) = (
+                numbers.first(),
+                numbers.get(1),
+                numbers.get(2),
+                numbers.get(3),
+            ) else {
+                continue;
+            };
+            if !first {
+                body.push_str(",\n");
+            }
+            first = false;
+            let _ = write!(body, "    [\"{kind}\", {x}, {y}, {w}, {h}, \"{color}\"]");
+        }
         body.push_str("\n  ]\n}\n");
         disarm();
         let _ = std::fs::write(path, body);
