@@ -522,6 +522,13 @@ impl Root {
         let dm_avatar = dm_channel
             .and_then(|dm| self.stores.dm_recipient(dm))
             .and_then(|user| self.images.get(&avatar_source(user).0).cloned());
+        // Until (or without) its picture, a DM's card shows the person's initial in the avatar's place, as a default
+        // avatar does elsewhere.
+        let dm_initial = dm_channel
+            .and_then(|dm| self.stores.dm_recipient(dm))
+            .map(|user| user.display_name().chars().next().unwrap_or('?'))
+            .map(|letter| letter.to_uppercase().collect::<String>());
+        let dm_has_avatar = dm_avatar.is_some();
         let acronym = guild.map(Guild::acronym).unwrap_or_default();
         let lead_icon = if thread.is_some() {
             "search_thread"
@@ -556,6 +563,9 @@ impl Root {
                     .text_color(color("--text-default"))
                     .when_some(guild_icon.or(dm_avatar), |this, image| {
                         this.child(img(image).size(px(32.)))
+                    })
+                    .when(guild.is_none() && !dm_has_avatar, |this| {
+                        this.child(dm_initial.unwrap_or_default())
                     })
                     .when(guild.is_some_and(|guild| guild.icon.is_none()), |this| {
                         this.child(acronym)
