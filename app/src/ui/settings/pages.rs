@@ -917,7 +917,11 @@ const BILLING: &[Node] = &[
         legend: None,
         split: false,
         gap: 8.0,
-        description: &[("Country/Region: United States", false)],
+        // `h6V3uK`; the Country/Region line (`e2t1G5`) is the experiment's.
+        description: &[(
+            "Your payment methods are encrypted and stored with a secure payment processing service.",
+            false,
+        )],
         children: &[Node::Custom {
             key: "billing_payment_methods",
             height: 76.0,
