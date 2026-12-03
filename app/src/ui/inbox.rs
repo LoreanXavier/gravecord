@@ -1482,6 +1482,128 @@ impl Root {
         )
     }
 
+    /// The Unreads tab's Events card (`guild-events` of module 713024, module 309199's row and the event card): the
+    /// first upcoming event of a server, with its date, name and place. One card, as the official lists one server's
+    /// events together.
+    fn inbox_events_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.inbox_events_hidden {
+            return None;
+        }
+        let (guild, event) = self.stores.guilds.iter().find_map(|guild| {
+            self.stores
+                .scheduled_events
+                .upcoming(guild.id)
+                .into_iter()
+                .next()
+                .map(|event| (guild.id, event.clone()))
+        })?;
+        let name = self.stores.guild(guild).map(|guild| guild.name.clone())?;
+        Some(
+            div()
+                .id("inbox-events")
+                .mb(px(16.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(color("--border-subtle"))
+                .bg(color("--background-surface-higher"))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .p(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .size(px(32.))
+                                .flex_none()
+                                .rounded(px(8.))
+                                .bg(color("--background-surface-high"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("events", 16., "--text-default")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .child(
+                                            div()
+                                                .line_height(px(20.))
+                                                .font_weight(FontWeight(600.))
+                                                .text_color(color("--text-default"))
+                                                .child(dc_intl::tr("Events")),
+                                        )
+                                        // `mentionCount` of the guild-events row, the event waiting here.
+                                        .child(super::unread_badges::number(
+                                            1,
+                                            "--background-mod-strong",
+                                            None,
+                                        ).text_color(color("--text-default"))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .text_color(color("--text-default"))
+                                        .child(name),
+                                ),
+                        )
+                        // Mark the events read, and the chevron folding the card (`t_` of module 713024).
+                        .child(
+                            div()
+                                .id("inbox-events-read")
+                                .size(px(32.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(color("--control-secondary-border-default"))
+                                .bg(color("--control-secondary-background-default"))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("inbox_mark_read", 16., "--control-secondary-text-default"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.inbox_events_hidden = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("inbox-events-collapse-{guild}")))
+                                .size(px(24.))
+                                .p(px(4.))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.inbox_collapsed.remove(&guild) {
+                                        this.inbox_collapsed.insert(guild);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon("inbox_collapse", 16., "--text-subtle")),
+                        ),
+                )
+                .when(!self.inbox_collapsed.contains(&guild), |card| {
+                    card.child(div().p(px(16.)).child(self.event_card(
+                        &event,
+                        chrono::Local::now().naive_local(),
+                        true,
+                        510.,
+                        cx,
+                    )))
+                })
+                .into_any_element(),
+        )
+    }
+
     /// Mark As Read on a card: ack its newest message, and drop the card.
     pub(super) fn ack_channel(&mut self, channel: Id, message: Id) {
         self.stores.read_states.ack_local(channel, message, false);
@@ -1781,12 +1903,21 @@ impl Root {
                     list.push(self.unreads_tutorial(cx));
                 }
                 let unread_list = self.unread_channels();
-                let cards: Vec<AnyElement> = unread_list
-                    .iter()
-                    .copied()
+                // DMs, then the guild events (`sortOrder` 1 and 5 of module 713024), then the channels.
+                let (dms, channels): (Vec<_>, Vec<_>) =
+                    unread_list.iter().copied().partition(|(guild, _)| guild.is_none());
+                let cards: Vec<AnyElement> = dms
+                    .into_iter()
                     .filter_map(|(guild, channel)| self.unread_card(guild, channel, cx))
                     .collect();
-                if cards.is_empty() && unread_list.is_empty() {
+                list.extend(cards);
+                list.extend(self.inbox_events_card(cx));
+                let cards: Vec<AnyElement> = channels
+                    .into_iter()
+                    .filter_map(|(guild, channel)| self.unread_card(guild, channel, cx))
+                    .collect();
+                let any = !unread_list.is_empty() || list.len() > 1;
+                if !any {
                     list.push(self.inbox_empty(dc_intl::t("6XMM+D"), dc_intl::t("BiUJC6")));
                 } else {
                     list.extend(cards);

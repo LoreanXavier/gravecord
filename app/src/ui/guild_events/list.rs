@@ -954,11 +954,12 @@ impl Root {
     }
 
     /// One card of the list (`card__wH91U`).
-    pub(super) fn event_card(
+    pub(in crate::ui) fn event_card(
         &self,
         event: &ScheduledEvent,
         now: NaiveDateTime,
         first: bool,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = event.id;
@@ -976,7 +977,7 @@ impl Root {
                 .is_some_and(|c| Some(c.channel) == event.channel_id);
         let mut card = div()
             .id(("event-card", id))
-            .w(px(554.))
+            .w(px(width))
             .flex_none()
             .rounded(px(8.))
             .border_1()

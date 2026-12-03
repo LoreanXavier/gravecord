@@ -459,7 +459,7 @@ impl Root {
         let cards: Vec<AnyElement> = upcoming
             .iter()
             .enumerate()
-            .map(|(index, event)| self.event_card(event, now, index == 0, cx))
+            .map(|(index, event)| self.event_card(event, now, index == 0, 554., cx))
             .collect();
         let header = div()
             .flex_none()

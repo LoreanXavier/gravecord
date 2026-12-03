@@ -1472,6 +1472,8 @@ pub struct Root {
     friends_popout: friends_popout::FriendsPopoutState,
     inbox_read: HashSet<Id>,
     inbox_collapsed: HashSet<Id>,
+    /// The inbox's Events card's check: hidden for this session once pressed.
+    inbox_events_hidden: bool,
     gifs: Option<gifs::Gifs>,
     sticker_ui: stickers::Stickers,
     /// The favourite GIFs once this session changed them; until then the settings fetch is read.
@@ -2204,6 +2206,7 @@ impl Root {
             friends_popout: friends_popout::FriendsPopoutState::default(),
             inbox_read: HashSet::new(),
             inbox_collapsed: HashSet::new(),
+            inbox_events_hidden: false,
             gifs: None,
             sticker_ui: stickers::Stickers::default(),
             favorite_gifs: None,
