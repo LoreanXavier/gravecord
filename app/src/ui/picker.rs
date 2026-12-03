@@ -341,11 +341,12 @@ pub(super) fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// Unicode emoji whose names contain `query`: an exact name first, then names starting with it, then the rest, each
-/// group in dataset order.
+/// Unicode emoji whose names contain `query`, as the official picker lists them: those whose own name starts with it
+/// (an exact one first), then the rest (a name that contains it, or another name of the emoji), each group in the
+/// alphabetical order of the emoji's own name.
 pub(crate) fn search_unicode(query: &str) -> Vec<u16> {
     let query = query.to_lowercase().replace(' ', "_");
-    let mut ranked: Vec<(u8, u16)> = EMOJIS
+    let mut ranked: Vec<(u8, &str, u16)> = EMOJIS
         .iter()
         .enumerate()
         .take_while(|(index, _)| {
@@ -354,26 +355,21 @@ pub(crate) fn search_unicode(query: &str) -> Vec<u16> {
                 .is_none_or(|(_, _, end)| *index < usize::from(*end))
         })
         .filter_map(|(index, emoji)| {
-            let rank = emoji
-                .names
-                .iter()
-                .filter_map(|name| {
-                    if *name == query {
-                        Some(0)
-                    } else if name.starts_with(&query) {
-                        Some(1)
-                    } else if name.contains(&query) {
-                        Some(2)
-                    } else {
-                        None
-                    }
-                })
-                .min()?;
-            Some((rank, index as u16))
+            let own = emoji.names.first().copied().unwrap_or("");
+            let rank = if own == query {
+                0
+            } else if own.starts_with(&query) {
+                1
+            } else if emoji.names.iter().any(|name| name.contains(&query)) {
+                2
+            } else {
+                return None;
+            };
+            Some((rank, own, index as u16))
         })
         .collect();
-    ranked.sort_by_key(|(rank, _)| *rank);
-    ranked.into_iter().map(|(_, index)| index).collect()
+    ranked.sort();
+    ranked.into_iter().map(|(_, _, index)| index).collect()
 }
 
 fn rows_of(
