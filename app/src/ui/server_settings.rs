@@ -388,14 +388,14 @@ impl ServerSettings {
     }
 }
 
+/// The sections' `predicate`s of `generateSections` (module 381869 `bT`, `bC`): Server Profile, Engagement, Boost Perks
+/// and App Directory have none, so everyone who can open Server Settings sees them (the profile read-only).
 fn page_allowed_for_perms(perms: u64, page: Page) -> bool {
     let has_all = |bits: u64| perms & bits == bits;
     let has_any = |bits: u64| perms & bits != 0;
     match page {
-        Page::Profile
-        | Page::Tag
-        | Page::Engagement
-        | Page::BoostPerks
+        Page::Profile | Page::Engagement | Page::BoostPerks | Page::AppDirectory => true,
+        Page::Tag
         | Page::Invites
         | Page::Access
         | Page::SafetySetup
@@ -403,8 +403,7 @@ fn page_allowed_for_perms(perms: u64, page: Page) -> bool {
         | Page::Community
         | Page::Welcome
         | Page::Landing
-        | Page::Template
-        | Page::AppDirectory => has_all(permissions::MANAGE_GUILD),
+        | Page::Template => has_all(permissions::MANAGE_GUILD),
         Page::Emoji | Page::Stickers | Page::Soundboard => has_any(
             permissions::CREATE_GUILD_EXPRESSIONS | permissions::MANAGE_GUILD_EXPRESSIONS,
         ),
@@ -916,6 +915,8 @@ impl Root {
         };
         let private = is_private(open.visibility);
         let guild = open.guild;
+        // Without Manage Server the page only shows the profile: its fields and buttons are disabled.
+        let locked = !self.my_permission(guild, None, permissions::MANAGE_GUILD);
 
         // Icon: Change Server Icon, and Remove Icon while there is one (module 989433 `IW`).
         let icon_buttons = div()
@@ -1163,18 +1164,23 @@ impl Root {
                     .text_color(color("--text-default"))
                     .child("Customize how your server appears in invite links and, if enabled, in Server Discovery and Announcement Channel messages"),
             )
-            .child(div().mt(px(40.)).child(Self::field_label("Name")).child(field(open.name.clone(), 40.)))
+            .child(
+                div()
+                    .mt(px(40.))
+                    .child(Self::field_label("Name"))
+                    .child(field(open.name.clone(), 40.).when(locked, |this| this.opacity(0.5))),
+            )
             .child(divider())
             .child(label("Icon"))
             .child(hint("We recommend an image of at least 512x512.").mb(px(8.)))
-            .child(icon_buttons)
+            .child(icon_buttons.when(locked, |this| this.opacity(0.5)))
             .child(divider())
             .child(label("Banner").mb(px(8.)))
             .child(grid)
             .child(divider())
             .child(label("Traits"))
             .child(hint("Add up to 5 traits to show off your server\u{2019}s interests and personality.").mb(px(8.)))
-            .child(trait_rows)
+            .child(trait_rows.when(locked, |this| this.opacity(0.5)))
             .child(divider())
             .child(label("Description"))
             .child(hint("How did your server get started? Why should people join?").mb(px(8.)))
@@ -1188,12 +1194,17 @@ impl Root {
                             window.focus(&handle, cx);
                         }
                     }))
-                    .child(field(open.description.clone(), 89.)),
+                    .child(field(open.description.clone(), 89.))
+                    .when(locked, |this| this.opacity(0.5)),
             )
             .child(divider())
             .child(self.server_games_section(cx))
             .child(divider())
             .child(private_row)
+            .when(locked, |page| {
+                page.relative()
+                    .child(div().id("server-profile-locked").absolute().inset_0().occlude())
+            })
             .into_any_element()
     }
 
@@ -2371,10 +2382,11 @@ mod tests {
             permissions::MANAGE_ROLES,
             Page::Members
         ));
-        assert!(!page_allowed_for_perms(
-            permissions::MANAGE_ROLES,
-            Page::Profile
-        ));
+        // Server Profile, Engagement, Boost Perks and App Directory have no predicate; Server Tag needs Manage Server.
+        for page in [Page::Profile, Page::Engagement, Page::BoostPerks, Page::AppDirectory] {
+            assert!(page_allowed_for_perms(permissions::MANAGE_ROLES, page));
+        }
+        assert!(!page_allowed_for_perms(permissions::MANAGE_ROLES, Page::Tag));
         assert!(!page_allowed_for_perms(permissions::MANAGE_ROLES, Page::Bans));
         assert!(!page_allowed_for_perms(
             permissions::MANAGE_ROLES,
@@ -2395,10 +2407,6 @@ mod tests {
             permissions::BAN_MEMBERS,
             Page::AuditLog
         ));
-        assert!(!page_allowed_for_perms(
-            permissions::BAN_MEMBERS,
-            Page::Profile
-        ));
 
         assert!(page_allowed_for_perms(
             permissions::VIEW_AUDIT_LOG,
@@ -2407,10 +2415,6 @@ mod tests {
         assert!(page_allowed_for_perms(
             permissions::VIEW_AUDIT_LOG,
             Page::Bans
-        ));
-        assert!(!page_allowed_for_perms(
-            permissions::VIEW_AUDIT_LOG,
-            Page::Profile
         ));
         assert!(!page_allowed_for_perms(
             permissions::VIEW_AUDIT_LOG,
@@ -2429,27 +2433,15 @@ mod tests {
             permissions::CREATE_GUILD_EXPRESSIONS,
             Page::Soundboard
         ));
-        assert!(!page_allowed_for_perms(
-            permissions::CREATE_GUILD_EXPRESSIONS,
-            Page::Profile
-        ));
 
         assert!(page_allowed_for_perms(
             permissions::MANAGE_WEBHOOKS,
             Page::Integrations
         ));
-        assert!(!page_allowed_for_perms(
-            permissions::MANAGE_WEBHOOKS,
-            Page::Profile
-        ));
 
         assert!(page_allowed_for_perms(
             permissions::VIEW_GUILD_ANALYTICS,
             Page::Insights
-        ));
-        assert!(!page_allowed_for_perms(
-            permissions::VIEW_GUILD_ANALYTICS,
-            Page::Profile
         ));
 
         assert!(!page_allowed_for_perms(
