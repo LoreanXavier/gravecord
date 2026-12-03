@@ -410,6 +410,26 @@ impl Root {
             )
     }
 
+    /// `+N` for the others in this DM's call (`j484Ss`), while a call is up there.
+    pub(super) fn dm_call_suffix(&self, channel: Id) -> Option<String> {
+        if !self.stores.calls.is_call_active(channel, None) {
+            return None;
+        }
+        let me = self.stores.current_user.as_ref().map(|user| user.id);
+        let others = self
+            .stores
+            .voice_states
+            .get(&0)
+            .map(|states| {
+                states
+                    .iter()
+                    .filter(|state| state.channel_id == channel && Some(state.user_id) != me)
+                    .count()
+            })
+            .unwrap_or(0);
+        (others > 0).then(|| dc_intl::format("j484Ss", &[("count", (others as i64).into())]))
+    }
+
     pub(super) fn dm_row(
         &self,
         channel: &PrivateChannel,
@@ -719,6 +739,26 @@ impl Root {
                                             let presence = self.activity_status_line(
                                                 &recipient, None, 16., look.text, "dm", cx,
                                             );
+                                            // `+N` after the line while others are in this DM's call (module 181254's
+                                            // `call` marker beside the activity), as the official draws it.
+                                            let presence = match (presence, self.dm_call_suffix(id)) {
+                                                (Some(line), Some(suffix)) => Some(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(2.))
+                                                        .child(line)
+                                                        .child(
+                                                            div()
+                                                                .flex_none()
+                                                                .text_size(px(12.))
+                                                                .line_height(px(16.))
+                                                                .child(suffix),
+                                                        )
+                                                        .into_any_element(),
+                                                ),
+                                                (line, _) => line,
+                                            };
                                             match self.message_peek(
                                                 channel,
                                                 Some(&recipient),

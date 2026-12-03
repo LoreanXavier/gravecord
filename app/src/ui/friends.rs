@@ -843,9 +843,29 @@ impl Root {
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-muted"))
                                     .child(if kind == RELATIONSHIP_FRIEND {
-                                        self.presence_line(user, None, false).unwrap_or_else(|| {
+                                        let line = self.presence_line(user, None, false).unwrap_or_else(|| {
                                             div().child(subtitle.clone()).into_any_element()
-                                        })
+                                        });
+                                        // `+N` of others in the person's DM call, as their DM row shows it.
+                                        let suffix = self
+                                            .dm_channel_for_user(user.id)
+                                            .and_then(|channel| self.dm_call_suffix(channel));
+                                        match suffix {
+                                            Some(suffix) => div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(2.))
+                                                .child(line)
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .text_size(px(12.))
+                                                        .line_height(px(16.))
+                                                        .child(suffix),
+                                                )
+                                                .into_any_element(),
+                                            None => line,
+                                        }
                                     } else {
                                         div().child(subtitle).into_any_element()
                                     }),
