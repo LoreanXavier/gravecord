@@ -9923,10 +9923,17 @@ impl Root {
                         ))
                         // `flexible_M3qk4j`: the menu grows with its labels up to 320 wide.
                         .max_w(px(320.))
-                        // A menu taller than the window stops 96px short of its height and scrolls (user-guild: 624 of 720).
-                        .max_h(px(
-                            (f32::from(window.viewport_size().height) - 96.).max(120.)
-                        ))
+                        // A menu that fits keeps all of its rows, 8px from each edge (the DM row's menu: 672 of 720, with
+                        // no scrolling); one taller than that stops 96px short of the window and scrolls (user-guild:
+                        // 624 of 720).
+                        .max_h(px({
+                            let window_height = f32::from(window.viewport_size().height);
+                            if menu_height(&open.items) <= window_height - 16. {
+                                window_height - 16.
+                            } else {
+                                (window_height - 96.).max(120.)
+                            }
+                        }))
                         .flex()
                         .flex_col()
                         .child(
