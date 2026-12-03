@@ -385,6 +385,8 @@ impl Root {
                 .child(text)
         };
         let divider = || div().my(px(40.)).h(px(1.)).bg(gpui::rgba(0x97979f70));
+        // Without Manage Server the page only shows its settings: their rows are drawn dimmed, as the official page does.
+        let locked = !self.my_permission(guild, None, dc_state::permissions::MANAGE_GUILD);
         let flag = |bit: u64| now.flags & bit == 0;
         let system = now.system_channel.as_ref().and_then(|id| {
             self.channels_of_kind(guild, false)
@@ -419,6 +421,7 @@ impl Root {
                 let note = (value == 0).then_some(all_note).flatten();
                 div()
                     .id(id)
+                    .when(locked, |this| this.opacity(0.5))
                     .min_h(px(36.))
                     .cursor_pointer()
                     .flex()
@@ -474,6 +477,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(24.))
+                    .when(locked, |this| this.opacity(0.5))
                     .child(Self::engagement_switch("Send a random welcome message when someone joins this server.", flag(SUPPRESS_JOIN), "engagement-join", cx, toggle_flag(SUPPRESS_JOIN)))
                     .child(Self::engagement_switch("Prompt members to reply to welcome messages with a sticker.", flag(SUPPRESS_JOIN_REPLIES), "engagement-replies", cx, toggle_flag(SUPPRESS_JOIN_REPLIES)))
                     .child(Self::engagement_switch("Send a message when someone boosts this server.", flag(SUPPRESS_BOOSTS), "engagement-boosts", cx, toggle_flag(SUPPRESS_BOOSTS)))
@@ -507,7 +511,7 @@ impl Root {
             .child(divider())
             .child(heading("Activity Feed Settings"))
             .child(note("Shows a feed of activity from games and connected apps in this server."))
-            .child(div().mt(px(16.)).child(Self::engagement_switch("Display Activity Feed in this server", now.feed_on(), "engagement-feed", cx, |values| {
+            .child(div().mt(px(16.)).when(locked, |this| this.opacity(0.5)).child(Self::engagement_switch("Display Activity Feed in this server", now.feed_on(), "engagement-feed", cx, |values| {
                 let on = values.feed_on();
                 values.features.retain(|feature| feature != FEED_ON && feature != FEED_OFF);
                 values.features.push(if on { FEED_OFF } else { FEED_ON }.to_owned());
@@ -538,6 +542,7 @@ impl Root {
                 div()
                     .flex()
                     .gap(px(16.))
+                    .when(locked, |this| this.opacity(0.5))
                     .child(
                         div().flex_1().child(Self::field_label("Inactive Channel")).child(self.engagement_select_box(
                             "engagement-afk",
@@ -573,7 +578,7 @@ impl Root {
             .child(divider())
             .child(heading("Server Widget"))
             .child(note("Embed an HTML widget on your website to display your online members, voice channels, and invite link."))
-            .child(div().mt(px(16.)).child(Self::engagement_switch("Enable Server Widget", now.widget, "engagement-widget", cx, |values| values.widget = !values.widget)))
+            .child(div().mt(px(16.)).when(locked, |this| this.opacity(0.5)).child(Self::engagement_switch("Enable Server Widget", now.widget, "engagement-widget", cx, |values| values.widget = !values.widget)))
             .when(now.widget, |this| {
                 this.child(
                     div()
