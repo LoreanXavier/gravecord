@@ -683,6 +683,11 @@ impl Root {
             .gap(px(12.))
             .children(self.profile_fetch_warning(id))
             .child(names)
+            // Module 395377 (`eg` -> module 477534): a person who asked to be friends says so here, with Accept and
+            // Ignore, above the mutuals.
+            .when(!bot, |this| {
+                this.children(self.popout_friend_request(&user, &palette, cx))
+            })
             .when(!bot, |this| {
                 this.children(self.profile_mutuals("popout", id, &palette, cx))
             })
@@ -962,6 +967,85 @@ impl Root {
     }
 
     /// The banner friend button under any probe key, its menu opening to the left of it.
+    /// The pending friend request under the names (`container_qqn4GH`): "{name} sent you a friend request.", then
+    /// Accept (`mm` primary) and Ignore (`mm` secondary).
+    fn popout_friend_request(
+        &self,
+        user: &dc_state::User,
+        palette: &super::dm_profile::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.stores.relationships.get(&user.id) != Some(&super::friends::RELATIONSHIP_INCOMING) {
+            return None;
+        }
+        let id = user.id;
+        let name = self.guild_display_name_in(self.guild, user);
+        Some(
+            div()
+                .parity("popout-friend-request")
+                .rounded(px(3.))
+                .p(px(10.))
+                .pr(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .overflow_hidden()
+                .bg(palette.token("--background-mod-subtle"))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(18.))
+                        .text_color(palette.token("--text-default"))
+                        .child(dc_intl::format("uIomXw", &[("username", name.into())])),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .id("popout-friend-accept")
+                                .h(px(32.))
+                                .px(px(16.))
+                                .rounded(px(3.))
+                                .bg(color("--brand-500"))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .text_size(px(14.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--white"))
+                                .child(dc_intl::t("Zcibdf"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.accept_friend_request(id, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("popout-friend-ignore")
+                                .h(px(32.))
+                                .px(px(16.))
+                                .rounded(px(3.))
+                                .bg(color("--control-secondary-background-default"))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .text_size(px(14.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--control-secondary-text-default"))
+                                .child(dc_intl::t("xuio0C"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_relationship(id, None, cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn profile_friend_button_at(
         &self,
         user: Id,
