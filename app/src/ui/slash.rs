@@ -1768,9 +1768,11 @@ impl Root {
                 );
             }
             let selected = index == list.selected;
+            let row_group = gpui::SharedString::from(format!("slash-row-{index}"));
             rows.push(
                 div()
                     .id(("slash-row", index))
+                    .group(row_group.clone())
                     .h(px(56.))
                     .px(px(8.))
                     .pt(px(8.))
@@ -1785,11 +1787,24 @@ impl Root {
                             .min_w(px(0.))
                             .child(
                                 div()
-                                    .text_size(px(16.))
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color("--text-strong"))
-                                    .child(format!("/{}", command.name)),
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(px(16.))
+                                            .line_height(px(20.))
+                                            .font_weight(FontWeight(500.))
+                                            .text_color(color("--text-strong"))
+                                            .child(format!("/{}", command.name)),
+                                    )
+                                    .child(
+                                        command_options(command)
+                                            .when(!selected, |options| {
+                                                options
+                                                    .hidden()
+                                                    .group_hover(row_group.clone(), |style| style.flex())
+                                            }),
+                                    ),
                             )
                             .child(
                                 div()
@@ -2251,6 +2266,40 @@ impl Root {
         .with_priority(1)
         .into_any_element()
     }
+}
+
+
+/// `D` of module 927659, shown while a row of the list is selected or hovered (`showOptions`): the required options
+/// as chips (`option_Ga_HJw`), then "+N optional" for the optional ones (`0mI72g`) after a rule.
+fn command_options(command: &Cmd) -> gpui::Div {
+    let optional = command.options.iter().filter(|option| !option.required).count();
+    div()
+        .flex()
+        .items_center()
+        .children(command.options.iter().filter(|option| option.required).map(|option| {
+            div()
+                .ml(px(8.))
+                .px(px(4.))
+                .rounded(px(4.))
+                .bg(color("--primary-800"))
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .text_color(color("--text-strong"))
+                .child(option.name.clone())
+        }))
+        .when(optional > 0, |row| {
+            row.child(
+                div()
+                    .ml(px(8.))
+                    .pl(px(8.))
+                    .border_l_1()
+                    .border_color(color("--border-subtle"))
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .text_color(color("--text-muted"))
+                    .child(dc_intl::format("0mI72g", &[("count", optional.into())])),
+            )
+        })
 }
 
 #[cfg(test)]
