@@ -53,6 +53,7 @@ pub(super) enum Builtin {
     /// Not in the pinned client: a plugin's command, by its place in the plugins' table
     /// (`plugin_hooks/plugin_commands.rs`).
     Plugin(u16),
+    Schedule,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +143,8 @@ pub(super) struct CommandScope {
     pub can_moderate: bool,
     pub can_nick: bool,
     pub can_thread: bool,
+    /// A message can be scheduled here (`kJ` of module 743361).
+    pub can_schedule: bool,
 }
 
 pub(in crate::ui) fn built_in(
@@ -276,6 +279,15 @@ pub(super) fn built_in_commands(ctx: CommandScope) -> Vec<Cmd> {
             Builtin::Nick,
             "Change nickname on this server.",
             vec![nick],
+        ));
+    }
+    if ctx.can_schedule {
+        add(built_in(
+            -19,
+            "schedule",
+            Builtin::Schedule,
+            "Schedule a message to send later",
+            vec![message_option("The message to send", true)],
         ));
     }
     add(built_in(
@@ -766,6 +778,7 @@ impl Root {
             can_ban: can(permissions::BAN_MEMBERS),
             can_moderate: can(permissions::MODERATE_MEMBERS),
             can_nick: can(permissions::CHANGE_NICKNAME) || can(permissions::MANAGE_NICKNAMES),
+            can_schedule: self.slash_schedule_offered(),
             can_thread: channel.as_ref().is_some_and(|channel| {
                 matches!(channel.kind, ChannelKind::Text | ChannelKind::Other(5))
             }),
@@ -1262,6 +1275,13 @@ impl Root {
             return;
         }
         let message = string_value(filled, "message");
+        if which == Builtin::Schedule {
+            // `execute` of /schedule: the scheduling modal, which sends the message at the time picked.
+            if !message.is_empty() {
+                self.open_schedule_modal_for(message, cx);
+            }
+            return;
+        }
         if let Some(content) = text_content(which, &message) {
             self.last_typing_sent = None;
             self.send(content);
@@ -2266,6 +2286,7 @@ mod tests {
             can_moderate: true,
             can_nick: true,
             can_thread: true,
+            can_schedule: true,
         }
     }
 
@@ -2303,6 +2324,7 @@ mod tests {
                 "me",
                 "msg",
                 "nick",
+                "schedule",
                 "shrug",
                 "spoiler",
                 "tableflip",

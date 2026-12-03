@@ -67,6 +67,8 @@ pub(super) struct Modal {
     list_scroll: ScrollHandle,
     /// The time field has been typed in since it opened (until then the list is not filtered).
     typed: bool,
+    /// Opened by /schedule: this message goes out at the time picked, rather than the composer's next one.
+    message: Option<String>,
     _events: Subscription,
 }
 
@@ -215,6 +217,11 @@ impl Root {
         self.voice_recording_finalizing()
     }
 
+    /// `predicate` of the built-in /schedule (module 743361 `kJ`): where a message can be scheduled.
+    pub(super) fn slash_schedule_offered(&self) -> bool {
+        self.schedule_offered()
+    }
+
     /// The time the next message of this channel is scheduled for (the draft), as ISO text.
     pub(super) fn scheduled_timestamp(&self, channel: Id) -> Option<String> {
         self.stores
@@ -240,6 +247,19 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_schedule_modal(value, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    /// `e0` with a message (the built-in /schedule, module 970244 `I`): Set Schedule sends `message` for that time.
+    pub(super) fn open_schedule_modal_for(&mut self, message: String, cx: &mut Context<Self>) {
+        self.new_schedule_modal(None, cx);
+        if let Some(modal) = self.schedule.modal.as_mut() {
+            modal.message = Some(message);
+        }
+    }
+
+    fn new_schedule_modal(&mut self, value: Option<NaiveDateTime>, cx: &mut Context<Self>) {
         let Some(channel) = self.channel else {
             return;
         };
@@ -277,9 +297,9 @@ impl Root {
             time,
             list_scroll: ScrollHandle::new(),
             typed: false,
+            message: None,
             _events: events,
         });
-        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -341,6 +361,7 @@ impl Root {
             time,
             list_scroll: ScrollHandle::new(),
             typed: false,
+            message: None,
             _events: events,
         });
         window.focus(&self.focus, cx);
@@ -474,6 +495,12 @@ impl Root {
             if let Some(form) = self.poll.as_mut() {
                 form.scheduled = Some(value);
             }
+            self.schedule.modal = None;
+            cx.notify();
+            return;
+        }
+        if let Some(message) = self.schedule.modal.as_mut().and_then(|modal| modal.message.take()) {
+            self.send_scheduled(channel, times::iso_utc(value), message, Vec::new(), None, Vec::new());
             self.schedule.modal = None;
             cx.notify();
             return;
