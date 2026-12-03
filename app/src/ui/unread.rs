@@ -56,12 +56,20 @@ impl Root {
     /// Acks the newest message of the open channel, unless Mark Unread holds it, and keeps where the unread
     /// messages started so the NEW divider stays while the channel is open.
     pub(super) fn read_current_channel(&mut self) {
-        if !self.notification_focused {
-            return;
-        }
         let Some(channel) = self.channel else {
             return;
         };
+        let joined = self
+            .current_guild()
+            .map_or(0, dc_state::Guild::joined_snowflake);
+        // Where the unread messages start is taken when the channel opens (`oldestUnreadMessageId`), whether or not
+        // the window has focus: the NEW divider shows in an unfocused window too, which only holds back the ack.
+        if self.stores.is_unread(channel) && self.unread_from.is_none_or(|(open, _)| open != channel) {
+            self.unread_from = Some((channel, self.stores.read_states.acked(channel, joined)));
+        }
+        if !self.notification_focused {
+            return;
+        }
         self.notification_runtime.clear(channel);
         self.view_new_channel(channel);
         // A window that stops short of the newest message is not the end of the channel: nothing is read there.
@@ -73,14 +81,6 @@ impl Root {
             return;
         }
         let latest = self.ack_target_id(channel);
-        let joined = self
-            .current_guild()
-            .map_or(0, dc_state::Guild::joined_snowflake);
-        if self.stores.is_unread(channel)
-            && self.unread_from.is_none_or(|(open, _)| open != channel)
-        {
-            self.unread_from = Some((channel, self.stores.read_states.acked(channel, joined)));
-        }
         self.send_channel_ack(channel, latest);
     }
 
@@ -313,9 +313,13 @@ impl Root {
         if !manual && !self.stores.is_unread(channel) {
             return None;
         }
+        // A channel without a read state counts from the server's join (`acked`), as its unread mark does.
+        let joined = self
+            .current_guild()
+            .map_or(0, dc_state::Guild::joined_snowflake);
         let acked = match self.divider_after() {
             Some(acked) if !manual => acked,
-            _ => self.stores.read_states.states.get(&channel)?.acked,
+            _ => self.stores.read_states.acked(channel, joined),
         };
         let list = self.stores.messages.get(&channel)?;
         let ids: Vec<Id> = list.iter().map(|message| message.id).collect();
