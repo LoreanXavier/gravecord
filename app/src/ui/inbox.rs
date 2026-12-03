@@ -458,6 +458,17 @@ impl Root {
         message: &Message,
         buttons: Vec<AnyElement>,
     ) -> AnyElement {
+        self.inbox_channel_header_with(message, buttons, None)
+    }
+
+    /// The header with the Unreads tab's extras (`eo` of module 713024 with `mentionCount`): the mention count after
+    /// the name, and for a DM the person's activity under it in place of the `@`.
+    fn inbox_channel_header_with(
+        &self,
+        message: &Message,
+        buttons: Vec<AnyElement>,
+        unread_mentions: Option<u64>,
+    ) -> AnyElement {
         let guild: Option<&Guild> = self.stores.guilds.iter().find(|guild| {
             guild
                 .channels
@@ -523,6 +534,12 @@ impl Root {
             .and_then(|dm| self.stores.dm_recipient(dm))
             .and_then(|user| self.images.get(&avatar_source(user).0).cloned());
         let acronym = guild.map(Guild::acronym).unwrap_or_default();
+        let dm_person = dm_channel
+            .filter(|dm| dm.kind == 1)
+            .and_then(|dm| self.stores.dm_recipient(dm));
+        let unread_dm = unread_mentions.is_some() && dm_person.is_some();
+        let activity =
+            dm_person.filter(|_| unread_dm).and_then(|person| self.presence_line(person, None, true));
         let lead_icon = if thread.is_some() {
             "search_thread"
         } else if let Some(dm) = dm_channel {
@@ -576,15 +593,21 @@ impl Root {
                             .flex()
                             .items_center()
                             .gap(px(4.))
-                            .child(icon(lead_icon, 12., "--channels-default"))
+                            .when(!unread_dm, |row| row.child(icon(lead_icon, 12., "--channels-default")))
                             .child(
                                 div()
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-default"))
                                     .child(name),
+                            )
+                            .children(
+                                unread_mentions
+                                    .filter(|count| *count > 0)
+                                    .map(|count| super::unread_badges::number(count, "--background-feedback-notification", None)),
                             ),
                     )
+                    .children(activity)
                     .when(!place.is_empty(), |this| {
                         this.child(
                             div()
@@ -1439,7 +1462,11 @@ impl Root {
                 .border_color(color("--border-subtle"))
                 .bg(color("--background-surface-higher"))
                 .overflow_hidden()
-                .child(self.inbox_channel_header(&first, buttons))
+                .child(self.inbox_channel_header_with(
+                    &first,
+                    buttons,
+                    Some(self.stores.read_states.mentions(channel)),
+                ))
                 .when(!collapsed, |this| {
                     this.child(
                         div()
