@@ -1454,10 +1454,12 @@ impl Root {
             let key = STATUS_KEYS[index];
             let (label, detail) = status_label_and_detail(key);
             let lit = open == Submenu::Durations(index);
-            let height = if detail.is_some() { 52. } else { 36. };
+            // 8px of padding around the 18px title and its details (`subtext_M3qk4j`: 2px above, 16px lines): at
+            // least 36, 52 with one line of detail, and taller once it wraps (Do Not Disturb's does).
             div()
                 .id(SharedString::from(format!("set-status-submenu-{key}")))
-                .h(px(height))
+                .min_h(px(36.))
+                .py(px(8.))
                 .pl(px(13.))
                 .pr(px(8.))
                 .rounded(px(2.))
@@ -1492,6 +1494,7 @@ impl Root {
                                 })
                                 .map(|detail| {
                                     div()
+                                        .mt(px(2.))
                                         .text_size(px(12.))
                                         .line_height(px(16.))
                                         .font_weight(FontWeight(500.))
