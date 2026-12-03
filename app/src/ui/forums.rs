@@ -24,6 +24,8 @@ pub(super) struct Forum {
     tags: BTreeSet<Id>,
     match_all: bool,
     guidelines: bool,
+    /// `hasSeen` of the forum's guidelines: the first post form of the session opens them.
+    guidelines_seen: bool,
     menu: Option<&'static str>,
     posts: HashMap<Id, Message>,
     requested: HashSet<Id>,
@@ -457,6 +459,11 @@ impl Root {
             .collect();
         window.focus(&gpui::Focusable::focus_handle(title.read(cx), cx), cx);
         if let Some(view) = self.forums.get_mut(&id) {
+            // Opening the form (module 745431): the guidelines open with it until they have been seen.
+            if !view.guidelines_seen {
+                view.guidelines = true;
+                view.guidelines_seen = true;
+            }
             view.new_post = Some(NewPost {
                 title,
                 body,
@@ -640,6 +647,28 @@ impl Root {
                         .flex()
                         .items_center()
                         .justify_end()
+                        .gap(px(8.))
+                        // `iv`: a Post Guidelines button beside Post while the forum has guidelines (its topic).
+                        .when(channel.topic.as_ref().is_some_and(|topic| !topic.is_empty()), |row| {
+                            row.child(
+                                div()
+                                    .id("forum-post-guidelines")
+                                    .size(px(32.))
+                                    .rounded(px(8.))
+                                    .bg(color("--background-mod-subtle"))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon("forum_guidelines_btn", 16., "--text-default"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(v) = this.forums.get_mut(&id) {
+                                            v.guidelines = !v.guidelines;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .child(
                             div()
                                 .id("forum-submit-post")
@@ -742,6 +771,7 @@ impl Root {
                 tags: BTreeSet::new(),
                 match_all: false,
                 guidelines: false,
+                guidelines_seen: false,
                 menu: None,
                 posts: HashMap::new(),
                 requested: HashSet::new(),

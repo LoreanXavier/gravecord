@@ -10730,6 +10730,14 @@ impl Root {
             return None;
         }
         let channel = self.current_channel()?;
+        // `EP` of module 353428: only announcement, text, voice, Stage, group DM and app channels show a topic in the
+        // header; a forum's goes in its Post Guidelines.
+        if !matches!(
+            channel.kind.as_u64(),
+            0 | 2 | 3 | 5 | 13 | dc_state::GUILD_APP_CHANNEL_TYPE
+        ) {
+            return None;
+        }
         let lobby_app = channel.linked_lobby_application_id;
         let topic = channel.topic.as_deref().filter(|topic| !topic.is_empty());
         if lobby_app.is_none() && topic.is_none() {
