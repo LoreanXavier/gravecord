@@ -319,6 +319,7 @@ mod quests;
 mod quickswitcher;
 mod rail_folder_menu;
 mod rail_folders;
+mod rail_mentions;
 mod reaction_tip;
 mod reactions_modal;
 mod reference_layer;
@@ -8745,7 +8746,16 @@ impl Root {
             .h_full()
             .flex()
             .flex_col()
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .children(self.rail_mention_bars(cx)),
+            )
             .child(div().flex_none().h(reserved))
     }
 

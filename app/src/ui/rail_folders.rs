@@ -117,6 +117,11 @@ thread_local! {
     static FRAME: RefCell<Frame> = RefCell::default();
 }
 
+/// The rows the rail painted last, top to bottom as laid out (`rail_mentions` reads which are out of view).
+pub(super) fn painted_rows() -> Vec<RowRect> {
+    FRAME.with(|frame| frame.borrow().rows.clone())
+}
+
 fn record(row: RowRect) {
     FRAME.with(|frame| frame.borrow_mut().rows.push(row));
 }
