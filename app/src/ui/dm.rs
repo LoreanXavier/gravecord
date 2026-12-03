@@ -144,7 +144,24 @@ impl Root {
                     .as_str()
                     .and_then(|id| id.parse::<u64>().ok())
             })
-            .and_then(|guild| self.images.get(&format!("guild:{guild}")).cloned());
+            .and_then(|guild| self.stores.guild(guild));
+        // A server without an icon shows its acronym, as every guild icon does (module 730276 `guilds`).
+        let first_mutual = first_mutual.map(|guild| {
+            match self.images.get(&format!("guild:{}", guild.id)).cloned() {
+                Some(picture) => img(picture).size(px(24.)).into_any_element(),
+                None => div()
+                    .size(px(24.))
+                    .bg(color("--background-mod-subtle"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(8.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--text-default"))
+                    .child(guild.acronym())
+                    .into_any_element(),
+            }
+        });
         let name = self.dm_display_name(&user);
         Some(
             // A list row's own margin is not measured, so the 16px above `container_w6h4R2` is padding on a wrapper.
@@ -257,9 +274,7 @@ impl Root {
                                                         .size(px(24.))
                                                         .rounded(px(8.))
                                                         .overflow_hidden()
-                                                        .children(first_mutual.map(|picture| {
-                                                            img(picture).size(px(24.))
-                                                        })),
+                                                        .children(first_mutual),
                                                 )
                                                 .child(
                                                     div()
