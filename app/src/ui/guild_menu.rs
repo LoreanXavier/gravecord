@@ -351,7 +351,7 @@ impl Root {
                 cx.notify();
             }
             Entry::Profile => self.open_profile_editor_for(Some(guild), None, cx),
-            Entry::Privacy => self.open_settings_section("Data & Privacy", cx),
+            Entry::Privacy => self.open_guild_privacy(guild, cx),
             Entry::Boost => self.open_boost_page(cx),
             Entry::CreateChannel => self.open_create_channel(false, window, cx),
             Entry::CreateCategory => self.open_create_channel(true, window, cx),

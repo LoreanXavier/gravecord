@@ -145,6 +145,7 @@ mod guild_cap;
 mod guild_friends;
 mod guild_menu;
 mod guild_notifications;
+mod guild_privacy;
 mod guild_space;
 mod history;
 mod home;
@@ -1383,6 +1384,8 @@ pub struct Root {
     invite_codes: HashMap<Id, String>,
     pending_invite_links: HashMap<Id, String>,
     guild_notifications: Option<Id>,
+    /// The server whose Privacy Settings dialog is open (`guild_privacy`).
+    guild_privacy: Option<Id>,
     raid_alerts_off: HashSet<(Id, u8)>,
     create_channel: Option<create_channel::CreateChannel>,
     channel_status: Option<channel_status::StatusModal>,
@@ -2147,6 +2150,7 @@ impl Root {
             invite_codes: HashMap::new(),
             pending_invite_links: HashMap::new(),
             guild_notifications: None,
+            guild_privacy: None,
             raid_alerts_off: HashSet::new(),
             create_channel: None,
             channel_status: None,
@@ -19323,6 +19327,7 @@ impl Render for Root {
             .children(self.invite_modal(cx))
             .children(self.invite_select_layer(cx))
             .children(self.guild_notifications_modal(cx))
+            .children(self.guild_privacy_modal(cx))
             .children(self.create_channel_modal(cx))
             .children(self.channel_status_modal(window, cx))
             .children(self.follow_modal(cx))

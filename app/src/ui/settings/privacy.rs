@@ -75,7 +75,7 @@ pub(super) fn requests_view(facts: &RequestFacts) -> View {
 }
 
 /// `list` with `guild` put in (restricted) or taken out.
-pub(super) fn with_guild(list: &[u64], guild: u64, restricted: bool) -> Vec<u64> {
+pub(in crate::ui) fn with_guild(list: &[u64], guild: u64, restricted: bool) -> Vec<u64> {
     let mut out: Vec<u64> = list.iter().copied().filter(|id| *id != guild).collect();
     if restricted {
         out.push(guild);

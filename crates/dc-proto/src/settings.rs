@@ -711,6 +711,10 @@ pub const ACTIVITY_RESTRICTED_GUILDS: IdList = IdList {
     path: &[8],
     field: 13,
 };
+pub const ACTIVITY_JOINING_RESTRICTED_GUILDS: IdList = IdList {
+    path: &[8],
+    field: 15,
+};
 
 /// The varint at `field` of the message found by following `path` through raw settings bytes.
 pub fn varint_in(settings: &[u8], path: &[u64], field: u64) -> Option<u64> {

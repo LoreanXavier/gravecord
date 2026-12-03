@@ -37,7 +37,7 @@ pub(super) mod payment_sources;
 pub(in crate::ui) mod phone_countries;
 pub(super) mod prefs;
 mod preview;
-mod privacy;
+pub(super) mod privacy;
 mod render;
 mod scroll_spring;
 mod search;

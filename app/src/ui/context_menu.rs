@@ -7821,9 +7821,7 @@ impl Root {
                 self.patch_guild_setting(guild, "hide_muted_channels", json!(hide));
             }
             (Act::ServerSettings, Target::Guild(guild)) => self.open_server_settings(guild, cx),
-            (Act::PrivacySettings, Target::Guild(_)) => {
-                self.open_settings_section(dc_intl::tr("Data & Privacy"), cx)
-            }
+            (Act::PrivacySettings, Target::Guild(guild)) => self.open_guild_privacy(guild, cx),
             (
                 Act::EditProfile,
                 Target::Guild(guild)
