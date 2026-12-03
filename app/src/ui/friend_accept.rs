@@ -75,6 +75,15 @@ fn now_ms() -> i64 {
 }
 
 impl Root {
+    /// The menus' "Add Friend" row: a request when there is none, the accept when they sent one.
+    pub(super) fn add_or_accept_friend(&mut self, user: Id, cx: &mut Context<Self>) {
+        if self.stores.relationships.get(&user) == Some(&super::friends::RELATIONSHIP_INCOMING) {
+            self.accept_friend_request(user, cx);
+        } else {
+            self.set_relationship(user, Some(4), cx);
+        }
+    }
+
     /// `maybeConfirmFriendRequestAccept` of module 393426 for a friend request (game friend requests take their own
     /// route and never ask).
     pub(super) fn accept_friend_request(&mut self, user: Id, cx: &mut Context<Self>) {

@@ -3438,6 +3438,16 @@ pub(super) fn join_request_guild_items(
     tidy(out)
 }
 
+/// "Add Friend", or "Accept Friend Request" for someone who already asked (`x` in module 508882).
+fn add_friend_row(facts: &UserFacts) -> Row {
+    let label = if facts.incoming {
+        dc_intl::tr("Accept Friend Request")
+    } else {
+        dc_intl::tr("Add Friend")
+    };
+    Row::new(Act::AddFriend, label).disabled(facts.blocked)
+}
+
 /// What a person's menu depends on.
 #[derive(Clone, Debug, Default)]
 pub(super) struct UserFacts {
@@ -3446,6 +3456,8 @@ pub(super) struct UserFacts {
     pub bot: bool,
     pub in_guild: bool,
     pub friend: bool,
+    /// They sent this account a friend request: the row accepts it (module 508882).
+    pub incoming: bool,
     pub nickname: bool,
     pub blocked: bool,
     pub ignored: bool,
@@ -3908,7 +3920,7 @@ pub(super) fn overlay_dm_user_items(
         g6.push(if facts.friend {
             Row::new(Act::RemoveFriend, dc_intl::tr("Remove Friend"))
         } else {
-            Row::new(Act::AddFriend, dc_intl::tr("Add Friend")).disabled(facts.blocked)
+            add_friend_row(facts)
         });
     }
     group(&mut out, g6);
@@ -3984,7 +3996,7 @@ pub(super) fn overlay_user_items(facts: &UserFacts, has_guild_channel: bool) -> 
             social.push(if facts.friend {
                 Row::new(Act::RemoveFriend, dc_intl::tr("Remove Friend"))
             } else {
-                Row::new(Act::AddFriend, dc_intl::tr("Add Friend")).disabled(facts.blocked)
+                add_friend_row(facts)
             });
         }
         social.push(Row::new(
@@ -4177,7 +4189,7 @@ pub(super) fn user_items(facts: &UserFacts) -> Vec<Entry> {
             mid.push(if facts.friend {
                 Row::new(Act::RemoveFriend, dc_intl::tr("Remove Friend"))
             } else {
-                Row::new(Act::AddFriend, dc_intl::tr("Add Friend")).disabled(facts.blocked)
+                add_friend_row(facts)
             });
         }
         mid.push(Row::new(
@@ -6138,6 +6150,8 @@ impl Root {
                         bot: user.bot,
                         in_guild: false,
                         friend: self.stores.relationships.get(&user.id) == Some(&1),
+                    incoming: self.stores.relationships.get(&user.id)
+                        == Some(&super::friends::RELATIONSHIP_INCOMING),
                         nickname: self.nickname_for(user.id).is_some(),
                         blocked: self.stores.relationships.get(&user.id) == Some(&2),
                         ignored: self.stores.is_ignored(user.id),
@@ -6188,6 +6202,8 @@ impl Root {
                         bot: user.bot,
                         in_guild: false,
                         friend: self.stores.relationships.get(&user.id) == Some(&1),
+                    incoming: self.stores.relationships.get(&user.id)
+                        == Some(&super::friends::RELATIONSHIP_INCOMING),
                         nickname: self.nickname_for(user.id).is_some(),
                         blocked: self.stores.relationships.get(&user.id) == Some(&2),
                         ignored: self.stores.is_ignored(user.id),
@@ -6282,6 +6298,8 @@ impl Root {
                     bot: known.bot,
                     in_guild: guild.is_some(),
                     friend: self.stores.relationships.get(&user) == Some(&1),
+                    incoming: self.stores.relationships.get(&user)
+                        == Some(&super::friends::RELATIONSHIP_INCOMING),
                     nickname: self.nickname_for(user).is_some(),
                     blocked: self.stores.relationships.get(&user) == Some(&2),
                     ignored: self.stores.is_ignored(user),
@@ -6339,6 +6357,8 @@ impl Root {
                     bot: known.bot,
                     in_guild: guild.is_some(),
                     friend: self.stores.relationships.get(&user) == Some(&1),
+                    incoming: self.stores.relationships.get(&user)
+                        == Some(&super::friends::RELATIONSHIP_INCOMING),
                     nickname: self.nickname_for(user).is_some(),
                     blocked: self.stores.relationships.get(&user) == Some(&2),
                     ignored: self.stores.is_ignored(user),
@@ -8657,11 +8677,11 @@ impl Root {
             }
             (Act::Message, Target::User { user, .. }) => self.open_dm_with(user, cx),
             (Act::AddFriend, Target::User { user, .. } | Target::OverlayUser { user, .. }) => {
-                self.set_relationship(user, Some(4), cx)
+                self.add_or_accept_friend(user, cx)
             }
             (Act::AddFriend, Target::Dm(channel) | Target::OverlayDm(channel)) => {
                 if let Some(user) = self.dm_user(channel) {
-                    self.set_relationship(user, Some(4), cx);
+                    self.add_or_accept_friend(user, cx);
                 }
             }
             (Act::RemoveFriend, Target::User { user, .. } | Target::OverlayUser { user, .. }) => {
