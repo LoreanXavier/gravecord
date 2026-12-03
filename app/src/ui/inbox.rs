@@ -88,7 +88,8 @@ impl MentionFilter {
     }
 }
 pub(super) const UNREAD_PREFIX: &str = "inbox-unread:";
-/// The Unreads tutorial card stays dismissed once "Got it!" is pressed.
+/// The Unreads tutorial card stays dismissed once "Got it!" is pressed: `inbox.viewed_tutorial` in the account's
+/// settings (module 938483), and on the device for a harness run, which writes no settings.
 const TUTORIAL_SEEN: &str = "inbox-unreads-tutorial-seen";
 /// The join line's green arrow, a CSS background in the capture (`icon_bLMKT5`).
 const JOIN_ARROW: &str = "https://discordapp.com/assets/8b9de960da063cb9.svg";
@@ -1228,8 +1229,12 @@ impl Root {
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--white"))
-                                .on_click(cx.listener(|_, _, _, cx| {
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     crate::storage::set(TUTORIAL_SEEN, serde_json::json!(true));
+                                    let patch = this
+                                        .stores
+                                        .set_pref(&dc_proto::settings::INBOX_VIEWED_TUTORIAL, 1);
+                                    this.send_proto_patch(patch);
                                     cx.notify();
                                 }))
                                 .child(dc_intl::tr("Got it!")),
@@ -1777,7 +1782,14 @@ impl Root {
             InboxTab::Keywords => self.keyword_notify_page_cards(cx),
             InboxTab::Unreads => {
                 let mut list = Vec::new();
-                if crate::storage::get(TUTORIAL_SEEN).is_none() {
+                let viewed = self
+                    .stores
+                    .proto_varint(
+                        dc_proto::settings::INBOX_VIEWED_TUTORIAL.path,
+                        dc_proto::settings::INBOX_VIEWED_TUTORIAL.field,
+                    )
+                    .is_some_and(|viewed| viewed != 0);
+                if !viewed && crate::storage::get(TUTORIAL_SEEN).is_none() {
                     list.push(self.unreads_tutorial(cx));
                 }
                 let unread_list = self.unread_channels();

@@ -683,6 +683,8 @@ pub const CONTENT_REDACTION: [[ProtoPref; 3]; 2] = [
         pref("gore_content_guilds", &[6, 32], 1),
     ],
 ];
+/// `inbox.viewed_tutorial` (2.2, a bool): the inbox's Unreads tutorial card has been dismissed (module 938483).
+pub const INBOX_VIEWED_TUTORIAL: ProtoPref = pref("inbox_viewed_tutorial", &[2], 2);
 /// `text_and_images.explicit_content_filter` (19, a `UInt32Value`): DISABLED 0, NON_FRIENDS 1, FRIENDS_AND_NON_FRIENDS 2.
 /// It decides the defaults the filters show while the account has not chosen.
 pub const EXPLICIT_CONTENT_FILTER: ProtoPref = pref("explicit_content_filter", &[6, 19], 1);
