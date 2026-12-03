@@ -52,7 +52,8 @@ _get_tool get-debloated-pkgs get-debloated-pkgs.sh "$DEBLOATED_PKGS_SHA"
 echo "Installing package dependencies..."
 echo "---------------------------------------------------------------"
 # What the binary links and loads: the PKGBUILD's runtime dependencies, with GStreamer's plugins for screen capture,
-# the hardware encoders and decoders, the parsers and HEVC. pipewire-jack stands in for the JACK library the plugins
+# the hardware encoders and decoders, the parsers and HEVC, and the English dictionary spell checking falls back to.
+# pipewire-jack stands in for the JACK library the plugins
 # pull in, as the jack2 one only works against a server of its own version.
 _pacman -S --noconfirm --needed \
 	alsa-lib \
@@ -67,6 +68,7 @@ _pacman -S --noconfirm --needed \
 	gst-plugins-base \
 	gst-plugins-good \
 	gstreamer \
+	hunspell-en_us \
 	libpulse \
 	libxcb \
 	libxkbcommon \

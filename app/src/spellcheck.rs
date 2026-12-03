@@ -740,7 +740,8 @@ mod platform {
     use std::ops::Range;
     use std::path::PathBuf;
 
-    /// Where distributions put Hunspell dictionaries, the user's own first.
+    /// Where distributions put Hunspell dictionaries, the user's own first, then the other data folders (the AppImage's
+    /// own English dictionary, for a system without one).
     fn folders() -> Vec<PathBuf> {
         let mut out = Vec::new();
         if let Some(data) = std::env::var_os("XDG_DATA_HOME")
@@ -759,6 +760,17 @@ mod platform {
             ]
             .map(PathBuf::from),
         );
+        for data in std::env::var_os("XDG_DATA_DIRS")
+            .map(|dirs| std::env::split_paths(&dirs).collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
+            for folder in ["hunspell", "myspell/dicts", "myspell"] {
+                let folder = data.join(folder);
+                if !out.contains(&folder) {
+                    out.push(folder);
+                }
+            }
+        }
         out
     }
 

@@ -45,6 +45,17 @@ cp -r "$STAGED"/gravecord "$STAGED"/app "$APPDIR"/bin/
 # Deploy dependencies. gst-launch-1.0 runs the Vulkan encoder's probe, so it comes too.
 "$QUICK_SHARUN" "$APPDIR"/bin/* /usr/bin/gst-launch-1.0
 
+# quick-sharun points every /usr/share in a binary that names one at the AppDir's share folder. gravecord's own are the
+# host's: its Hunspell dictionaries, icons, cursors, .desktop entries, fonts and time zones. Pointed back, only the
+# bundled libraries keep the mapping.
+tmp_share=$(sed -n 's/^_tmp_share=//p' "$APPDIR"/bin/01-path-mapping-hardcoded.hook 2>/dev/null || :)
+if [ -n "$tmp_share" ]; then
+	sed -i "s|/tmp/$tmp_share|/usr/share|g" "$(readlink -f "$APPDIR"/shared/bin/gravecord)"
+fi
+# The English dictionary, for systems without one of their own (spellcheck.rs reads XDG_DATA_DIRS after /usr/share).
+mkdir -p "$APPDIR"/share/hunspell
+cp /usr/share/hunspell/en_US.aff /usr/share/hunspell/en_US.dic "$APPDIR"/share/hunspell/
+
 # Turn AppDir into AppImage
 "$QUICK_SHARUN" --make-appimage
 
