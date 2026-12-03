@@ -1176,7 +1176,7 @@ impl Root {
             .child(icon_buttons.when(locked, |this| this.opacity(0.5)))
             .child(divider())
             .child(label("Banner").mb(px(8.)))
-            .child(grid)
+            .child(grid.when(locked, |this| this.opacity(0.5)))
             .child(divider())
             .child(label("Traits"))
             .child(hint("Add up to 5 traits to show off your server\u{2019}s interests and personality.").mb(px(8.)))
