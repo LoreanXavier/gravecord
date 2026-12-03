@@ -1016,6 +1016,31 @@ impl Root {
         probe: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // `TwitchSection` of module 478710 for a stream on Twitch or YouTube (`uX.A`): the platform's mark, the
+        // activity's name over its details, and the streamer's avatar when more than one person is in the card.
+        if activity.value["type"] == 1 && activity.application.id.starts_with("twitch:") {
+            let name = activity.value["name"].as_str().unwrap_or_default().to_owned();
+            let details = activity.value["details"]
+                .as_str()
+                .filter(|details| !details.is_empty())
+                .map(str::to_owned);
+            return div()
+                .when(probe, |row| row.parity("active-now-activity"))
+                .min_h(px(32.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(icon("link_twitch", 32., "--platform-twitch").flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(20.))
+                        .child(text(name, 14., 18., 600., "--text-strong"))
+                        .children(details.map(|details| text(details, 12., 16., 400., "--text-muted"))),
+                )
+                .when(!solo, |row| row.child(self.active_now_avatar(activity.user, 24., false, true, cx)))
+                .into_any_element();
+        }
         let music = now_playing::is_spotify(&activity.value);
         let rich = super::now_playing_menu::has_rich_presence(&activity.value)
             || activity.value["assets"].is_object()
