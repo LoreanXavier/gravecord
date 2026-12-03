@@ -1637,6 +1637,8 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .px(px(48.))
+                    .text_center()
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--text-muted"))
@@ -1651,8 +1653,22 @@ impl Root {
                 .collect()
         };
         let preview = match (&forward.message, &forward.profile) {
-            (Some(message), _) => self
-                .preview_text(&super::first_spans(&message.content), false)
+            // The message as it reads, with the small "(edited)" mark after an edited one.
+            (Some(message), _) => div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .child(self.preview_text(&super::first_spans(&message.content), false))
+                .when(message.edited, |this| {
+                    this.child(
+                        div()
+                            .ml(px(4.))
+                            .text_size(px(10.))
+                            .line_height(px(14.))
+                            .text_color(color("--text-muted"))
+                            .child(format!("({})", dc_intl::t("C8sXIM"))),
+                    )
+                })
                 .into_any_element(),
             (None, Some(user)) => self.profile_preview(user, cx),
             (None, None) => {
