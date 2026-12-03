@@ -2276,14 +2276,6 @@ impl Root {
                 None,
             ));
         }
-        options.push(NavOption {
-            id: "game-servers",
-            label: "Game Servers",
-            tab: Some(Tab::GameServers),
-            menu: None,
-            width: 148.70,
-            promotion: None,
-        });
         // The promotion's tab: its icon (`size: "sm"`, 18px) 4px from the `body-md/medium` title.
         if let Some(promotion) = deals::nav_tab(&self.shop.promotions) {
             let icon = nav_icon(promotion.icon.as_deref()).map_or(0., |_| 18. + 4.);
