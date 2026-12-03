@@ -12908,7 +12908,7 @@ impl Root {
     }
 
     /// The official pills: 30px tall, a 20px emoji, the count 6px after it, 4px between pills.
-    fn reactions(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn reactions(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
         // "Show emoji reactions" off hides them under every message.
         if !self.pref_on("chat_emoji_render_reactions", true) {
             return None;

@@ -737,6 +737,15 @@ impl Root {
     /// `message_LE5yVN`: a message as it appears in a confirmation, on `--background-base-low` with a 1px ring and a
     /// soft drop shadow, 10px above and below.
     pub(super) fn message_preview(&self, message: &Message) -> AnyElement {
+        self.message_preview_with(message, None)
+    }
+
+    /// The preview with the message's reactions under its text, as the Delete Message dialog draws them.
+    pub(super) fn message_preview_with(
+        &self,
+        message: &Message,
+        reactions: Option<AnyElement>,
+    ) -> AnyElement {
         let avatar = self.images.get(&avatar_source(&message.author).0).cloned();
         // `message_LE5yVN`: legacy elevation border/high are theme-specific (355059).
         let light = super::theme() == super::Theme::Light;
@@ -814,7 +823,8 @@ impl Root {
                                     .child(header_time(message.local_time(), chrono::Local::now())),
                             ),
                     )
-                    .child(self.content(message)),
+                    .child(self.content(message))
+                    .children(reactions),
             )
             .into_any_element()
     }
