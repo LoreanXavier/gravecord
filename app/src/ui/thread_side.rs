@@ -847,12 +847,18 @@ impl Root {
 
     /// The start of a thread (`container_w6h4R2` with `iconWrapper_ii8eNV`, design/dom/channel/thread-view): a 64px
     /// circle on `--background-mod-strong` holding the 32px thread icon, the name (32px / 40px bold, 8px under it) and
-    /// "Started by" with the owner's name in semibold.
+    /// "Started by" with the owner's name.
     pub(super) fn thread_welcome(&self, thread: &dc_state::Thread) -> AnyElement {
+        // The owner as messages name them: the member's name in the server, in their role colour.
         let owner = thread
             .owner_id
             .and_then(|owner| self.stores.users.get(&owner))
-            .map(|user| user.display_name().to_owned());
+            .map(|user| {
+                (
+                    self.guild_display_name_in(self.guild, user),
+                    self.guild_author_color_for(self.guild, user.id, "--text-strong"),
+                )
+            });
         gpui::div()
             .pt(px(16.))
             .px(px(16.))
@@ -876,7 +882,7 @@ impl Root {
                     .text_color(color("--text-strong"))
                     .child(thread.name.clone()),
             )
-            .children(owner.map(|owner| {
+            .children(owner.map(|(owner, owner_color)| {
                 gpui::div()
                     .flex()
                     .text_size(px(16.))
@@ -885,8 +891,8 @@ impl Root {
                     .child("Started by\u{a0}")
                     .child(
                         gpui::div()
-                            .font_weight(FontWeight(600.))
-                            .text_color(color("--text-strong"))
+                            .font_weight(FontWeight(500.))
+                            .text_color(owner_color)
                             .child(owner),
                     )
             }))

@@ -10858,6 +10858,26 @@ impl Root {
                 };
                 (forum.id, forum.name.clone(), channel_icon::name(&facts))
             });
+        // A thread of a text channel: `zF` of module 353428 leads with the parent channel (its icon and name), a
+        // caret, then the thread's icon and name.
+        let thread_parent: Option<(Id, String, &'static str)> = if post_forum.is_none() {
+            self.current_thread().and_then(|thread| {
+                let parent = self
+                    .current_guild()?
+                    .channels
+                    .iter()
+                    .find(|channel| channel.id == thread.parent_id)?;
+                let facts = channel_icon::Facts {
+                    locked: false,
+                    ..self.channel_icon_facts(parent, false)
+                };
+                Some((parent.id, parent.name.clone(), channel_icon::name(&facts)))
+            })
+        } else {
+            None
+        };
+        let in_text_thread = thread_parent.is_some();
+        let post_forum = post_forum.or(thread_parent);
         let dm_channel = self.current_dm().map(|channel| channel.id);
         let topic = self.header_topic(cx);
         let has_topic = topic.is_some();
@@ -11234,6 +11254,12 @@ impl Root {
                                         cx.stop_propagation();
                                     }),
                                 )
+                        })
+                        .when(in_text_thread, |el| {
+                            el.flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon("threads_title", 20., "--channels-default").flex_none())
                         })
                         .child(name_styles::name(
                             "dm-title",
