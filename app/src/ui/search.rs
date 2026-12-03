@@ -926,6 +926,7 @@ impl Root {
                     if this.menu_hit.is_none()
                         && this.chat_extra.game_mention_hit.is_none()
                         && this.chat_extra.mention_hit.is_none()
+                        && this.chat_extra.user_mention_hit.is_none()
                         && this.chat_extra.attachment_hit.is_none()
                         && let Some(url) = first_http_url(&menu_target.content)
                     {

@@ -2967,6 +2967,14 @@ impl Root {
             self.open_context_menu(super::context_menu::Target::ChannelMention(channel), hit_at, cx);
             return true;
         }
+        if let Some((hit_at, user)) = self.chat_extra.user_mention_hit.take()
+            && Self::hit_near(at, hit_at)
+        {
+            self.menu_hit = None;
+            let guild = self.guild;
+            self.open_context_menu(super::context_menu::Target::User { user, guild }, hit_at, cx);
+            return true;
+        }
         if let Some((hit_at, url, name)) = self.chat_extra.attachment_hit.take()
             && Self::hit_near(at, hit_at)
         {

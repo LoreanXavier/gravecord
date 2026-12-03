@@ -12600,14 +12600,23 @@ impl Root {
                 _ => None,
             })
             .collect();
+        let people: Vec<Option<u64>> = spans
+            .iter()
+            .map(|span| match span.kind {
+                Kind::User(id) => Some(id),
+                _ => None,
+            })
+            .collect();
         if links.iter().any(Option::is_some)
             || emoji_keys.iter().any(Option::is_some)
             || channels.iter().any(Option::is_some)
+            || people.iter().any(Option::is_some)
             || game_mentions.iter().any(Option::is_some)
         {
             let root = self.weak.clone();
             let runs = links.clone();
             let mentions = channels.clone();
+            let people = people.clone();
             let games_ctx = game_mentions.clone();
             let chips: Vec<bool> = spans
                 .iter()
@@ -12626,6 +12635,13 @@ impl Root {
                 if let Some(Some(channel)) = mentions.get(piece).copied() {
                     let _ = root.update(cx, |this, _| {
                         this.chat_extra.mention_hit = Some((at, channel))
+                    });
+                    return;
+                }
+                // A person's mention opens that person's menu, as a member's row does.
+                if let Some(Some(user)) = people.get(piece).copied() {
+                    let _ = root.update(cx, |this, _| {
+                        this.chat_extra.user_mention_hit = Some((at, user))
                     });
                     return;
                 }
