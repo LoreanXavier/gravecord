@@ -488,8 +488,9 @@ impl Root {
                             .mb(px(2.))
                             .truncate()
                             .text_center()
-                            .text_size(px(16.))
-                            .line_height(px(20.))
+                            // `title_dcNks8`: body-lg/semibold, 20px at 1.2.
+                            .text_size(px(20.))
+                            .line_height(px(24.))
                             .font_weight(gpui::FontWeight(600.))
                             .text_color(color("--text-strong"))
                             .child(name),
@@ -500,8 +501,9 @@ impl Root {
                             .mb(px(24.))
                             .truncate()
                             .text_center()
-                            .text_size(px(14.))
-                            .line_height(px(18.))
+                            // `subtitle_dcNks8`: body-md/normal, 16px at 1.25.
+                            .text_size(px(16.))
+                            .line_height(px(20.))
                             .text_color(color("--text-default"))
                             .child(subtitle),
                     )
