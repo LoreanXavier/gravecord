@@ -12909,6 +12909,16 @@ impl Root {
 
     /// The official pills: 30px tall, a 20px emoji, the count 6px after it, 4px between pills.
     pub(super) fn reactions(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.reactions_with(message, true, cx)
+    }
+
+    /// The pills, with the add-reaction button after them unless `add_button` is off (a dialog's preview).
+    pub(super) fn reactions_with(
+        &self,
+        message: &Message,
+        add_button: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         // "Show emoji reactions" off hides them under every message.
         if !self.pref_on("chat_emoji_render_reactions", true) {
             return None;
@@ -13296,7 +13306,7 @@ impl Root {
                 .flex_wrap()
                 .items_center()
                 .children(pills)
-                .child(add);
+                .children(add_button.then_some(add));
             if bar.open < 0.999 {
                 div()
                     .overflow_hidden()

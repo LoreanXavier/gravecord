@@ -2893,7 +2893,7 @@ impl Root {
         let body = div()
             .flex()
             .flex_col()
-            .child(self.message_preview_with(&message, self.reactions(&message, cx)))
+            .child(self.message_preview_with(&message, self.reactions_with(&message, false, cx)))
             .child(
                 div()
                     .mt(px(20.))
