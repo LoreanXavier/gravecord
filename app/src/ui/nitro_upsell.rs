@@ -270,6 +270,21 @@ impl Root {
         format!("nitro-upsell: kind={kind:?}")
     }
 
+    /// The empty sticker picker's Subscribe (`eU` of module 1554): the Nitro modal for `EMPTY_STICKER_PICKER_UPSELL`.
+    pub(super) fn open_empty_sticker_picker_upsell(&mut self, cx: &mut Context<Self>) {
+        self.nitro_upsell_modal = Some(NitroUpsellModal {
+            kind: UpsellKind::EmptyStickerPicker,
+            heading: String::new(),
+            context: None,
+            offer: NitroOffer {
+                is_tier0: false,
+                discount_percent: None,
+                expires_at: None,
+            },
+        });
+        cx.notify();
+    }
+
     /// Renders the Nitro Offer Countdown / Feature Upsell modal overlay (modules 811611, 34255, 166247 & 32605).
     pub(super) fn nitro_upsell_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let modal = self.nitro_upsell_modal.as_ref()?;

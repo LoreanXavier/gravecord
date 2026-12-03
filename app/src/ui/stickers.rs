@@ -1605,6 +1605,23 @@ impl Root {
                     .right(px(16.))
                     .child(self.sticker_heading(section, true, cx))
             }));
+        // `b` of module 1554: with no category but an empty server's upsell, the tab is the Nitro invitation (`eV`).
+        let nothing_to_pick = picker.sections.iter().all(|section| {
+            section
+                .category
+                .as_ref()
+                .is_none_or(|category| category.kind == CategoryKind::EmptyGuildUpsell)
+        });
+        if nothing_to_pick {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .child(header)
+                .child(self.empty_sticker_picker_upsell(cx))
+                .into_any_element();
+        }
         div()
             .flex()
             .flex_col()
@@ -1626,6 +1643,61 @@ impl Root {
                             .child(body)
                             .child(self.sticker_inspector()),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// `emptyState_nnLXsN` (module 1554 `eV`): the heading (`heading-xl/semibold`, 16px above and 8px below), the
+    /// subtitle (`body-md/normal`, 12px below) and the Subscribe button. The row of standard stickers above the
+    /// heading is left out: it draws only once their pack has loaded.
+    fn empty_sticker_picker_upsell(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .parity("sticker-empty-upsell")
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .text_center()
+            .child(
+                div()
+                    .mt(px(16.))
+                    .mb(px(8.))
+                    .text_size(px(24.))
+                    .line_height(px(32.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(color("--text-strong"))
+                    .child(dc_intl::t("HEm04J")),
+            )
+            .child(
+                div()
+                    .mb(px(12.))
+                    .text_size(px(16.))
+                    .line_height(px(20.))
+                    .text_color(color("--text-default"))
+                    .child(dc_intl::t("FnNud4")),
+            )
+            .child(
+                div()
+                    .id("sticker-empty-subscribe")
+                    .h(px(40.))
+                    .px(px(16.))
+                    .rounded(px(8.))
+                    .bg(color("--white"))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(16.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--black"))
+                    .child(svg().path("icons/nitro_wheel.svg").size(px(16.)).text_color(color("--black")))
+                    .child(dc_intl::t("8Sh5fg"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_empty_sticker_picker_upsell(cx);
+                    })),
             )
             .into_any_element()
     }
