@@ -14061,6 +14061,10 @@ impl Root {
             Row::SkeletonBefore(flat) | Row::SkeletonAfter(flat) => self.skeleton_row(*flat),
             Row::Spacer => div().h(px(40.)).into_any_element(),
             Row::PluginScheduled(item) => self.scheduled_phantom_row(item, cx),
+            // Right after a date divider the two are one line (`isUnread_4TfzT5`): the date's, in red, with the pill.
+            Row::NewDivider if index > 0 && matches!(self.rows.get(index - 1), Some(Row::Divider(_))) => {
+                div().into_any_element()
+            }
             Row::NewDivider => self.new_divider(),
             Row::PostIntro => self.forum_post_intro(),
             Row::PostActions => self.forum_post_actions(cx),
@@ -14076,29 +14080,51 @@ impl Root {
                 self.dm_welcome(cx)
             }
             .unwrap_or_else(|| div().into_any_element()),
-            Row::Divider(date) => div()
-                .pt(px(24.))
-                .pl(px(16.))
-                .pr(px(30.))
-                .child(
-                    div()
-                        .h(px(1.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(color("--background-mod-subtle"))
-                        .child(
+            Row::Divider(date) => {
+                let unread = matches!(self.rows.get(index + 1), Some(Row::NewDivider));
+                let line = if unread {
+                    color("--background-feedback-notification")
+                } else {
+                    color("--background-mod-subtle")
+                };
+                div()
+                    .relative()
+                    .pt(px(24.))
+                    .pl(px(16.))
+                    .pr(px(30.))
+                    // The red line runs on to the NEW pill at the end, as the divider alone does;
+                    // drawn first, so the date's own fill covers the line under it.
+                    .when(unread, |row| {
+                        row.child(
                             div()
-                                .px(px(4.))
-                                .bg(color("--background-base-lower"))
-                                .text_size(px(12.))
-                                .line_height(px(13.))
-                                .font_weight(FontWeight(600.))
-                                .text_color(color("--text-muted"))
-                                .child(date.clone()),
-                        ),
-                )
-                .into_any_element(),
+                                .absolute()
+                                .top(px(16.))
+                                .left_0()
+                                .right_0()
+                                .child(self.new_divider()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .h(px(1.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            // Unread, the NEW divider under it draws the line, so the pill stays on top.
+                            .when(!unread, |line_box| line_box.bg(line))
+                            .child(
+                                div()
+                                    .px(px(4.))
+                                    .bg(color("--background-base-lower"))
+                                    .text_size(px(12.))
+                                    .line_height(px(13.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(if unread { line } else { color("--text-muted") })
+                                    .child(date.clone()),
+                            ),
+                    )
+                    .into_any_element()
+            }
             Row::Message { index, head } => {
                 let channel = self.channel.unwrap_or_default();
                 let Some(message) = self
