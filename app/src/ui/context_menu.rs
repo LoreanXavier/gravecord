@@ -4097,7 +4097,8 @@ pub(super) fn user_items(facts: &UserFacts) -> Vec<Entry> {
         }
     }
     if !facts.me {
-        if !facts.bot && !facts.hide_call {
+        // Module 107632: Start a Call belongs to a DM's person menu; a server member's menu has none.
+        if !facts.bot && !facts.hide_call && facts.dm.is_some() {
             first.push(Row::new(Act::Call, dc_intl::tr("Start a Call")).disabled(facts.blocked));
         }
         match facts.ring {
@@ -11809,11 +11810,21 @@ mod tests {
         // 949674: Start a Call is hidden for bots or when hide_call is set, and disabled when blocked.
         let base = UserFacts {
             name: "ann".to_owned(),
+            // Start a Call is a DM person's row only.
+            dm: Some(false),
             ..UserFacts::default()
         };
         assert!(user_items(&base).iter().any(
             |entry| matches!(entry, Entry::Row(row) if row.act == Act::Call && !row.disabled)
         ));
+        assert!(
+            !user_items(&UserFacts {
+                dm: None,
+                ..base.clone()
+            })
+            .iter()
+            .any(|entry| matches!(entry, Entry::Row(row) if row.act == Act::Call))
+        );
         assert!(
             !user_items(&UserFacts {
                 bot: true,
@@ -11878,6 +11889,7 @@ mod tests {
             in_guild: true,
             omit_mention: true,
             stage_acts: vec![Act::StageInvite],
+            dm: None,
             ..base
         });
         let shown = labels(&stage_items);
