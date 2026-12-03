@@ -6561,7 +6561,13 @@ impl Root {
         let items = self.with_target_plugin_rows(items, target);
         self.close_all_context_menus();
         self.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
-        let at = flip_above(at, menu_height(&items), self.viewport.1);
+        // A person's menu keeps the pointer and the window snaps it 8px from the edge (the member menu, and a @mention's
+        // near the bottom); the others open above the pointer when they do not fit below it.
+        let at = if matches!(target, Target::User { .. }) {
+            at
+        } else {
+            flip_above(at, menu_height(&items), self.viewport.1)
+        };
         self.context.open = Some(Open {
             target,
             at,
