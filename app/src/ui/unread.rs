@@ -302,6 +302,14 @@ impl Root {
     }
 
     fn new_messages_bar_content(&self, channel: Id) -> Option<super::motion::new_messages::Bar> {
+        // A thread shows no `newMessagesBar_j9Vvzj` (the official thread capture has the red divider only); its
+        // unread messages are counted by the channel's own menu.
+        if self
+            .current_guild()
+            .is_some_and(|guild| guild.threads.iter().any(|thread| thread.id == channel))
+        {
+            return None;
+        }
         // `unreadCount > 0`: an ack sets the count to zero (`ack` of module 218461), so the bar goes the moment the
         // channel is read, while the NEW divider stays. Mark Unread holds the count.
         let manual = self
