@@ -31,6 +31,13 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// Whether a provider's page can be shown in a frame at all. The frames are WebView2 windows (`dc_webhost`); where there
+/// is no runtime (a Linux copy has none) a box would stay empty, so the embed is drawn as the card the message carries
+/// instead, and a link with no card of its own is left as the link.
+pub(super) fn frames_available() -> bool {
+    !matches!(dc_webhost::runtime(), dc_webhost::Runtime::Missing)
+}
+
 /// The spacing of the points a box is tested at for layers over it ([`sample_points`]): its corners, its edges and a
 /// grid inside. A layer that overlaps a box's edge for this length or more, holds one of its corners, or lies inside it
 /// with both sides this long or more is found; every mouse-blocking layer of the app (menus from 144 wide, popouts,

@@ -702,7 +702,7 @@ impl Root {
             .filter(|(_, embed)| !embed_layout::left_out(embed))
             .filter_map(|(index, embed)| self.embed(message, index, embed, suppress, cx))
             .collect();
-        if message.flags & SUPPRESS_EMBEDS == 0 {
+        if message.flags & SUPPRESS_EMBEDS == 0 && super::web_frames::frames_available() {
             for (index, (url, height)) in
                 super::web_frames::spotify_fallback_frames(&message.content, &message.embeds)
                     .into_iter()
@@ -1615,8 +1615,9 @@ impl Root {
     ) -> Option<AnyElement> {
         let message_id = message.id;
         // 265705: a Spotify link is Spotify's own player, not a card.
-        if let Some((url, height)) = super::web_frames::spotify_frame(embed)
-            .or_else(|| super::plugin_hooks::tidal_embeds::tidal_frame(embed))
+        if super::web_frames::frames_available()
+            && let Some((url, height)) = super::web_frames::spotify_frame(embed)
+                .or_else(|| super::plugin_hooks::tidal_embeds::tidal_frame(embed))
         {
             return Some(self.web_frame_box(format!("{message_id}:{index}"), url, height));
         }
