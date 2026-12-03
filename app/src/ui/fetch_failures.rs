@@ -23,6 +23,8 @@ fn reads_own_failure(key: &str) -> bool {
         || key == "content-inventory:feed"
         // Server Profile shows `IJ` (module 989433) for a profile that would not load.
         || key.starts_with(super::server_settings::PROFILE_KEY)
+        // Discover shows "Uh oh, something went wrong" with Try again for a page that would not load.
+        || key.starts_with(super::discover::FETCH_PREFIX)
 }
 
 /// When `failures` holds `key` from at least `RETRY_AFTER` ago, forgets it and says the key may be fetched again.
@@ -76,6 +78,12 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discover_reads_its_own_failures() {
+        assert!(reads_own_failure("discover:apps:collections"));
+        assert!(!reads_own_failure("guildprof:1"));
+    }
 
     #[test]
     fn only_missing_access_is_a_private_guild_profile() {

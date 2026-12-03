@@ -674,12 +674,16 @@ impl Root {
                     page = page.child(div().h(px(16.))).child(self.app_footer(cx));
                 }
                 Load::Failed => {
-                    page = page.child(self.discover_message(
-                        "Uh oh, something went wrong",
-                        "Try again later",
-                        Some("discover-apps-retry"),
-                        cx,
-                    ));
+                    // The failed page is the message and the help card at the foot, with no button of its own.
+                    page = page
+                        .child(self.discover_message(
+                            "Uh oh, something went wrong",
+                            "Try again later",
+                            None,
+                            cx,
+                        ))
+                        .child(div().h(px(16.)))
+                        .child(self.app_footer(cx));
                 }
                 _ => {}
             }
