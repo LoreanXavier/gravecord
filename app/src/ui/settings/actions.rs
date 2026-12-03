@@ -456,7 +456,10 @@ impl Root {
         }
         match key {
             CONSENT_KEY => {
-                self.stores.set_consents(body);
+                // A failed read is not a consents object: it would replace the names READY brought with its own.
+                if !crate::net::is_fetch_failure(body) {
+                    self.stores.set_consents(body);
+                }
                 true
             }
             CONSENT_WRITE_KEY => {
@@ -553,7 +556,8 @@ impl Root {
             return Some(view.on);
         }
         let name = consent_of(key)?;
-        self.stores.consents.get(name).copied()
+        // `isConsented`: a name the store has no answer for is not consented to.
+        Some(self.stores.consents.get(name).copied().unwrap_or(false))
     }
 
     /// A switch that cannot be pressed in the state the account is in.
