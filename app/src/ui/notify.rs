@@ -60,6 +60,16 @@ pub(super) fn channel_override_target(
 
 impl Root {
     fn channel_settings_target(&self) -> Option<(Id, Id, Option<Id>)> {
+        // An inbox card's bell names its channel, outside the open chat.
+        if let Some(channel) = self.notify_channel {
+            let guild = self.guild_of_channel(channel).unwrap_or(0);
+            let category = self
+                .stores
+                .guild(guild)
+                .and_then(|guild| guild.channels.iter().find(|known| known.id == channel))
+                .and_then(|channel| channel.parent_id);
+            return Some((guild, channel, category));
+        }
         let guild = self.guild?;
         // A forum post open beside its forum: the header (and its bell, module 187360) is still the forum's.
         if self.forum_post_in_split_viewport()
@@ -281,6 +291,9 @@ impl Root {
     }
 
     fn notify_button_anchor(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        if let Some(at) = self.notify_at {
+            return Some(gpui::Bounds::new(at, gpui::Size::default()));
+        }
         let anchors = self.tip_anchors.borrow();
         let key = self.notify_anchor.unwrap_or("notifications");
         anchors
@@ -452,7 +465,12 @@ impl Root {
                     .child(div().my(px(8.)).h(px(1.)).bg(color("--border-subtle")))
                     .children(level_rows),
             )
-            .with_priority(1)
+            // Above the inbox when it is the card's bell that opened it.
+            .with_priority(if self.inbox.is_some() && self.notify_channel.is_some() {
+                3
+            } else {
+                1
+            })
             .into_any_element(),
         )
     }

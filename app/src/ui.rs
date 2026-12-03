@@ -1498,6 +1498,9 @@ pub struct Root {
     activities: activity_launch::Activities,
     notify_open: bool,
     notify_anchor: Option<&'static str>,
+    /// The inbox card's bell opens the channel's notifications there, and for that channel.
+    notify_at: Option<gpui::Point<gpui::Pixels>>,
+    notify_channel: Option<Id>,
     /// The Mute Channel row while its durations show.
     notify_submenu: Option<Bounds<Pixels>>,
     /// The open Pinned Messages popout, by the anchor key of the button that opened it.
@@ -2226,6 +2229,8 @@ impl Root {
             activities: Default::default(),
             notify_open: false,
             notify_anchor: None,
+            notify_at: None,
+            notify_channel: None,
             notify_submenu: None,
             pins_open: None,
             pins_loading_more: false,

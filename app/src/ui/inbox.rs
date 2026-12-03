@@ -1378,19 +1378,30 @@ impl Root {
             .unwrap_or(first.id);
         let collapsed = self.inbox_collapsed.contains(&channel);
         let mut buttons = Vec::new();
-        if let Some(guild) = guild {
-            buttons.push(self.inbox_button(
-                format!("unread-bell-{channel}"),
-                "inbox_bell",
-                cx,
-                move |this, _| {
-                    this.inbox = None;
-                    this.select(guild, Some(channel));
-                    this.notify_anchor = Some("notifications");
-                    this.notify_open = true;
-                },
-            ));
-        }
+        // The bell opens this channel's notifications, for a server's channel by opening it, for a DM in place.
+        buttons.push(self.inbox_button(
+            format!("unread-bell-{channel}"),
+            "inbox_bell",
+            cx,
+            move |this, _| {
+                match guild {
+                    Some(guild) => {
+                        this.notify_channel = None;
+                        this.notify_at = None;
+                        this.inbox = None;
+                        this.select(guild, Some(channel));
+                        this.notify_anchor = Some("notifications");
+                        this.notify_open = true;
+                    }
+                    None => {
+                        this.notify_at = Some(this.click_at);
+                        this.notify_channel = Some(channel);
+                        this.notify_anchor = Some("notifications");
+                        this.notify_open = true;
+                    }
+                }
+            },
+        ));
         buttons.push(self.inbox_button(
             format!("unread-read-{channel}"),
             "inbox_mark_read",
