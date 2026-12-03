@@ -477,11 +477,10 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(24.))
-                    .when(locked, |this| this.opacity(0.5))
-                    .child(Self::engagement_switch("Send a random welcome message when someone joins this server.", flag(SUPPRESS_JOIN), "engagement-join", cx, toggle_flag(SUPPRESS_JOIN)))
-                    .child(Self::engagement_switch("Prompt members to reply to welcome messages with a sticker.", flag(SUPPRESS_JOIN_REPLIES), "engagement-replies", cx, toggle_flag(SUPPRESS_JOIN_REPLIES)))
-                    .child(Self::engagement_switch("Send a message when someone boosts this server.", flag(SUPPRESS_BOOSTS), "engagement-boosts", cx, toggle_flag(SUPPRESS_BOOSTS)))
-                    .child(Self::engagement_switch("Send helpful tips for server setup.", flag(SUPPRESS_TIPS), "engagement-tips", cx, toggle_flag(SUPPRESS_TIPS)))
+                    .child(div().when(locked, |this| this.opacity(0.5)).child(Self::engagement_switch("Send a random welcome message when someone joins this server.", flag(SUPPRESS_JOIN), "engagement-join", cx, toggle_flag(SUPPRESS_JOIN))))
+                    .child(div().when(locked, |this| this.opacity(0.5)).child(Self::engagement_switch("Prompt members to reply to welcome messages with a sticker.", flag(SUPPRESS_JOIN_REPLIES), "engagement-replies", cx, toggle_flag(SUPPRESS_JOIN_REPLIES))))
+                    .child(div().when(locked, |this| this.opacity(0.5)).child(Self::engagement_switch("Send a message when someone boosts this server.", flag(SUPPRESS_BOOSTS), "engagement-boosts", cx, toggle_flag(SUPPRESS_BOOSTS))))
+                    .child(div().when(locked, |this| this.opacity(0.5)).child(Self::engagement_switch("Send helpful tips for server setup.", flag(SUPPRESS_TIPS), "engagement-tips", cx, toggle_flag(SUPPRESS_TIPS))))
                     .child(
                         div()
                             .flex()
@@ -496,7 +495,7 @@ impl Root {
                                     .child(div().text_size(px(14.)).line_height(px(18.)).text_color(color("--text-subtle")).child("This is the channel we send system event messages to.")),
                             )
                             .child(
-                                div().w(px(264.)).flex_none().child(self.engagement_select_box(
+                                div().w(px(264.)).flex_none().when(locked, |this| this.opacity(0.5)).child(self.engagement_select_box(
                                     "engagement-system",
                                     Select::System,
                                     (system.is_some().then_some("channel_type_text"),
