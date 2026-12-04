@@ -8,7 +8,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString, Size, Style, Task, TextAlign,
+    MouseUpEvent, Pixels, Point, Render, SharedString, Size, Style, Task, TextAlign,
     TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point, prelude::*, px, size,
 };
 use std::cell::RefCell;
@@ -2016,14 +2016,17 @@ fn paint_squiggles(
                 let layout = &line.unwrapped_layout;
                 for (at, c) in word.char_indices() {
                     let first = from + at;
-                    let Some(position) = line.position_for_index(first, height) else {
+                    let last = first + c.len_utf8();
+                    // Placed by where it ends: an index at a soft wrap is the end of the row above, so a letter that
+                    // starts a row would be placed past the end of the previous one.
+                    let Some(end) = line.position_for_index(last, height) else {
                         continue;
                     };
-                    let width =
-                        layout.x_for_index(first + c.len_utf8()) - layout.x_for_index(first);
+                    let width = layout.x_for_index(last) - layout.x_for_index(first);
+                    let start = end.x - width;
                     match pieces.last_mut() {
-                        Some(piece) if piece.0 == position.y => piece.2 = position.x + width,
-                        _ => pieces.push((position.y, position.x, position.x + width)),
+                        Some(piece) if piece.0 == end.y => piece.2 = end.x,
+                        _ => pieces.push((end.y, start, end.x)),
                     }
                 }
                 (layout.ascent.round(), layout.descent.round())
@@ -2047,23 +2050,33 @@ fn paint_squiggles(
         let padding_top = ((height - ascent - descent) / 2.).floor();
         for (row, x0, x1) in pieces {
             let top = origin.y + tops[index] + row + padding_top + ascent + px(1.);
-            let mut path = PathBuilder::stroke(px(SQUIGGLE_THICKNESS));
-            let mut x = origin.x + x0;
-            let end = origin.x + x1;
-            let mut low = false;
-            path.move_to(point(x, top));
-            while x < end {
-                x = (x + px(SQUIGGLE_STEP)).min(end);
-                low = !low;
-                path.line_to(point(
-                    x,
-                    top + if low { px(SQUIGGLE_AMPLITUDE) } else { px(0.) },
-                ));
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
+            paint_wave(origin.x + x0, origin.x + x1, top, color, window);
         }
+    }
+}
+
+/// One wave from `x0` to `x1` with its crests at `top`: a pixel-wide column per pixel, reaching from the wave's height
+/// at its left edge to its height at its right, so the steps join into one line. Quads, not a path: a stroked path per
+/// word drew only some of the waves of a field whose text repeated a misspelled word.
+fn paint_wave(x0: Pixels, x1: Pixels, top: Pixels, color: Hsla, window: &mut Window) {
+    let height = |x: f32| {
+        let phase = (x / SQUIGGLE_STEP).rem_euclid(2.);
+        SQUIGGLE_AMPLITUDE * if phase < 1. { phase } else { 2. - phase }
+    };
+    let width = f32::from(x1 - x0);
+    let mut at = 0.;
+    while at < width {
+        let next = (at + 1.).min(width);
+        let (a, b) = (height(at), height(next));
+        let (low, high) = (a.min(b), a.max(b));
+        window.paint_quad(fill(
+            Bounds::new(
+                point(x0 + px(at), top + px(low)),
+                size(px(next - at), px(high - low + SQUIGGLE_THICKNESS)),
+            ),
+            color,
+        ));
+        at = next;
     }
 }
 
