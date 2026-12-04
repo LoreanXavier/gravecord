@@ -964,6 +964,8 @@ pub struct Root {
     boost_purchase: Option<boost_purchase::BoostPurchaseModal>,
     /// The scroll position of the open context menu (a menu taller than the window scrolls).
     pub(crate) menu_scroll: gpui::ScrollHandle,
+    /// The open submenu's list, when it is taller than the window allows.
+    submenu_scroll: gpui::ScrollHandle,
     channel_browser_open: bool,
     channel_browser: Option<channel_browser::Browser>,
     onboarding_flow: Option<member_onboarding::OnboardingFlow>,
@@ -1887,6 +1889,7 @@ impl Root {
             boost_apply: None,
             boost_purchase: None,
             menu_scroll: gpui::ScrollHandle::new(),
+            submenu_scroll: gpui::ScrollHandle::new(),
             guild_menu_scroll: gpui::ScrollHandle::new(),
             channel_browser_open: false,
             channel_browser: None,

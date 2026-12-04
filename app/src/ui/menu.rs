@@ -2708,8 +2708,12 @@ impl Root {
         window: &Window,
         width: f32,
     ) -> AnyElement {
-        let height = 2. + 16. + rows.iter().map(|(_, height)| height).sum::<f32>();
         let viewport = window.viewport_size();
+        // Taller than the window less 8px above and below, it scrolls, as the menu does (`scroller_M3qk4j`).
+        let full = 2. + 16. + rows.iter().map(|(_, height)| height).sum::<f32>();
+        let max_height = (f32::from(viewport.height) - 16.).max(0.);
+        let scrolls = full > max_height;
+        let height = full.min(max_height);
         let right_side = f32::from(row.right()) + 4. + width <= f32::from(viewport.width) - 8.;
         let left = if right_side {
             f32::from(row.right()) + 4.
@@ -2733,10 +2737,27 @@ impl Root {
                 .border_color(color(super::settings::client_theme::menu_border()))
                 .bg(color("--background-surface-higher"))
                 .shadow(vec![super::shadow_high()])
-                .p(px(8.))
-                .flex()
-                .flex_col()
-                .children(rows.into_iter().map(|(element, _)| element)),
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("submenu-scroller")
+                        .track_scroll(&self.submenu_scroll)
+                        .overflow_y_scroll()
+                        .max_h(px(max_height - 2.))
+                        .pt(px(8.))
+                        .pb(px(if scrolls { 0. } else { 8. }))
+                        .px(px(8.))
+                        .flex()
+                        .flex_col()
+                        // Rows keep their height when the list scrolls.
+                        .children(
+                            rows.into_iter()
+                                .map(|(element, _)| div().flex_none().child(element)),
+                        ),
+                )
+                .when(scrolls, |this| {
+                    this.child(menu_scrollbar(self.submenu_scroll.clone()))
+                }),
         )
         .with_priority(101)
         .into_any_element()
