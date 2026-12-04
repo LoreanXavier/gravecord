@@ -77,7 +77,7 @@ pub(in crate::ui) const PICKER_THIN: Metrics = Metrics {
     token: "--scrollbar-thin-thumb",
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct DragKey(u32, u32, u32, u32, u8);
 
 fn drag_key(bounds: Bounds<Pixels>, axis: u8) -> DragKey {
@@ -131,6 +131,50 @@ fn end_drag(key: DragKey) -> bool {
 fn hovered(hitbox: &Hitbox, window: &Window) -> bool {
     hitbox.is_hovered(window)
         || (window.last_input_was_keyboard() && hitbox.bounds.contains(&window.mouse_position()))
+}
+
+/// `scroller_hovered` as the last frame left it, without listening or recording: for a move to tell whether the thumb
+/// would show or hide.
+pub(in crate::ui) fn scroller_shows(hitbox: &Hitbox, window: &Window) -> bool {
+    let key = drag_key(hitbox.bounds, 9);
+    let wheeling = LAST_WHEEL.with(|last| last.get().is_some_and(|at| at.elapsed() < WHEEL_HOLD));
+    hovered(hitbox, window)
+        || (wheeling
+            && hitbox.bounds.contains(&window.mouse_position())
+            && SHOWN.with(|shown| shown.borrow().contains(&key)))
+}
+
+/// How long after a wheel step a scroller that showed its thumb keeps it while the pointer stays over it.
+const WHEEL_HOLD: std::time::Duration = std::time::Duration::from_millis(1000);
+
+thread_local! {
+    /// When the last wheel step reached the window.
+    static LAST_WHEEL: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// The scrollers (by their bounds) whose thumb showed in the last frame.
+    static SHOWN: RefCell<std::collections::HashSet<DragKey>> = RefCell::new(Default::default());
+}
+
+/// The scroller's `:hover`, which decides whether a fading thumb shows. A browser keeps a scroller hovered while the
+/// wheel scrolls it under a still pointer; gpui may report no hover while a wheel scroll is drawn, which hid the thumb
+/// for as long as the list moved. So a thumb that showed keeps showing while the pointer stays over the scroller
+/// within a second of a wheel step.
+pub(in crate::ui) fn scroller_hovered(hitbox: &Hitbox, window: &mut Window) -> bool {
+    window.on_mouse_event(|_: &gpui::ScrollEvent, phase, _, _| {
+        if phase == DispatchPhase::Capture {
+            LAST_WHEEL.with(|last| last.set(Some(std::time::Instant::now())));
+        }
+    });
+    let key = drag_key(hitbox.bounds, 9);
+    let shown = scroller_shows(hitbox, window);
+    SHOWN.with(|set| {
+        let mut set = set.borrow_mut();
+        if shown {
+            set.insert(key);
+        } else {
+            set.remove(&key);
+        }
+    });
+    shown
 }
 
 /// Outer thumb `(start, length)` along an axis of length `viewport` with scroll range `0..=max`.
@@ -194,7 +238,7 @@ pub(in crate::ui) fn vertical(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, _| {
             let key = drag_key(bounds, 0);
-            let inside = hovered(&hitbox, window);
+            let inside = scroller_hovered(&hitbox, window);
             let dragging = is_dragging(key);
             let viewport = f32::from(bounds.size.height);
             let max = f32::from(handle.max_offset().y);
@@ -258,7 +302,7 @@ pub(in crate::ui) fn vertical(
                         }
                         cx.stop_propagation();
                         cx.notify(current_view);
-                    } else if fade && hovered(&hitbox, window) != inside {
+                    } else if fade && scroller_shows(&hitbox, window) != inside {
                         cx.notify(current_view);
                     }
                 });
@@ -454,7 +498,7 @@ pub(in crate::ui) fn list_vertical(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, _| {
             let key = drag_key(bounds, 2);
-            let inside = hovered(&hitbox, window);
+            let inside = scroller_hovered(&hitbox, window);
             let dragging = is_dragging(key);
             let viewport = f32::from(bounds.size.height);
             let (max, scrolled) = match known_total {
@@ -522,7 +566,7 @@ pub(in crate::ui) fn list_vertical(
                         }
                         cx.stop_propagation();
                         cx.notify(current_view);
-                    } else if fade && hovered(&hitbox, window) != inside {
+                    } else if fade && scroller_shows(&hitbox, window) != inside {
                         cx.notify(current_view);
                     }
                 });

@@ -80,7 +80,7 @@ impl SidebarScrollbar {
                     grab.set(None);
                     return;
                 };
-                let inside = list.is_hovered(window);
+                let inside = super::scrollbar::scroller_hovered(&list, window);
                 if inside || grab.get().is_some() {
                     let area = Bounds::new(
                         point(bounds.right() - px(10.), bounds.top() + px(thumb.top)),
@@ -134,7 +134,7 @@ impl SidebarScrollbar {
                             move_grab.set(None);
                         }
                         window.refresh();
-                    } else if inside != list.is_hovered(window) {
+                    } else if inside != super::scrollbar::scroller_shows(&list, window) {
                         window.refresh();
                     }
                 });

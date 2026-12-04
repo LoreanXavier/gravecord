@@ -1115,7 +1115,7 @@ impl Root {
                         || (window.last_input_was_keyboard()
                             && hitbox.bounds.contains(&window.mouse_position()))
                 };
-                let inside = over(&hitbox, window);
+                let inside = super::scrollbar::scroller_hovered(&hitbox, window);
                 let dragging = DRAG_GRAB_Y.with(std::cell::Cell::get).is_some();
                 let viewport = f32::from(bounds.size.height);
                 let max = f32::from(list.max_offset_for_scrollbar().y);
@@ -1200,7 +1200,7 @@ impl Root {
                                 list.scrollbar_drag_ended();
                             }
                             window.refresh();
-                        } else if over(&hitbox, window) != inside {
+                        } else if super::scrollbar::scroller_shows(&hitbox, window) != inside {
                             window.refresh();
                         }
                     });
