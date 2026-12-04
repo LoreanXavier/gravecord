@@ -231,6 +231,144 @@ fn score_string(query: &str, candidate: &str) -> f64 {
     0.0
 }
 
+/// One token of a query as `queryChannels` splits it (`997625`): each word, and for a query with spaces the whole
+/// query first, whose spaces also match a hyphen.
+#[derive(Clone, Debug)]
+struct QueryToken {
+    lower: String,
+    full: bool,
+}
+
+fn query_tokens(query: &str) -> Vec<QueryToken> {
+    let lower = query.to_lowercase();
+    let mut tokens: Vec<QueryToken> = lower
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .map(|word| QueryToken {
+            lower: word.to_owned(),
+            full: false,
+        })
+        .collect();
+    if lower.contains(' ') {
+        tokens.insert(
+            0,
+            QueryToken {
+                lower,
+                full: true,
+            },
+        );
+    }
+    tokens
+}
+
+/// Where `token` first occurs in `name` (a full-query token's space matches a space or a hyphen), as a char index.
+fn token_position(name: &[char], token: &QueryToken) -> Option<usize> {
+    let wanted: Vec<char> = token.lower.chars().collect();
+    if wanted.len() > name.len() {
+        return None;
+    }
+    (0..=name.len() - wanted.len()).find(|start| {
+        wanted.iter().enumerate().all(|(offset, want)| {
+            let have = name[start + offset];
+            have == *want || (token.full && *want == ' ' && have == '-')
+        })
+    })
+}
+
+/// `eg` of module `997625`: `10` for the whole name, `7` for a prefix, `5` for a part of it, `3` when every word of the
+/// query is somewhere in it, `1` for the letters in order (when `fuzzy`).
+fn official_tier(name: &str, token: &QueryToken, fuzzy_match: bool) -> f64 {
+    let name_lower = name.to_lowercase();
+    let chars: Vec<char> = name_lower.chars().collect();
+    match token_position(&chars, token) {
+        Some(0) => {
+            return if name_lower == token.lower { 10.0 } else { 7.0 };
+        }
+        Some(_) => return 5.0,
+        None => {}
+    }
+    if token
+        .lower
+        .split([',', ' '])
+        .all(|word| word.is_empty() || name_lower.contains(word))
+    {
+        return 3.0;
+    }
+    if fuzzy_match && fuzzy(&token.lower, &name_lower) {
+        return 1.0;
+    }
+    0.0
+}
+
+/// `eC`: the best score of the remaining tokens against `name`; the token that scored is used up (all of them when it
+/// was the whole query).
+fn best_token_tier(name: &str, tokens: &mut Vec<QueryToken>, fuzzy_match: bool) -> f64 {
+    let mut best = 0.0;
+    let mut picked = None;
+    for (index, token) in tokens.iter().enumerate() {
+        let tier = official_tier(name, token, fuzzy_match);
+        if tier > best {
+            best = tier;
+            picked = Some(index);
+        }
+    }
+    if let Some(index) = picked {
+        if tokens[index].full {
+            tokens.clear();
+        } else {
+            tokens.remove(index);
+        }
+    }
+    best
+}
+
+/// A channel's or thread's score in `queryChannels` (`997625`), times 1000 as `ef` does: the name's tier, half the tier
+/// of what is left of the query in the server's and the category's names (6 at most), a voice channel one lower in a
+/// text search, a frecency lift of up to 3, and the frecency multiplier.
+#[allow(clippy::too_many_arguments)]
+fn channel_score(
+    query: &str,
+    id: Id,
+    name: &str,
+    guild_name: &str,
+    parent_name: Option<&str>,
+    voice_in_text_search: bool,
+    frecency: Option<f64>,
+    booster: f64,
+) -> Option<f64> {
+    let mut rest = query_tokens(query);
+    let by_id = query == id.to_string();
+    let mut score = if by_id {
+        10.0
+    } else {
+        best_token_tier(name, &mut rest, true)
+    };
+    if score == 0.0 {
+        return None;
+    }
+    if !rest.is_empty() {
+        for other in [Some(guild_name), parent_name].into_iter().flatten() {
+            if other.is_empty() {
+                continue;
+            }
+            let tier = best_token_tier(other, &mut rest, false);
+            if tier != 0.0 {
+                score += 0.5 * tier;
+            }
+        }
+        score = score.min(6.0);
+    }
+    if rest.len() > 1 || (rest.len() == 1 && !rest[0].full && !by_id) {
+        return None;
+    }
+    if voice_in_text_search {
+        score = (score - 1.0).max(0.5);
+    }
+    let lift = 3.0 * frecency.unwrap_or(0.0).min(1.0);
+    score = (score + lift).min(if score >= 7.0 { 10.0 } else { 7.0 });
+    Some(score * 1000.0 * booster)
+}
+
 /// Scores a single user candidate string (`787578`): `10` prefix, `5` substring, `1` fuzzy / skeleton fuzzy.
 fn score_user_candidate(
     query_folded: &str,
@@ -329,21 +467,13 @@ fn user_display_nickname(
         .to_owned()
 }
 
-/// Comparator of module `989133`: descending `score`, then ascending lexicographical `sortable`.
+/// Comparator of module `989133`: descending `score`. Its name tie-break compares `sortable` with itself, so it never
+/// separates two equal scores, and a stable sort keeps them in the order they were collected in.
 fn compare_results(a: &SwitcherRow, b: &SwitcherRow) -> std::cmp::Ordering {
     match (a, b) {
-        (
-            SwitcherRow::Result {
-                score: sa,
-                sortable: na,
-                ..
-            },
-            SwitcherRow::Result {
-                score: sb,
-                sortable: nb,
-                ..
-            },
-        ) => sb.total_cmp(sa).then_with(|| na.cmp(nb)),
+        (SwitcherRow::Result { score: sa, .. }, SwitcherRow::Result { score: sb, .. }) => {
+            sb.total_cmp(sa)
+        }
         _ => std::cmp::Ordering::Equal,
     }
 }
@@ -632,6 +762,18 @@ fn frecency_boost(scores: &HashMap<String, f64>, max_frecency: f64, key: Id) -> 
         .copied()
         .map(|val| (val / max_frecency).clamp(0.0, 1.0) * 0.2)
         .unwrap_or(0.0)
+}
+
+/// The multiplier `build` of module `997625` gives what the person uses often: `1 + score / best score`, for the ids in
+/// the frequent list only.
+fn frecency_ratio(ctx: &SwitcherContext<'_>, max_frecency: f64, key: Id) -> f64 {
+    if max_frecency <= 0.0 || !ctx.frequent_ids.contains(&key) {
+        return 0.0;
+    }
+    ctx.frecency_scores
+        .get(&key.to_string())
+        .copied()
+        .map_or(0.0, |score| score / max_frecency)
 }
 
 /// Builds the empty-query sections (`174768`):
@@ -1055,9 +1197,9 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
             if let Some((comparator, tier)) = matched {
                 let dm_frecency = entry
                     .dm_channel_id
-                    .map(|dm_id| frecency_boost(ctx.frecency_scores, max_frecency, dm_id))
+                    .map(|dm_id| frecency_ratio(ctx, max_frecency, dm_id))
                     .unwrap_or(0.0);
-                let user_frecency = frecency_boost(ctx.frecency_scores, max_frecency, uid);
+                let user_frecency = frecency_ratio(ctx, max_frecency, uid);
                 let mut booster = 1.0 + dm_frecency.max(user_frecency);
                 if entry.is_friend {
                     booster += 0.2;
@@ -1069,7 +1211,7 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
                 user_matches.push(SwitcherRow::Result {
                     destination: Destination::User(uid),
                     comparator: Some(comparator),
-                    score: tier * booster,
+                    score: tier * booster * 1000.0,
                     sortable,
                 });
             }
@@ -1077,19 +1219,31 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
         user_matches.sort_by(compare_results);
     }
 
-    // 2. Group DMs (`997625:594-632`): explicit group name `0..=10`, recipient names capped at `5.0`.
+    // 2. Group DMs (`queryGroupDMs`): the query, folded as the names are, against the group's name; each recipient's
+    // names count for 5 at most.
     if mode.is_none() {
+        let folded_query = fold_text(query);
+        let token = QueryToken {
+            lower: folded_query,
+            full: false,
+        };
         for dm in ctx.stores.pickable_private_channels() {
             if dm.kind != 3 {
                 continue;
             }
-            let explicit_tier = dm
+            let shown = dm
                 .name
                 .as_deref()
                 .filter(|name| !name.is_empty())
-                .map(|name| score_string(query, name))
-                .unwrap_or(0.0);
-            let mut recipient_tier = 0.0_f64;
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    dm.recipients
+                        .iter()
+                        .filter_map(|id| ctx.stores.users.get(id).map(|u| u.display_name()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                });
+            let mut tier = official_tier(&fold_text(&shown), &token, true);
             for &uid in &dm.recipients {
                 if let Some(user) = ctx.stores.users.get(&uid) {
                     let friend_nick = ctx
@@ -1099,38 +1253,31 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
                         .map(String::as_str);
                     for name in [
                         Some(user.username.as_str()),
-                        friend_nick,
                         user.global_name.as_deref(),
+                        friend_nick,
                     ]
                     .into_iter()
                     .flatten()
                     {
-                        recipient_tier = recipient_tier.max(score_string(query, name).min(5.0));
+                        tier = tier.max(official_tier(&fold_text(name), &token, true).min(5.0));
                     }
                 }
             }
-            let tier = explicit_tier.max(recipient_tier);
             if tier > 0.0 {
-                let boost = frecency_boost(ctx.frecency_scores, max_frecency, dm.id);
-                let fallback_name = dm.name.clone().unwrap_or_else(|| {
-                    dm.recipients
-                        .iter()
-                        .filter_map(|id| ctx.stores.users.get(id).map(|u| u.display_name()))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                });
+                let booster = 1.0 + frecency_ratio(ctx, max_frecency, dm.id);
                 group_dm_matches.push(SwitcherRow::Result {
                     destination: Destination::GroupDm(dm.id),
-                    comparator: Some(fallback_name.clone()),
-                    score: tier + boost,
-                    sortable: fold_text(&fallback_name),
+                    comparator: Some(shown.clone()),
+                    score: tier * 1000.0 * booster,
+                    sortable: fold_text(&shown),
                 });
             }
         }
         group_dm_matches.sort_by(compare_results);
     }
 
-    // 3. Guild Channels & Active Threads (`997625:queryChannels`).
+    // 3. Guild channels and the threads you are in (`queryChannels`): in a text search the voice channels are in too,
+    // one tier lower; the voice search itself only runs when asked for with `!`.
     if matches!(
         mode,
         None | Some(QueryMode::TextChannel | QueryMode::VoiceChannel)
@@ -1142,7 +1289,6 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
             ) {
                 continue;
             }
-            let in_current = Some(guild.id) == ctx.current_guild;
             for channel in &guild.channels {
                 let text_kind = is_text_searchable_kind(channel.kind);
                 let vocal_kind = is_vocal_kind(channel.kind);
@@ -1154,17 +1300,23 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
                 if !include || !can_view_guild_channel(ctx.stores, guild, channel) {
                     continue;
                 }
-                let mut tier = score_string(query, &channel.name);
-                if tier <= 0.0 {
+                let parent_name = channel
+                    .parent_id
+                    .and_then(|parent| guild.channels.iter().find(|other| other.id == parent))
+                    .map(|parent| parent.name.to_lowercase());
+                let booster = 1.0 + frecency_ratio(ctx, max_frecency, channel.id);
+                let Some(score) = channel_score(
+                    query,
+                    channel.id,
+                    &channel.name,
+                    &guild.name.to_lowercase(),
+                    parent_name.as_deref(),
+                    vocal_kind && !voice_only,
+                    ctx.frecency_scores.get(&channel.id.to_string()).copied(),
+                    booster,
+                ) else {
                     continue;
-                }
-                if vocal_kind && !voice_only {
-                    tier = (tier - 1.0).max(0.5);
-                }
-                if in_current {
-                    tier += 0.5;
-                }
-                let boost = frecency_boost(ctx.frecency_scores, max_frecency, channel.id);
+                };
                 let destination = if vocal_kind {
                     Destination::VoiceChannel {
                         guild: guild.id,
@@ -1180,7 +1332,7 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
                 channel_matches.push(SwitcherRow::Result {
                     destination,
                     comparator: Some(channel.name.clone()),
-                    score: tier + boost,
+                    score,
                     sortable: fold_text(&channel.name),
                 });
             }
@@ -1190,14 +1342,24 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
                     if thread.archived || !can_view_guild_thread(ctx.stores, guild, thread) {
                         continue;
                     }
-                    let mut tier = score_string(query, &thread.name);
-                    if tier <= 0.0 {
+                    let parent_name = guild
+                        .channels
+                        .iter()
+                        .find(|other| other.id == thread.parent_id)
+                        .map(|parent| parent.name.to_lowercase());
+                    let booster = 1.0 + frecency_ratio(ctx, max_frecency, thread.id);
+                    let Some(score) = channel_score(
+                        query,
+                        thread.id,
+                        &thread.name,
+                        &guild.name.to_lowercase(),
+                        parent_name.as_deref(),
+                        false,
+                        ctx.frecency_scores.get(&thread.id.to_string()).copied(),
+                        booster,
+                    ) else {
                         continue;
-                    }
-                    if in_current {
-                        tier += 0.5;
-                    }
-                    let boost = frecency_boost(ctx.frecency_scores, max_frecency, thread.id);
+                    };
                     channel_matches.push(SwitcherRow::Result {
                         destination: Destination::TextChannel {
                             guild: guild.id,
@@ -1205,7 +1367,7 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
                             is_thread: true,
                         },
                         comparator: Some(thread.name.clone()),
-                        score: tier + boost,
+                        score,
                         sortable: fold_text(&thread.name),
                     });
                 }
@@ -1214,9 +1376,12 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
         channel_matches.sort_by(compare_results);
     }
 
-    // 4. Guilds (`997625:queryGuilds`), excluding current guild when viewing one.
+    // 4. Guilds (`queryGuilds`), but the one that is open.
     if matches!(mode, None | Some(QueryMode::Guild)) {
-        let q_folded = fold_text(query);
+        let token = QueryToken {
+            lower: query.to_lowercase(),
+            full: false,
+        };
         for guild in &ctx.stores.guilds {
             if Some(guild.id) == ctx.current_guild
                 || crate::ui::plugin_hooks::hide_servers::quickswitcher_guild_hidden(
@@ -1225,21 +1390,17 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
             {
                 continue;
             }
-            let name_tier = score_string(query, &guild.name);
-            let acronym = fold_text(&guild.acronym());
-            let acronym_tier =
-                if !q_folded.is_empty() && !acronym.is_empty() && acronym.starts_with(&q_folded) {
-                    7.0
-                } else {
-                    0.0
-                };
-            let tier = name_tier.max(acronym_tier);
+            let tier = if query == guild.id.to_string() {
+                10.0
+            } else {
+                official_tier(&guild.name, &token, true)
+            };
             if tier > 0.0 {
-                let boost = frecency_boost(ctx.frecency_scores, max_frecency, guild.id);
+                let booster = 1.0 + frecency_ratio(ctx, max_frecency, guild.id);
                 guild_matches.push(SwitcherRow::Result {
                     destination: Destination::Guild(guild.id),
                     comparator: Some(guild.name.clone()),
-                    score: tier + boost,
+                    score: tier * 1000.0 * booster,
                     sortable: fold_text(&guild.name),
                 });
             }
@@ -1247,8 +1408,12 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
         guild_matches.sort_by(compare_results);
     }
 
-    // 5. In-App Navigation (`997625:652-696`) in general mode.
+    // 5. In-app navigation (`queryInAppNavigations`).
     if mode.is_none() {
+        let token = QueryToken {
+            lower: query.to_lowercase(),
+            full: false,
+        };
         for target in [
             NavTarget::Shop,
             NavTarget::Nitro,
@@ -1256,12 +1421,12 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
             NavTarget::Settings,
         ] {
             let label = target.label();
-            let tier = score_string(query, &label);
+            let tier = official_tier(&label, &token, true);
             if tier > 0.0 {
                 nav_matches.push(SwitcherRow::Result {
                     destination: Destination::InAppNavigation(target),
                     comparator: Some(label.clone()),
-                    score: tier,
+                    score: tier * 1000.0,
                     sortable: fold_text(&label),
                 });
             }
@@ -1269,19 +1434,33 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
         nav_matches.sort_by(compare_results);
     }
 
-    // 6. Game Profiles (`$` mode or up to 3 in general mode, matching `174768`).
+    // 6. Game profiles (`queryGameProfiles`): the matching games in their order, 10 for the exact name, 7 for a prefix,
+    // else 7 less the place in the list (1 at least).
     if matches!(mode, None | Some(QueryMode::GameProfile)) {
+        let token = QueryToken {
+            lower: query.to_lowercase(),
+            full: false,
+        };
+        let mut place = 0_i32;
         for (game_id, name) in ctx.known_games {
-            let tier = score_string(query, name);
-            if tier > 0.0 {
-                let boost = frecency_boost(ctx.frecency_scores, max_frecency, *game_id);
-                game_matches.push(SwitcherRow::Result {
-                    destination: Destination::GameProfile(*game_id),
-                    comparator: Some(name.clone()),
-                    score: tier + boost,
-                    sortable: fold_text(name),
-                });
+            if official_tier(name, &token, true) <= 0.0 {
+                continue;
             }
+            let lower = name.to_lowercase();
+            let tier = if lower == token.lower {
+                10.0
+            } else if lower.starts_with(&token.lower) {
+                7.0
+            } else {
+                f64::from((7 - place).max(1))
+            };
+            place += 1;
+            game_matches.push(SwitcherRow::Result {
+                destination: Destination::GameProfile(*game_id),
+                comparator: Some(name.clone()),
+                score: tier * 1000.0,
+                sortable: fold_text(name),
+            });
         }
         game_matches.sort_by(compare_results);
     }
@@ -1309,11 +1488,7 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
     channel_matches.truncate(per_category_limit);
     guild_matches.truncate(per_category_limit);
     nav_matches.truncate(per_category_limit);
-    game_matches.truncate(if mode == Some(QueryMode::GameProfile) {
-        per_category_limit
-    } else {
-        per_category_limit.min(3)
-    });
+    game_matches.truncate(per_category_limit);
 
     let mut combined = Vec::new();
     combined.extend(user_matches);
@@ -2597,7 +2772,8 @@ impl Root {
 mod tests {
     use super::{
         Destination, NavTarget, QueryMode, SwitcherContext, SwitcherRow, build_switcher_rows,
-        matched_user_name, parse_query_mode, rotated_svg, score_string, step_selection,
+        QueryToken, channel_score, matched_user_name, official_tier, parse_query_mode, rotated_svg, score_string,
+        step_selection,
         user_display_nickname,
     };
     use dc_state::{Stores, User};
@@ -2748,6 +2924,35 @@ mod tests {
         );
         assert_eq!(matched_user_name(&user, None, "friend"), None);
         assert_eq!(matched_user_name(&user, Some(""), "friend"), None);
+    }
+
+    #[test]
+    fn official_tiers_are_exact_prefix_part_every_word_and_letters_in_order() {
+        let token = |text: &str| QueryToken {
+            lower: text.to_owned(),
+            full: false,
+        };
+        assert_eq!(official_tier("general", &token("general"), true), 10.0);
+        assert_eq!(official_tier("general", &token("gen"), true), 7.0);
+        assert_eq!(official_tier("general", &token("era"), true), 5.0);
+        assert_eq!(official_tier("lounge", &token("gen"), true), 0.0);
+        assert_eq!(official_tier("meeting room", &token("rm"), true), 1.0);
+        assert_eq!(official_tier("meeting room", &token("rm"), false), 0.0);
+        assert_eq!(official_tier("room meeting", &token("meeting room"), true), 3.0);
+    }
+
+    #[test]
+    fn a_voice_channel_scores_one_lower_in_a_text_search_and_a_server_name_adds_half() {
+        // "lou": a prefix, 7; as a voice channel in a text search 6.
+        let voice = channel_score("lou", 1, "Lounge", "lab server", None, true, None, 1.0);
+        assert_eq!(voice, Some(6000.0));
+        // "lab lounge": the name takes "lounge", the server name the rest.
+        let both = channel_score("lab lounge", 1, "Lounge", "lab server", None, false, None, 1.0);
+        assert_eq!(both, Some(6000.0));
+        // A word left over that nothing holds drops the channel.
+        assert_eq!(channel_score("zzz lounge", 1, "Lounge", "lab server", None, false, None, 1.0), None);
+        // A frecency lift is 3 at most, 7 for a part of the name.
+        assert_eq!(channel_score("oun", 1, "Lounge", "lab server", None, false, Some(5.0), 1.0), Some(7000.0));
     }
 
     #[test]
