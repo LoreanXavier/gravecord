@@ -15950,6 +15950,7 @@ impl Root {
         };
         // GIF opens the expression picker on its tab, from the same place as the emoji button.
         let gif_button = tool_lottie("gif", "composer-gif-lottie", lottie_icon::Anim::Gif, 20., cx)
+            .on_mouse_move(cx.listener(|this, _, _, _| this.prefetch_gifs()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 lottie_icon::click("composer-gif-lottie");
                 let composer = this.tip_anchors.borrow().get("composer-box").copied();

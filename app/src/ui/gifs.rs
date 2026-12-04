@@ -614,6 +614,19 @@ impl Root {
         self.toggle_favorite_gif_target(&target, cx);
     }
 
+    /// The front page's categories and their covers, asked for before the picker opens (the pointer reached the GIF
+    /// button), so they are drawn, not still on their way, when it does.
+    pub(super) fn prefetch_gifs(&mut self) {
+        if self.fetched.contains_key(TRENDING_KEY) || !self.requested.insert("gifs:prefetch".to_owned()) {
+            return;
+        }
+        self.gif_fetch(
+            TRENDING_KEY.to_owned(),
+            "/gifs/trending?locale=en-US&media_format=webm".to_owned(),
+            crate::plugins::gif_provider::Ask::Categories,
+        );
+    }
+
     /// Pictures for a GIF answer that just arrived: category tiles and the trending preview, or result tiles.
     pub(super) fn request_gif_images(&mut self, key: &str) {
         let Some(body) = self.fetched.get(key).cloned() else {
