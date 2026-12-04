@@ -246,15 +246,13 @@ fn score_user_candidate(
         return 0.0;
     }
     let c_s = strip_separators(&c);
-    if c.starts_with(query_folded)
-        || (!query_stripped.is_empty() && c_s.starts_with(query_stripped))
-    {
+    // `eN` of module `997625`: a name that starts with the query is 10; one whose skeleton does, or that holds its
+    // letters in order, is 1. A part in the middle counts for nothing more than that.
+    if c.starts_with(query_folded) {
         return 10.0;
     }
-    if c.contains(query_folded) || (!query_stripped.is_empty() && c_s.contains(query_stripped)) {
-        return 5.0;
-    }
-    if fuzzy(query_folded, &c)
+    if (!query_skel.is_empty() && skeleton(&c).starts_with(query_skel))
+        || fuzzy(query_folded, &c)
         || (!query_stripped.is_empty() && fuzzy(query_stripped, &c_s))
         || (!query_skel.is_empty() && fuzzy(query_skel, &skeleton(&c)))
     {
