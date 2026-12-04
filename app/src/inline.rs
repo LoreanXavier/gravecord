@@ -701,6 +701,17 @@ struct Fragment {
     join_reversed: bool,
 }
 
+/// The hover state of a piece being painted. Painting it keeps the state alive: the motion store forgets a hover that
+/// no probe touched for a few renders, and a piece has no probe, so its hover dropped back on any render while the
+/// pointer rested on it and was set again by the next move (the underline and highlight blinked with every move).
+fn hover_shown(key: u64) -> bool {
+    let hovered = crate::ui::motion::hovered(key);
+    if hovered {
+        crate::ui::motion::touch_hover(key);
+    }
+    hovered
+}
+
 /// The motion key of a piece's hover state: its text and where it sits on its line, so it holds across frames
 /// without growing when the list scrolls.
 fn hover_key(piece: &Piece, fragment: &Fragment) -> u64 {
@@ -821,7 +832,7 @@ fn paint_decorations(
     let thickness = (piece.size / 10.).floor().max(px(1.));
     let bar = |y: Pixels| Bounds::new(point(origin.x, y), size(fragment.shaped.width, thickness));
     if piece.underline
-        || (piece.hover_underline && crate::ui::motion::hovered(hover_key(piece, fragment)))
+        || (piece.hover_underline && hover_shown(hover_key(piece, fragment)))
     {
         window.paint_quad(fill(bar(top + ascent + px(1.)), piece.color));
     }
@@ -2015,7 +2026,7 @@ impl Element for Inline {
                     let (background, text) = match piece.hover {
                         Some((hover_background, hover_text)) => {
                             let key = hover_key(piece, fragment);
-                            let target = crate::ui::motion::hovered(key);
+                            let target = hover_shown(key);
                             let ease =
                                 crate::ui::motion::css(50., crate::ui::motion::Ease::EaseOut);
                             let shade = |base: Hsla, over: Hsla, tag: u64| {
@@ -2151,7 +2162,7 @@ impl Element for Inline {
             let shaped = if let Some(colors) = &piece.gradient {
                 // The gradient slides while the pointer is on the mention (`gradientUsernameAnimation`).
                 let sliding = piece.hover.is_some()
-                    && crate::ui::motion::hovered(hover_key(piece, fragment))
+                    && hover_shown(hover_key(piece, fragment))
                     && !crate::ui::motion::reduced();
                 if sliding && (window.is_window_active() || cfg!(feature = "capture")) {
                     window.request_animation_frame();
