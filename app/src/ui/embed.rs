@@ -1614,6 +1614,9 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let message_id = message.id;
+        if embed.kind == "components" {
+            return self.embed_components(message, embed, cx);
+        }
         // 265705: a Spotify link is Spotify's own player, not a card.
         if let Some((url, height)) = super::web_frames::spotify_frame(embed)
             .or_else(|| super::plugin_hooks::tidal_embeds::tidal_frame(embed))

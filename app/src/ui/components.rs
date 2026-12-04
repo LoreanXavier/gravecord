@@ -84,6 +84,11 @@ pub(super) fn wanted(message: &Message) -> Vec<(String, String)> {
     for component in &message.extra.components {
         collect_wanted(message.id, component, &mut out);
     }
+    for embed in &message.embeds {
+        for component in &embed.components {
+            collect_wanted(message.id, component, &mut out);
+        }
+    }
     out
 }
 
@@ -363,6 +368,45 @@ impl Root {
                 .w_full()
                 .gap(px(if v2 { 8. } else { 6. }))
                 .when(v2, |this| this.max_w(px(V2_WIDTH)))
+                .children(parts)
+                .into_any_element(),
+        )
+    }
+
+    /// A `components` embed: its components drawn as a version 2 message's are.
+    pub(super) fn embed_components(
+        &self,
+        message: &Message,
+        embed: &dc_state::Embed,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if embed.components.is_empty() {
+            return None;
+        }
+        let parts: Vec<AnyElement> = embed
+            .components
+            .iter()
+            .map(|component| {
+                let part = self.component(message, component, false, cx);
+                if matches!(component, Component::Container { .. }) {
+                    part
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .max_w(px(516.))
+                        .child(part)
+                        .into_any_element()
+                }
+            })
+            .collect();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .gap(px(8.))
+                .max_w(px(V2_WIDTH))
                 .children(parts)
                 .into_any_element(),
         )

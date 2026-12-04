@@ -1617,6 +1617,9 @@ pub struct Embed {
     pub flags: u64,
     /// `content_scan_version` (`contentScanVersion` in module 659674), for sensitive-media scan gating.
     pub content_scan_version: Option<i64>,
+    /// The layout of a `components` embed (a link's card built from message components: a container with the
+    /// author, text, media and a link button).
+    pub components: Vec<components::Component>,
 }
 
 impl Embed {
@@ -1649,6 +1652,7 @@ impl Embed {
                 .map(|time| time.with_timezone(&Utc)),
             flags: value.get("flags").and_then(Value::as_u64).unwrap_or(0),
             content_scan_version: value.get("content_scan_version").and_then(Value::as_i64),
+            components: components::parse(&value["components"]),
             ..Self::default()
         };
         // Articles and images show their thumbnail as the image; every other type keeps it as the thumbnail
