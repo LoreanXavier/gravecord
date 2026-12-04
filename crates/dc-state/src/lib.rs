@@ -1232,12 +1232,21 @@ impl Guild {
                 channel.id,
             )
         };
+        // The channel list leaves out a Guild Space channel (the Server Hub has its own page) and a directory channel
+        // of a server that is not a hub (module 791513).
+        let listed = |channel: &Channel| match channel.kind {
+            ChannelKind::Other(20) => false,
+            ChannelKind::Other(14) => self.has_feature("HUB"),
+            _ => true,
+        };
         let children = |parent: Option<Id>| {
             let mut rows: Vec<&Channel> = self
                 .channels
                 .iter()
                 .filter(|channel| {
-                    channel.parent_id == parent && channel.kind != ChannelKind::Category
+                    channel.parent_id == parent
+                        && channel.kind != ChannelKind::Category
+                        && listed(channel)
                 })
                 .collect();
             rows.sort_by_key(sort_key);
@@ -6443,6 +6452,25 @@ mod tests {
         assert!(all.contains(&99) && all.contains(&98), "{all:?}");
         assert!(all.contains(&1) && all.contains(&2), "{all:?}");
         assert_eq!(all.len(), 4, "{all:?}");
+    }
+
+    #[test]
+    fn the_sidebar_leaves_out_a_guild_space_and_the_directory_of_a_server_that_is_no_hub() {
+        let mut stores = Stores::default();
+        stores.dispatch(
+            "READY",
+            &serde_json::json!({"guilds":[{"id":"100","name":"fixture","channels":[
+                {"id":"1","type":0,"name":"general"},
+                {"id":"2","type":20,"name":"server-hub"},
+                {"id":"3","type":14,"name":"directory"}
+            ]}]}),
+        );
+        let names: Vec<&str> = stores.guilds[0]
+            .sidebar_rows()
+            .iter()
+            .map(|channel| channel.name.as_str())
+            .collect();
+        assert_eq!(names, ["general"]);
     }
 
     #[test]
