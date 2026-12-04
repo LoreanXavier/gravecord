@@ -9348,6 +9348,15 @@ impl Root {
                 rows
             }
             Act::MoveTo => self.move_rows(target),
+            // `guild-settings`' children (module 587369): every section the sidebar lists.
+            Act::ServerSettings => match target {
+                Target::Guild(guild) => self
+                    .server_settings_menu_pages(guild)
+                    .into_iter()
+                    .map(|(_, label)| plain(dc_intl::tr(label), false))
+                    .collect(),
+                _ => Vec::new(),
+            },
             // Not in the pinned client: PinDMs' submenu (`plugin_hooks/pin_dms.rs`).
             Act::PluginPinDms => self.pin_dms_sub_rows(target),
             Act::PluginSilentTyping => self.silent_typing_sub_rows(),
@@ -9736,6 +9745,14 @@ impl Root {
                         self.send_channel_move(id, None, first)
                     }
                     _ => {}
+                }
+                return;
+            }
+            Act::ServerSettings => {
+                if let Target::Guild(guild) = target
+                    && let Some((page, _)) = self.server_settings_menu_pages(guild).into_iter().nth(index)
+                {
+                    self.open_server_settings_section(guild, page, cx);
                 }
                 return;
             }

@@ -458,6 +458,50 @@ impl Root {
         true
     }
 
+    /// The sections the server menu's Server Settings lists, in the sidebar's order without its headers and
+    /// separators (`generateSections` filtered by their predicates, module 587369); the Community section is "Community
+    /// Settings" there.
+    pub(super) fn server_settings_menu_pages(&self, guild: Id) -> Vec<(Page, &'static str)> {
+        let community = self
+            .stores
+            .guild(guild)
+            .is_some_and(|known| known.features.iter().any(|feature| feature == "COMMUNITY"));
+        SIDEBAR
+            .iter()
+            .flatten()
+            .flat_map(|(_, items)| {
+                if community && matches!(items.first(), Some((Page::Community, _))) {
+                    COMMUNITY_ITEMS
+                } else {
+                    items
+                }
+            })
+            .filter(|(target, _)| self.server_settings_item_visible(guild, community, *target))
+            .map(|(target, label)| {
+                (*target, if *target == Page::Community { "Community Settings" } else { label })
+            })
+            .collect()
+    }
+
+    /// A section picked in the server menu's Server Settings: the settings open on it. App Directory opens the
+    /// directory, and Members of a Community server the server's own Members view, as their sidebar entries do.
+    pub(super) fn open_server_settings_section(&mut self, guild: Id, page: Page, cx: &mut Context<Self>) {
+        let community = self
+            .stores
+            .guild(guild)
+            .is_some_and(|known| known.features.iter().any(|feature| feature == "COMMUNITY"));
+        if page == Page::AppDirectory {
+            cx.open_url(&format!("https://discord.com/application-directory?guild_id={guild}"));
+            return;
+        }
+        if community && page == Page::Members {
+            self.guild = Some(guild);
+            self.open_member_view(guild, cx);
+            return;
+        }
+        self.open_server_settings_at(guild, page, cx);
+    }
+
     fn server_settings_first_page(&self, guild: Id) -> Option<Page> {
         let community = self
             .stores
