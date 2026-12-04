@@ -683,7 +683,7 @@ static IMAGE_FETCHES_SHOP: tokio::sync::Semaphore = tokio::sync::Semaphore::cons
 
 /// The front page's category covers have a lane of their own: the prefetch starts dozens of them at once, and result
 /// tiles of a search typed meanwhile queued behind them on the picker's lane.
-static IMAGE_FETCHES_PICKER_COVERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+static IMAGE_FETCHES_PICKER_COVERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(12);
 
 /// The GIF picker's pictures: result and favourite tiles, category covers and collection covers.
 pub(crate) fn is_picker_image(key: &str) -> bool {
