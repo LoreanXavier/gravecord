@@ -1019,6 +1019,37 @@ impl Root {
         let key = spoiler_key(id, Some(index));
         let hidden = item.spoiler && self.component_spoiler_hidden(message.id, &key);
         let video = is_video_media(&item.media);
+        // A video plays where it is, with its poster and controls (the viewer opens from the player's fullscreen).
+        if video && !hidden && !self.components.inert.get() {
+            let [tl, tr, br, bl] = corners.map(px);
+            let media = &item.media;
+            return div()
+                .flex_none()
+                .w(px(w))
+                .h(px(h))
+                .overflow_hidden()
+                .rounded_tl(tl)
+                .rounded_tr(tr)
+                .rounded_br(br)
+                .rounded_bl(bl)
+                .child(self.render_media_player(
+                    super::video_player::PlayerSpec {
+                        key: format!("component:{}", media_key(message.id, id, index)),
+                        src: media.source().to_owned(),
+                        width: w,
+                        height: h,
+                        aspect_size: (media.width.max(1), media.height.max(1)),
+                        radius: corners[0],
+                        poster_key: Some(media_key(message.id, id, index)),
+                        auto_play: false,
+                        allow_fullscreen: true,
+                        is_fullscreen_view: false,
+                        actions: None,
+                    },
+                    cx,
+                ))
+                .into_any_element();
+        }
         let tile = self.picture_with_kind(
             message,
             id,
