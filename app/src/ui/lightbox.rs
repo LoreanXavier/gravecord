@@ -218,6 +218,11 @@ pub(super) fn items_of(message: &Message) -> Vec<Item> {
     for component in &message.extra.components {
         collect_component_items(message.id, component, &mut items);
     }
+    for embed in &message.embeds {
+        for component in &embed.components {
+            collect_component_items(message.id, component, &mut items);
+        }
+    }
     items
 }
 
