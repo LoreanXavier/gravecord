@@ -681,6 +681,10 @@ static IMAGE_FETCHES_PICKER: tokio::sync::Semaphore = tokio::sync::Semaphore::co
 /// seconds.
 static IMAGE_FETCHES_SHOP: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 
+/// The front page's category covers have a lane of their own: the prefetch starts dozens of them at once, and result
+/// tiles of a search typed meanwhile queued behind them on the picker's lane.
+static IMAGE_FETCHES_PICKER_COVERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+
 /// The GIF picker's pictures: result and favourite tiles, category covers and collection covers.
 pub(crate) fn is_picker_image(key: &str) -> bool {
     key.starts_with("gif:") || key.starts_with("gif-category:") || key.starts_with("gif-col:")
@@ -4383,6 +4387,8 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             None
                         } else if is_chrome_priority_image(&key) {
                             Some(IMAGE_FETCHES_CHROME.acquire().await)
+                        } else if key.starts_with("gif-category:") {
+                            Some(IMAGE_FETCHES_PICKER_COVERS.acquire().await)
                         } else if is_picker_image(&key) {
                             Some(IMAGE_FETCHES_PICKER.acquire().await)
                         } else if key.starts_with("shop:img:") {
