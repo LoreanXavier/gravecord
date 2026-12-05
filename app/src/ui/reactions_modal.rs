@@ -185,10 +185,29 @@ impl Root {
             .enumerate()
             .map(|(index, reaction)| {
                 let picked = index == view.selected;
-                let image = self
-                    .images
-                    .get(&format!("emoji:{}", reaction.name))
-                    .cloned();
+                // A custom emoji's picture is kept as `custom:{id}`, as the message's reactions keep it; one not
+                // drawn yet (the message scrolled away, or a reaction past the shown ones) is asked for here.
+                let (key, url) = match reaction.emoji_id {
+                    Some(id) => (
+                        format!("custom:{id}"),
+                        Some(format!(
+                            "https://cdn.discordapp.com/emojis/{id}.{}?size=48",
+                            if reaction.animated { "gif" } else { "webp" }
+                        )),
+                    ),
+                    None => (
+                        format!("emoji:{}", reaction.name),
+                        dc_tokens::emoji_file(&reaction.name).map(|file| {
+                            format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN)
+                        }),
+                    ),
+                };
+                let image = self.images.get(&key).cloned();
+                if image.is_none()
+                    && let Some(url) = url
+                {
+                    self.images.want(key, url);
+                }
                 div()
                     .id(SharedString::from(format!("reaction-tab-{index}")))
                     .mb(px(8.))
