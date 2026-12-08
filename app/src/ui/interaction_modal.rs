@@ -129,17 +129,53 @@ fn field_of(
     }
 }
 
+/// A text field's line: `line-height: normal` of gg sans at 16px.
+const FIELD_LINE_HEIGHT: f32 = 21.;
+
+/// How a text field's box (`wrapper_UcGqzv`) is outlined.
+#[derive(Debug, PartialEq)]
+struct FieldBorder {
+    /// The 1px border's colour token.
+    border: &'static str,
+    /// Under the pointer the border takes `--input-border-hover`.
+    hover: bool,
+    /// A 2px `--input-border-active` outline over it.
+    ring: bool,
+}
+
+/// `wrapper_UcGqzv`: `--input-border-default`, `--input-border-hover` under the pointer, and, with the field focused,
+/// `--input-border-active` with a 2px outline inside. A field with an error keeps its red border.
+fn field_border(error: bool, focused: bool) -> FieldBorder {
+    if error {
+        FieldBorder {
+            border: "--text-feedback-critical",
+            hover: false,
+            ring: false,
+        }
+    } else if focused {
+        FieldBorder {
+            border: "--input-border-active",
+            hover: false,
+            ring: true,
+        }
+    } else {
+        FieldBorder {
+            border: "--input-border-default",
+            hover: true,
+            ring: false,
+        }
+    }
+}
+
 /// The editor of a text input (module 232430), in `style`.
 fn field_editor(
     input: &model::TextInput,
     mut style: crate::editor::EditorStyle,
     cx: &mut gpui::Context<Editor>,
 ) -> Editor {
-    if input.paragraph {
-        // The PARAGRAPH style of module 232430 is module 103557: `.textArea_uI0xjn` keeps
-        // `line-height: normal`, 21px for gg sans at 16px.
-        style.line_height = 21.;
-    }
+    // Both styles keep `line-height: normal`, 21px for gg sans at 16px: the PARAGRAPH style of module 232430 is
+    // module 103557 (`.textArea_uI0xjn`), the SMALL one a text input, whose line is centred in its box.
+    style.line_height = FIELD_LINE_HEIGHT;
     let mut editor = Editor::new(style, cx);
     editor.set_single_line(!input.paragraph);
     editor.set_enter_inserts_newline(input.paragraph);
@@ -636,7 +672,7 @@ impl Root {
         cx.notify();
     }
 
-    fn modal_field(&self, field: &Field, cx: &mut Context<Self>) -> AnyElement {
+    fn modal_field(&self, field: &Field, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let error = self
             .interaction_ui
             .form
@@ -689,23 +725,43 @@ impl Root {
                 editor, paragraph, ..
             } => {
                 let paragraph = *paragraph;
+                use gpui::Focusable as _;
+                let focused = editor.read(cx).focus_handle(cx).is_focused(window);
+                let FieldBorder {
+                    border,
+                    hover,
+                    ring,
+                } = field_border(error.is_some(), focused);
                 // PARAGRAPH is module 103557 (`autosize`, `rows` 3, no counter): `.textArea_uI0xjn`
                 // (`padding: var(--space-12) 10px`) in `.wrapper_UcGqzv`'s 1px border; autosize adds one pixel
                 // (module 643135): 3 * 21 + 1 + 24 + 2. The SMALL style is a text input and keeps its 40px box.
                 div()
                     .w_full()
                     .when(paragraph, |this| this.min_h(px(3. * 21. + 1. + 24. + 2.)))
-                    .when(!paragraph, |this| this.h(px(40.)))
+                    .when(!paragraph, |this| this.h(px(40.)).flex().items_center())
                     .px(px(if paragraph { 10. } else { 12. }))
-                    .py(px(if paragraph { 12. } else { 10. }))
+                    .when(paragraph, |this| this.py(px(12.)))
                     .rounded(px(8.))
+                    .relative()
                     .border_1()
-                    .border_color(color(if error.is_some() {
-                        "--text-feedback-critical"
-                    } else {
-                        "--input-border-default"
-                    }))
+                    .border_color(color(border))
                     .bg(color("--input-background-default"))
+                    .when(hover, |this| {
+                        this.hover(|style| style.border_color(color("--input-border-hover")))
+                    })
+                    .when(ring, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top(px(-1.))
+                                .left(px(-1.))
+                                .right(px(-1.))
+                                .bottom(px(-1.))
+                                .rounded(px(8.))
+                                .border_2()
+                                .border_color(color("--input-border-active")),
+                        )
+                    })
                     .child(editor.clone())
                     .into_any_element()
             }
@@ -978,7 +1034,11 @@ impl Root {
     }
 
     /// The dialog, or nothing when no form is open.
-    pub(super) fn interaction_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn interaction_modal(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let form = self.interaction_ui.form.as_ref()?;
         let modal = self.stores.interactions.modal.as_ref()?;
         let state = form
@@ -999,7 +1059,7 @@ impl Root {
         let fields: Vec<AnyElement> = form
             .fields
             .iter()
-            .map(|field| self.modal_field(field, cx))
+            .map(|field| self.modal_field(field, window, cx))
             .collect();
         body = body.child(
             div()
@@ -1155,6 +1215,44 @@ pub(super) fn iframe_modal_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_fields_line_sits_where_the_official_caret_does() {
+        // Measured on the official client: a 40px box, the caret 21px tall and 9px (9.5 laid out) from its top.
+        // The line is centred in the box inside its 1px border.
+        assert_eq!(FIELD_LINE_HEIGHT, 21.);
+        assert_eq!(1. + (40. - 2. - FIELD_LINE_HEIGHT) / 2., 9.5);
+    }
+
+    #[test]
+    fn a_focused_field_is_outlined_and_an_error_stays_red() {
+        assert_eq!(
+            field_border(false, false),
+            FieldBorder {
+                border: "--input-border-default",
+                hover: true,
+                ring: false,
+            }
+        );
+        assert_eq!(
+            field_border(false, true),
+            FieldBorder {
+                border: "--input-border-active",
+                hover: false,
+                ring: true,
+            }
+        );
+        for focused in [false, true] {
+            assert_eq!(
+                field_border(true, focused),
+                FieldBorder {
+                    border: "--text-feedback-critical",
+                    hover: false,
+                    ring: false,
+                }
+            );
+        }
+    }
 
     #[test]
     fn a_missing_required_text_and_one_of_the_wrong_length_are_told_apart() {
