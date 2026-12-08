@@ -129,6 +129,35 @@ fn field_of(
     }
 }
 
+/// The editor of a text input (module 232430), in `style`.
+fn field_editor(
+    input: &model::TextInput,
+    mut style: crate::editor::EditorStyle,
+    cx: &mut gpui::Context<Editor>,
+) -> Editor {
+    if input.paragraph {
+        // The PARAGRAPH style of module 232430 is module 103557: `.textArea_uI0xjn` keeps
+        // `line-height: normal`, 21px for gg sans at 16px.
+        style.line_height = 21.;
+    }
+    let mut editor = Editor::new(style, cx);
+    editor.set_single_line(!input.paragraph);
+    editor.set_enter_inserts_newline(input.paragraph);
+    editor.set_reports_all_edits(true);
+    if let Some(placeholder) = &input.placeholder {
+        editor.set_placeholder(placeholder.clone());
+    }
+    if let Some(value) = &input.value {
+        editor.set_text(value);
+    }
+    if let Some(max) = input.max_length {
+        editor.set_max_utf16(max as usize * 2);
+    }
+    // Each field is a tab stop, as a form's `<input>` and `<textarea>` are: Tab moves to the next.
+    editor.set_tab_stop(true, cx);
+    editor
+}
+
 /// Why a text of this length does not fit (`ONSqYd`), or why it is missing (`eJEUvD`).
 pub(super) fn text_error(text: &str, required: bool, min: u64, max: u64) -> Option<String> {
     let length = text.chars().count() as u64;
@@ -160,28 +189,7 @@ impl Root {
         };
         let mut events = Vec::new();
         let mut make = |input: &model::TextInput| -> Entity<Editor> {
-            let editor = cx.new(|cx| {
-                let mut style = super::editor_style();
-                if input.paragraph {
-                    // The PARAGRAPH style of module 232430 is module 103557: `.textArea_uI0xjn` keeps
-                    // `line-height: normal`, 21px for gg sans at 16px.
-                    style.line_height = 21.;
-                }
-                let mut editor = Editor::new(style, cx);
-                editor.set_single_line(!input.paragraph);
-                editor.set_enter_inserts_newline(input.paragraph);
-                editor.set_reports_all_edits(true);
-                if let Some(placeholder) = &input.placeholder {
-                    editor.set_placeholder(placeholder.clone());
-                }
-                if let Some(value) = &input.value {
-                    editor.set_text(value);
-                }
-                if let Some(max) = input.max_length {
-                    editor.set_max_utf16(max as usize * 2);
-                }
-                editor
-            });
+            let editor = cx.new(|cx| field_editor(input, super::editor_style(), cx));
             let id = input.id.clone();
             events.push(
                 cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {
@@ -1293,5 +1301,66 @@ mod tests {
         assert!(text_error("abc", false, 5, 50).is_some());
         assert_eq!(text_error("abcde", false, 5, 50), None);
         assert!(text_error("", true, 5, 50).is_some());
+    }
+}
+
+// gpui's test context comes with the capture feature's `test-support`.
+#[cfg(all(test, feature = "capture"))]
+mod focus_tests {
+    use super::*;
+    use gpui::{Focusable as _, Render, size};
+
+    fn input(id: &str, paragraph: bool) -> model::TextInput {
+        model::TextInput {
+            id: id.to_owned(),
+            custom_id: None,
+            paragraph,
+            label: None,
+            value: None,
+            placeholder: None,
+            disabled: false,
+            required: true,
+            min_length: None,
+            max_length: None,
+        }
+    }
+
+    /// Tab and Shift+Tab move between a bot form's fields, short and paragraph alike.
+    #[gpui::test]
+    fn tab_moves_between_the_fields_of_a_form(cx: &mut gpui::TestAppContext) {
+        struct Form([Entity<Editor>; 2]);
+        impl Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().flex_col().children(self.0.iter().cloned())
+            }
+        }
+        let style = || crate::editor::EditorStyle {
+            font: gpui::font("Arial"),
+            size: 16.,
+            line_height: 22.,
+            text: gpui::white().into(),
+            placeholder: gpui::white().into(),
+            placeholder_italic: false,
+            selection: gpui::black().into(),
+            caret: gpui::white().into(),
+        };
+        let window = cx.open_window(size(px(240.), px(200.)), |_, cx| {
+            Form([
+                cx.new(|cx| field_editor(&input("name", false), style(), cx)),
+                cx.new(|cx| field_editor(&input("about", true), style(), cx)),
+            ])
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |form, window, cx| {
+                let first = form.0[0].read(cx).focus_handle(cx);
+                let second = form.0[1].read(cx).focus_handle(cx);
+                window.focus(&first, cx);
+                window.focus_next(cx);
+                assert!(second.is_focused(window));
+                window.focus_prev(cx);
+                assert!(first.is_focused(window));
+            })
+            .unwrap();
     }
 }
