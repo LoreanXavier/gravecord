@@ -40,7 +40,7 @@ impl Root {
             .unwrap_or_else(|| dc_state::read_state::snowflake_at(now_ms()))
     }
 
-    fn send_channel_ack(&mut self, channel: Id, message: Id) {
+    pub(super) fn send_channel_ack(&mut self, channel: Id, message: Id) {
         self.stores.read_states.ack_local(channel, message, false);
         super::plugin_hooks::unread_count_badge::on_local_ack(channel, message);
         self.data_revision += 1;
