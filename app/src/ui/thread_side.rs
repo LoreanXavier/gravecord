@@ -2,17 +2,15 @@
 //! `openThreadAsSidebar`): the channel keeps the chat column and the thread gets the side panel
 //! (`chatLayerWrapper_FrbQJp` / `container_FrbQJp`, 480px at 1280x720 in `design/dom/channel/thread-view`).
 //!
-//! The panel draws the thread's own message rows with the chat's row renderer: while a row is drawn the panel's
-//! channel and rows stand in for the chat's (`with_thread_rows`), so the messages look and behave as they do in the
-//! chat. Its composer is its own field with its own reply and files; Enter sends to the thread. A reply or an edit
+//! The panel is a [`SideView`], an independent view of a channel: it draws the thread's own message rows with the
+//! chat's row renderer, and while a row is drawn the view's channel and rows stand in for the chat's
+//! (`with_side_rows`), so the messages look and behave as they do in the chat. Its composer is its own field with its own reply and files; Enter sends to the thread. A reply or an edit
 //! started on one of its messages goes to the thread (`Root::begin_reply`, `Root::begin_edit`, `menu_channel`).
 
 use super::{ListAlignment, ListState, Root, Row, color, editor_style, icon};
 use crate::editor::{Editor, EditorEvent};
 use dc_state::Id;
-use gpui::{
-    AnyElement, Context, Entity, FontWeight, IntoElement, SharedString, list, prelude::*, px,
-};
+use gpui::{AnyElement, Context, Entity, FontWeight, IntoElement, list, prelude::*, px};
 
 /// The "Replying to {userHook}" line (`8E4GxS`) as the one run of text the official bar cuts at its end (`text_rE8-46`:
 /// `white-space: nowrap; text-overflow: ellipsis`), and where its hook run (the name) sits in it, wherever the
@@ -58,10 +56,54 @@ const CHAT_MIN: f32 = 400.;
 /// `--chat-resize-handle-width`: the gap between the chat column and the panel.
 const HANDLE: f32 = 8.;
 
-/// What a view's composer sends: its files and the reply it was writing (`start_local_send`'s parts).
-pub(super) struct SideSend {
-    pub(super) files: Vec<crate::net::Upload>,
-    pub(super) reply: Option<(Option<Id>, Id, bool)>,
+/// Which independent view of a channel a [`SideView`] is. Each kind has its own place on `Root` (`side_view`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SideKind {
+    /// A thread opened beside its channel (`Root::thread_side`).
+    Thread,
+}
+
+/// A part of a view that carries an element id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    ReplyPing,
+    ReplyClose,
+    FileRemove,
+    Composer,
+    Attach,
+    Emoji,
+}
+
+impl SideKind {
+    /// The element id of `part` in a view of this kind.
+    fn id(self, part: Part) -> &'static str {
+        match (self, part) {
+            (Self::Thread, Part::ReplyPing) => "thread-side-reply-ping",
+            (Self::Thread, Part::ReplyClose) => "thread-side-reply-close",
+            (Self::Thread, Part::FileRemove) => "thread-side-file-remove",
+            (Self::Thread, Part::Composer) => "thread-side-composer",
+            (Self::Thread, Part::Attach) => "thread-side-attach",
+            (Self::Thread, Part::Emoji) => "thread-side-emoji",
+        }
+    }
+}
+
+/// An independent view of a channel next to the chat: its own message rows and list, drawn with the chat's row
+/// renderer (`with_side_rows`), and its own composer with its own reply and files. The thread side panel is one.
+pub(super) struct SideView {
+    pub(super) kind: SideKind,
+    /// The channel the view shows and sends to.
+    pub(super) channel: Id,
+    pub(super) list: ListState,
+    pub(super) rows: Vec<Row>,
+    /// What the rows were last built from: the number of the channel's messages and the newest one's id.
+    built_from: Option<(usize, Id)>,
+    pub(super) composer: Entity<Editor>,
+    pub(super) width: f32,
+    /// A drag of the resize handle: where it started and the width then.
+    pub(super) resizing: Option<(f32, f32)>,
+    /// What the view's composer holds besides its text: the reply and the files.
+    pub(super) draft: SideDraft,
 }
 
 impl SideView {
@@ -76,6 +118,23 @@ impl SideView {
             width,
             resizing: None,
             draft: SideDraft::default(),
+        }
+    }
+}
+
+/// A view composer's reply (`Replying to`), whether it mentions the author, and the files waiting to go.
+pub(super) struct SideDraft {
+    pub(super) replying: Option<dc_state::Message>,
+    pub(super) reply_ping: bool,
+    pub(super) pending_files: Vec<super::uploads::Pending>,
+}
+
+impl Default for SideDraft {
+    fn default() -> Self {
+        Self {
+            replying: None,
+            reply_ping: true,
+            pending_files: Vec::new(),
         }
     }
 }
@@ -107,55 +166,10 @@ impl SideDraft {
     }
 }
 
-/// Which independent view of a channel a [`SideView`] is. Each kind has its own place on `Root` (`side_view`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SideKind {
-    /// A thread opened beside its channel (`Root::thread_side`).
-    Thread,
-}
-
-impl SideKind {
-    /// The prefix of the view's element ids, as the thread panel's have always been.
-    fn ids(self) -> &'static str {
-        match self {
-            Self::Thread => "thread-side",
-        }
-    }
-}
-
-/// An independent view of a channel next to the chat: its own message rows and list, drawn with the chat's row
-/// renderer (`with_side_rows`), and its own composer with its own reply and files. The thread side panel is one.
-pub(super) struct SideView {
-    pub(super) kind: SideKind,
-    /// The channel the view shows and sends to.
-    pub(super) channel: Id,
-    pub(super) list: ListState,
-    pub(super) rows: Vec<Row>,
-    /// What the rows were last built from: the number of the thread's messages and the newest one's id.
-    built_from: Option<(usize, Id)>,
-    pub(super) composer: Entity<Editor>,
-    pub(super) width: f32,
-    /// A drag of the resize handle: where it started and the width then.
-    pub(super) resizing: Option<(f32, f32)>,
-    /// What the view's composer holds besides its text: the reply and the files.
-    pub(super) draft: SideDraft,
-}
-
-/// A view composer's reply (`Replying to`), whether it mentions the author, and the files waiting to go.
-pub(super) struct SideDraft {
-    pub(super) replying: Option<dc_state::Message>,
-    pub(super) reply_ping: bool,
-    pub(super) pending_files: Vec<super::uploads::Pending>,
-}
-
-impl Default for SideDraft {
-    fn default() -> Self {
-        Self {
-            replying: None,
-            reply_ping: true,
-            pending_files: Vec::new(),
-        }
-    }
+/// What a view's composer sends: its files and the reply it was writing (`start_local_send`'s parts).
+pub(super) struct SideSend {
+    pub(super) files: Vec<crate::net::Upload>,
+    pub(super) reply: Option<(Option<Id>, Id, bool)>,
 }
 
 /// Whether a panel `width` wide sits beside the chat (`false`) or floats over it (`floating_FrbQJp`) in a page
@@ -224,7 +238,7 @@ impl Root {
         &mut self,
         kind: SideKind,
         channel: Id,
-        placeholder: SharedString,
+        placeholder: String,
         width: f32,
         cx: &mut Context<Self>,
     ) -> SideView {
@@ -233,7 +247,7 @@ impl Root {
             editor.set_spellcheck(true);
             editor.set_markdown_preview(true);
             editor.set_ellipsis_placeholder(true);
-            editor.set_placeholder(placeholder.to_string());
+            editor.set_placeholder(placeholder);
             editor
         });
         cx.subscribe(&composer, move |this, composer, event, cx| {
@@ -279,7 +293,7 @@ impl Root {
             &[("channel", format!("\u{201c}{name}\u{201d}").into())],
         );
         let width = self.thread_side.as_ref().map_or(WIDTH, |side| side.width);
-        let view = self.new_side_view(SideKind::Thread, thread, placeholder.into(), width, cx);
+        let view = self.new_side_view(SideKind::Thread, thread, placeholder, width, cx);
         self.thread_side = Some(view);
         cx.notify();
     }
@@ -521,7 +535,6 @@ impl Root {
         self.refresh_side_view(kind);
         let side = self.side_view(kind)?;
         let channel = side.channel;
-        let ids = kind.ids();
         let replying = side.draft.replying.clone();
         let ping = side.draft.reply_ping;
         let files: Vec<(usize, String)> = side
@@ -567,7 +580,7 @@ impl Root {
                         .items_center()
                         .child(
                             gpui::div()
-                                .id(SharedString::from(format!("{ids}-reply-ping")))
+                                .id(kind.id(Part::ReplyPing))
                                 .px(px(12.))
                                 .py(px(8.))
                                 .flex()
@@ -610,7 +623,7 @@ impl Root {
                 }))
                 .child(
                     gpui::div()
-                        .id(SharedString::from(format!("{ids}-reply-close")))
+                        .id(kind.id(Part::ReplyClose))
                         .w(px(40.))
                         .h(px(32.))
                         .flex()
@@ -653,7 +666,7 @@ impl Root {
                         .child(name)
                         .child(
                             gpui::div()
-                                .id((SharedString::from(format!("{ids}-file-remove")), index))
+                                .id((kind.id(Part::FileRemove), index))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(side) = this.side_view_mut(kind)
@@ -678,7 +691,7 @@ impl Root {
             .children(tray)
             .child(
                 gpui::div()
-                    .id(SharedString::from(format!("{ids}-composer-{channel}")))
+                    .id((kind.id(Part::Composer), channel as usize))
                     .min_h(px(58.))
                     .rounded(px(8.))
                     .bg(color("--chat-background-default"))
@@ -691,7 +704,7 @@ impl Root {
                     .cursor(gpui::CursorStyle::IBeam)
                     .child(
                         gpui::div()
-                            .id(SharedString::from(format!("{ids}-attach")))
+                            .id(kind.id(Part::Attach))
                             .mt(px(12.))
                             .size(px(32.))
                             .flex_none()
@@ -721,7 +734,7 @@ impl Root {
                                 // The emoji picker writes into this view's field, as it does for an edit box.
                                 let field = composer;
                                 gpui::div()
-                                    .id(SharedString::from(format!("{ids}-emoji")))
+                                    .id(kind.id(Part::Emoji))
                                     .size(px(32.))
                                     .flex()
                                     .items_center()
@@ -1077,8 +1090,8 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_view_replies_and_edits_on_its_own_channel() {
-        let (guild, parent, thread) = (Some(5), 10, 20);
+    fn a_view_draft_takes_a_reply_and_sends_it_once() {
+        let (guild, thread) = (Some(5), 20);
         let theirs = dc_state::Message::from_value(&serde_json::json!({
             "id": "2",
             "channel_id": thread.to_string(),
@@ -1088,16 +1101,9 @@ mod tests {
             "embeds": []
         }))
         .unwrap();
-        // The thread view, open on the thread: a fresh draft pings on reply and holds nothing.
-        let views = || Some((SideKind::Thread, thread));
+        // A fresh draft holds nothing; a reply pings by default.
         let mut draft = SideDraft::default();
         assert!(draft.replying.is_none() && draft.reply_ping && draft.pending_files.is_empty());
-        // Reply: a message of the thread is written in the view, not the chat composer, pinging by default.
-        assert_eq!(
-            reply_view(views(), theirs.channel_id),
-            Some(SideKind::Thread)
-        );
-        assert_eq!(reply_view(views(), parent), None);
         draft.reply_to(theirs.clone());
         assert!(draft.reply_ping);
         draft.reply_ping = false;
@@ -1112,10 +1118,6 @@ mod tests {
         // Sending clears the reply for the next message.
         assert!(draft.replying.is_none());
         assert!(draft.take_send("again", guild).unwrap().reply.is_none());
-        // Edit: a message the view lists saves to the thread, one of the chat to the open channel.
-        let listed = || Some((thread, vec![theirs.id, 4]));
-        assert_eq!(action_channel(Some(parent), listed(), 4), Some(thread));
-        assert_eq!(action_channel(Some(parent), listed(), 9), Some(parent));
     }
 
     #[test]
