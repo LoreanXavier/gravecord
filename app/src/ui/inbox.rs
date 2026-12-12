@@ -2384,6 +2384,7 @@ impl Root {
         let viewport = window.viewport_size();
         // The popout's right edge is the button's, 4px under the title bar.
         let right = f32::from(viewport.width) - f32::from(anchor.right());
+        let top = self.title_popout_top();
         let reminders = self
             .stores
             .saved
@@ -2455,7 +2456,7 @@ impl Root {
         })
         .collect();
         let page = self.inbox_page(tab, cx);
-        let max_h = max_height(self.viewport.1);
+        let max_h = max_height(self.viewport.1).min((self.viewport.1 - top - 8.).max(1.));
         let popout = div()
             .parity("inbox")
             .id("inbox")
@@ -2586,7 +2587,7 @@ impl Root {
             cx.defer_in(window, |this, _, cx| this.inbox_load_on_scroll(cx));
         }
         Some(
-            deferred(div().absolute().top(px(36.)).right(px(right)).child(popout))
+            deferred(div().absolute().top(px(top)).right(px(right)).child(popout))
                 .with_priority(2)
                 .into_any_element(),
         )
