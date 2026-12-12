@@ -1936,8 +1936,6 @@ impl Root {
     /// The row of `unread_message`.
     fn unread_message_body(&self, message: &Message, cx: &mut Context<Self>) -> AnyElement {
         if message.kind == USER_JOIN {
-            let (before, after) = Self::join_line(message);
-            let arrow = self.images.get("inbox:join").cloned();
             return div()
                 .relative()
                 .mt(px(17.))
@@ -1949,38 +1947,9 @@ impl Root {
                         .left(px(28.))
                         .top(px(7.))
                         .size(px(16.))
-                        .children(arrow.map(|image| img(image).size(px(16.)))),
+                        .child(self.join_arrow()),
                 )
-                .child(
-                    div()
-                        .py(px(2.))
-                        .flex()
-                        .flex_wrap()
-                        .line_height(px(22.))
-                        .text_color(color("--channels-default"))
-                        .child(super::dm::spaced(&before))
-                        .child(self.system_username_in(
-                            format!("inbox-join-name-{}", message.id),
-                            self.stores
-                                .guild_of_channel(message.channel_id)
-                                .map(|guild| guild.id)
-                                .or(self.guild),
-                            &message.author,
-                            cx,
-                        ))
-                        .child(super::dm::spaced(&after))
-                        .child(
-                            div()
-                                .ml(px(4.))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-muted"))
-                                .child(super::header_time(
-                                    message.local_time(),
-                                    chrono::Local::now(),
-                                )),
-                        ),
-                )
+                .child(self.join_message_line(message, "inbox-join", cx))
                 .into_any_element();
         }
         self.inbox_message(message, cx)

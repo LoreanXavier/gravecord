@@ -4958,6 +4958,23 @@ impl Root {
                         .filter_map(Message::from_value)
                         .collect();
                     self.prefetch_pin_assets(&messages);
+                    // Search can surface a system message from a channel that
+                    // has never been opened. Fetch its icons without loading
+                    // the source channel's history or acknowledging it.
+                    for (key, url) in message_kinds::wanted(&messages) {
+                        self.request_image(key, url);
+                    }
+                    for message in messages.iter().filter(|m| m.kind == dm::USER_JOIN) {
+                        self.request_image("inbox:join".into(), dm::JOIN_ARROW.into());
+                        if self.welcome_cta_shown(message) {
+                            let me = self.stores.current_user.as_ref().map(|me| me.id);
+                            let (id, format) = dm::welcome_sticker(me, message.id);
+                            self.request_image(
+                                stickers::art_key(id),
+                                stickers::format_art_url(id, dc_state::stickers::Format::from_wire(format)),
+                            );
+                        }
+                    }
                 }
                 // Who reacted: their avatars.
                 if key.starts_with(reactions_modal::REACTORS_PREFIX) {
