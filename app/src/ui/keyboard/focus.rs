@@ -322,14 +322,15 @@ pub(super) fn side_composer_drawn(
 }
 
 /// Whether a one-shot `pending_composer_focus` request (channel switch or closing emoji insert) may move focus to
-/// the composer on the current frame. Modals and active inline edits still block it.
+/// the composer on the current frame. A picker or other popout opened in the same frame
+/// already owns focus, even though it does not count as a modal.
 pub(super) fn pending_composer_takes_focus(
     pending: bool,
-    modals: usize,
+    layers: usize,
     editing: bool,
     composer_drawn: bool,
 ) -> bool {
-    pending && modals == 0 && !editing && composer_drawn
+    pending && layers == 0 && !editing && composer_drawn
 }
 
 /// Where a field that just took focus gives it back: what had focus before it (the focus lock of module 315710
@@ -824,7 +825,7 @@ impl Root {
         if (composer_returns(before, now) && self.composer_reachable())
             || pending_composer_takes_focus(
                 pending_composer,
-                now.modals,
+                now.layers,
                 now.editing,
                 composer_drawn,
             )
@@ -840,7 +841,7 @@ impl Root {
                 if self.keys.picker_search.as_ref() == Some(handle)
                     && window.focused(cx).as_ref() == Some(handle))
         {
-            // The picker closed in the same frame as a full-window layer opened (Add Emoji opens the server settings): its
+            // The picker closed in the same frame as a full-window layer opened (for example Emoji Studio): its
             // search field is gone and the layer count did not change, so nothing gave focus back. A focus handle that is
             // not drawn receives no keys, so Escape would never reach the new layer; the window's own handle takes them.
             window.focus(&self.focus, cx);

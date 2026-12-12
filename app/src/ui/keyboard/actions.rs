@@ -332,7 +332,7 @@ impl Root {
         true
     }
 
-    fn guild_ids(&self) -> Vec<Id> {
+    pub(in crate::ui) fn guild_ids(&self) -> Vec<Id> {
         let mut ids = Vec::new();
         for id in self.stores.folders.flattened() {
             if self.stores.guild(id).is_some() && !ids.contains(&id) {
