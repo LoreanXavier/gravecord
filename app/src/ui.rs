@@ -1020,6 +1020,12 @@ fn estimate_message_height(
     base + reply + attachments + embeds + stickers + reactions
 }
 
+/// The Inbox edits an unsent scheduled message without affecting an edit in the chat behind it.
+enum EditBox<'a> {
+    Chat(&'a Message, Entity<Editor>),
+    Scheduled(&'a schedule_message::ScheduledEdit),
+}
+
 /// What the bar over a reply shows (module 448368 by the state of ReferencedMessageStore, module 9842).
 enum Reference {
     Loaded(Box<Message>),
@@ -13369,7 +13375,7 @@ impl Root {
         // its text and the colour at .1 (.3 on hover) behind it (332173); the enhanced styles draw the text in the
         // gradient (`roleColors` of the same module, gated by `X_` of 967144).
         let role_look = match span.kind {
-            Kind::Role(id) if self.role_names_colored() => self.current_guild().and_then(|guild| {
+            Kind::Role(id) if self.role_names_colored() => self.mention_guild().and_then(|guild| {
                 let info = guild.role_info.get(&id).filter(|info| info.color != 0)?;
                 Some((info.color, guild.role_colors_of(id)))
             }),
@@ -13438,7 +13444,7 @@ impl Root {
                         }
                     }
                     Kind::Role(id) if !deleted_role => {
-                        let role_img = self.current_guild().and_then(|guild| {
+                        let role_img = self.mention_guild().and_then(|guild| {
                             let picture = guild.role_icons.get(&id)?;
                             let shown =
                                 guild.features.iter().any(|feature| feature == "ROLE_ICONS")
@@ -15708,7 +15714,7 @@ impl Root {
                     // stay under it (module 891522 passes `childrenAccessories` whether or not the message is
                     // being edited).
                     (Some(editor), _) => div()
-                        .child(self.edit_box(message, editor, cx))
+                        .child(self.edit_box(EditBox::Chat(message, editor), cx))
                         .children(self.accessories(message, cx))
                         .children((!is_starter).then(|| self.reactions(message, cx)).flatten())
                         .into_any_element(),
@@ -16954,15 +16960,24 @@ impl Root {
         }
     }
 
-    fn edit_box(
-        &self,
-        message: &Message,
-        editor: Entity<Editor>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let show_attach = self.can_add_attachments_to(message);
-        let attach_ch = message.channel_id;
-        let attach_msg = message.id;
+    fn edit_box(&self, source: EditBox<'_>, cx: &mut Context<Self>) -> impl IntoElement {
+        let (editor, scroll, seen, attach, scheduled) = match source {
+            EditBox::Chat(message, editor) => (
+                editor,
+                self.edit_scroll.clone(),
+                self.edit_caret_seen.clone(),
+                self.can_add_attachments_to(message)
+                    .then_some((message.channel_id, message.id)),
+                None,
+            ),
+            EditBox::Scheduled(edit) => (
+                edit.field.clone(),
+                edit.scroll.clone(),
+                edit.caret_seen.clone(),
+                None,
+                Some(edit.id),
+            ),
+        };
         div()
             .flex()
             .flex_col()
@@ -16997,18 +17012,14 @@ impl Root {
                             .relative()
                             .max_h(px(composer_max_height(self.viewport.1)))
                             .overflow_y_scroll()
-                            .track_scroll(&self.edit_scroll)
+                            .track_scroll(&scroll)
                             .pl(px(15.))
-                            .pr(px(if show_attach { 92. } else { 56. }))
+                            .pr(px(if attach.is_some() { 92. } else { 56. }))
                             .py(px(17.))
                             .child(editor.clone())
-                            .child(caret_follow(
-                                editor.clone(),
-                                self.edit_scroll.clone(),
-                                self.edit_caret_seen.clone(),
-                            )),
+                            .child(caret_follow(editor.clone(), scroll, seen)),
                     )
-                    .when(show_attach, |this| {
+                    .when_some(attach, |this, (attach_ch, attach_msg)| {
                         this.child(
                             self.with_tip(
                                 "edit-add-attachments",
@@ -17087,15 +17098,31 @@ impl Root {
                     .child(
                         div()
                             .id("edit-cancel")
+                            .debug_selector(move || {
+                                if scheduled.is_some() {
+                                    "scheduled-edit-cancel".into()
+                                } else {
+                                    "edit-cancel".into()
+                                }
+                            })
                             .cursor_pointer()
                             .text_color(color("--text-link"))
                             .on_click({
                                 let root = self.weak.clone();
                                 move |_, _, cx| {
-                                    let _ = root.update(cx, |this, cx| {
-                                        this.editing = None;
-                                        cx.notify();
-                                    });
+                                    let _ =
+                                        root.update(cx, |this, cx| {
+                                            if let Some(id) = scheduled {
+                                                if this.schedule.edit.as_ref().is_some_and(|edit| {
+                                                    edit.id == id && !edit.saving
+                                                }) {
+                                                    this.schedule.edit = None;
+                                                }
+                                            } else {
+                                                this.editing = None;
+                                            }
+                                            cx.notify();
+                                        });
                                 }
                             })
                             .child(edit_hint(1)),
@@ -17104,6 +17131,13 @@ impl Root {
                     .child(
                         div()
                             .id("edit-save")
+                            .debug_selector(move || {
+                                if scheduled.is_some() {
+                                    "scheduled-edit-save".into()
+                                } else {
+                                    "edit-save".into()
+                                }
+                            })
                             .cursor_pointer()
                             .text_color(color("--text-link"))
                             .on_click({
