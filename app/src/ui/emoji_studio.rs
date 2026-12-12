@@ -5,6 +5,10 @@
 //! `emoji-studio` command). All image decoding, cropping, rotation, horizontal flipping and
 //! preview generation happen off the UI thread (`cx.background_executor().spawn`).
 
+mod animated_webp;
+mod raw_assets;
+#[cfg(all(test, feature = "capture"))]
+mod window_tests;
 use super::image_crop::output::{self, Cropped, Kind, Source};
 use super::server_emoji::{EMOJIS_PREFIX, sanitize_emoji_name};
 use super::{Root, color, icon};
@@ -12,11 +16,12 @@ use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use dc_state::{Guild, Id, permissions};
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FocusHandle, FontWeight, ImageFormat, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, SharedString,
-    Subscription, div, img, prelude::*, px,
+    AnyElement, Bounds, Context, Entity, FocusHandle, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, RenderImage, SharedString, Subscription,
+    div, img, prelude::*, px,
 };
 use image::{AnimationDecoder, DynamicImage, Frame, RgbaImage, imageops, imageops::FilterType};
+pub(super) use raw_assets::RawAssets;
 use serde_json::Value;
 use std::cell::Cell;
 use std::io::Cursor;
@@ -272,7 +277,9 @@ fn crop_transformed_frame(frame: &RgbaImage, transform: &Transform) -> RgbaImage
             *out_px = *transformed.get_pixel(sx as u32, sy as u32);
         }
     }
-    let target = MAX_EMOJI_DIM.min(src_w.max(src_h)).max(1);
+    // The output size is based on the source image, not the zoomed-in
+    // crop. Repeated zooming must not progressively shrink the upload.
+    let target = frame.width().max(frame.height()).clamp(1, MAX_EMOJI_DIM);
     if cut.width() == target && cut.height() == target {
         cut
     } else {
@@ -321,7 +328,11 @@ fn render_cropped(source: &Source, transform: &Transform) -> Result<CropResult, 
         let mime = match source.kind {
             Kind::Gif => "image/gif",
             Kind::AnimatedWebp => "image/webp",
-            Kind::Still => "image/png",
+            Kind::Still => match image::guess_format(&source.bytes) {
+                Ok(image::ImageFormat::Jpeg) => "image/jpeg",
+                Ok(image::ImageFormat::WebP) => "image/webp",
+                _ => "image/png",
+            },
         };
         return Ok(CropResult {
             cropped: Cropped {
@@ -377,7 +388,7 @@ fn render_cropped(source: &Source, transform: &Transform) -> Result<CropResult, 
             Ok(CropResult {
                 cropped: Cropped {
                     mime: "image/webp",
-                    bytes: source.bytes.clone(),
+                    bytes: animated_webp::crop(&source.bytes, transform)?,
                 },
                 preview_small: rgba_to_render_image(preview_rgba),
                 editor_image,
@@ -412,6 +423,8 @@ fn is_avif(bytes: &[u8]) -> bool {
 pub(crate) struct EmojiStudio {
     generation: u64,
     crop_generation: u64,
+    crop_pending: bool,
+    finish_after_crop: bool,
     /// The original is replaced only after the new image has been accepted.
     original: Option<Id>,
     pending_key: Option<String>,
@@ -442,15 +455,55 @@ pub(crate) struct EmojiStudio {
     /// Active zoom slider drag.
     slider_drag: bool,
     slider_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// Checkerboard tile SVG image for the left canvas.
-    checkerboard: Arc<gpui::Image>,
     focus: FocusHandle,
 }
 
-/// Dark/light subtle 16x16 SVG checkerboard pattern matching `checkerboard_LuYMto`.
-fn checkerboard_svg() -> Vec<u8> {
-    br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="8" height="8" fill="#ffffff" fill-opacity="0.04"/><rect x="8" y="8" width="8" height="8" fill="#ffffff" fill-opacity="0.04"/></svg>"##
-        .to_vec()
+/// Repeat the transparency grid in logical pixels (checkerboard_LuYMto).
+/// A single stretched tile grows to the size of the window and all but hides it.
+fn transparency_grid() -> impl IntoElement {
+    const CELL: f32 = 16.;
+    let tile = color("--background-mod-subtle");
+    div()
+        .absolute()
+        .inset_0()
+        .bg(color("--background-surface-high"))
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let cols = (f32::from(bounds.size.width) / CELL).ceil() as usize;
+                    let rows = (f32::from(bounds.size.height) / CELL).ceil() as usize;
+                    for y in 0..rows {
+                        for x in ((y % 2)..cols).step_by(2) {
+                            let origin = bounds.origin
+                                + gpui::point(px(x as f32 * CELL), px(y as f32 * CELL));
+                            window.paint_quad(gpui::fill(
+                                Bounds::new(origin, gpui::size(px(CELL), px(CELL))),
+                                tile,
+                            ));
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
+fn editor_edge_fade(top: bool) -> impl IntoElement {
+    let base = color("--background-base-lower");
+    let mut transparent = base;
+    transparent.a = 0.;
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .when(top, |edge| edge.top_0().h(px(80.)))
+        .when(!top, |edge| edge.bottom_0().h(px(88.)))
+        .bg(gpui::linear_gradient(
+            if top { 180. } else { 0. },
+            gpui::linear_color_stop(base, 0.),
+            gpui::linear_color_stop(transparent, 1.),
+        ))
 }
 
 /// Sanitizes an in-progress name edit as `z` of module 894399 does: whitespace becomes `_`, and
@@ -555,18 +608,40 @@ impl Root {
     }
 
     pub(super) fn edit_server_emoji(
-        &mut self, guild: Id, original: Id, name: String, animated: bool, cx: &mut Context<Self>,
+        &mut self,
+        guild: Id,
+        original: Id,
+        name: String,
+        animated: bool,
+        cx: &mut Context<Self>,
     ) {
+        if self.emoji_studio.is_some() {
+            return;
+        }
         let ext = if animated { "gif" } else { "png" };
-        let url = format!("https://cdn.discordapp.com/emojis/{original}.{ext}?size=4096&quality=lossless");
-        let task = cx.background_executor().spawn(async move {
-            crate::sounds::fetch_url_typed(&url, 8 * 1024 * 1024)
-        });
+        let filename = format!("{name}.{ext}");
+        if let Some(bytes) = self.emoji_originals.get(guild, original) {
+            self.open_existing_emoji(guild, original, filename, bytes, cx);
+            return;
+        }
+        // For an emoji uploaded elsewhere or no longer cached only the CDN
+        // image is available. It cannot reconstruct any previously cropped area.
+        let generation = self.emoji_studio_generation;
+        let url = format!(
+            "https://cdn.discordapp.com/emojis/{original}.{ext}?size=4096&quality=lossless"
+        );
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::sounds::fetch_url_typed(&url, 8 * 1024 * 1024) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.emoji_studio.is_some()
-                    || this.server_settings.as_ref().is_none_or(|open| open.guild != guild || open.emoji.is_none())
+                if this.emoji_studio_generation != generation
+                    || this.emoji_studio.is_some()
+                    || this
+                        .server_settings
+                        .as_ref()
+                        .is_none_or(|open| open.guild != guild || open.emoji.is_none())
                 {
                     return;
                 }
@@ -574,12 +649,24 @@ impl Root {
                     this.put_critical_toast("Could not load the original emoji.".to_owned(), cx);
                     return;
                 };
-                this.open_emoji_studio_bytes(Some(guild), format!("{name}.{ext}"), bytes, cx);
-                if let Some(studio) = &mut this.emoji_studio {
-                    studio.original = Some(original);
-                }
+                this.open_existing_emoji(guild, original, filename, bytes, cx);
             });
-        }).detach();
+        })
+        .detach();
+    }
+
+    fn open_existing_emoji(
+        &mut self,
+        guild: Id,
+        original: Id,
+        filename: String,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_emoji_studio_bytes(Some(guild), filename, bytes, cx);
+        if let Some(studio) = &mut self.emoji_studio {
+            studio.original = Some(original);
+        }
     }
 
     /// Opens Emoji Studio from raw image bytes (decodes and crops off the UI thread).
@@ -600,6 +687,8 @@ impl Root {
         let initial_name = initial_emoji_name(&file_name);
         let name_field = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_scrolling_single_line();
+            editor.set_max_utf16(32);
             editor.set_placeholder(dc_intl::t("U2JFHZ").to_owned());
             editor.set_text(&initial_name);
             editor
@@ -634,13 +723,11 @@ impl Root {
         self.emoji_studio_generation += 1;
         let generation = self.emoji_studio_generation;
         let non_editable_animated = is_avif(&bytes);
-        let checkerboard = Arc::new(gpui::Image::from_bytes(
-            ImageFormat::Svg,
-            checkerboard_svg(),
-        ));
         self.emoji_studio = Some(EmojiStudio {
             generation,
             crop_generation: 0,
+            crop_pending: false,
+            finish_after_crop: false,
             original: None,
             pending_key: None,
             selected_guild: default_guild,
@@ -660,7 +747,6 @@ impl Root {
             dragging: None,
             slider_drag: false,
             slider_bounds: Rc::new(Cell::new(None)),
-            checkerboard,
             focus: cx.focus_handle(),
         });
         // Pick first eligible guild if none was preselected.
@@ -706,7 +792,7 @@ impl Root {
 
     /// Re-crops the image and updates the reaction/jumbo previews off the UI thread.
     fn schedule_emoji_studio_crop(&mut self, cx: &mut Context<Self>) {
-        let Some(studio) = self.emoji_studio.as_mut() else {
+        let Some(studio) = self.emoji_studio.as_mut().filter(|s| !s.uploading) else {
             return;
         };
         let (Some(source), Some(transform)) = (studio.source.clone(), studio.transform.clone())
@@ -715,6 +801,11 @@ impl Root {
         };
         let generation = studio.generation;
         studio.crop_generation += 1;
+        // Never allow Finish to submit the last preview while another crop is
+        // rendering. The preview may stay visible until the new image is ready.
+        studio.cropped = None;
+        studio.crop_pending = true;
+        studio.error = None;
         let crop_generation = studio.crop_generation;
         let task = cx
             .background_executor()
@@ -728,6 +819,8 @@ impl Root {
                     }) else {
                         return;
                     };
+                    studio.crop_pending = false;
+                    let finish = std::mem::take(&mut studio.finish_after_crop);
                     match result {
                         Ok(res) => {
                             let too_big = res.cropped.bytes.len() > MAX_EMOJI_BYTES;
@@ -744,10 +837,25 @@ impl Root {
                             studio.error = Some(err);
                         }
                     }
+                    if finish && studio.error.is_none() {
+                        this.submit_emoji_studio(cx);
+                    }
                     cx.notify();
                 });
         })
         .detach();
+    }
+
+    fn end_emoji_studio_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = self.emoji_studio.as_mut() else {
+            return;
+        };
+        let changed = studio.dragging.take().is_some() || studio.slider_drag;
+        studio.slider_drag = false;
+        if changed {
+            self.schedule_emoji_studio_crop(cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn close_emoji_studio(&mut self, cx: &mut Context<Self>) {
@@ -775,7 +883,12 @@ impl Root {
         let Some(studio) = self.emoji_studio.as_mut() else {
             return;
         };
-        if studio.uploading {
+        if studio.uploading || studio.name.len() < 2 {
+            return;
+        }
+        if studio.crop_pending {
+            studio.finish_after_crop = true;
+            cx.notify();
             return;
         }
         let Some(guild) = studio.selected_guild else {
@@ -788,10 +901,12 @@ impl Root {
             cx.notify();
             return;
         };
-        let name = sanitize_emoji_name(&studio.name);
-        if name.chars().count() < 2 {
+        if cropped.bytes.len() > MAX_EMOJI_BYTES {
+            studio.error = Some(StudioError::TooBig);
+            cx.notify();
             return;
         }
+        let name = sanitize_emoji_name(&studio.name);
         let data_uri = cropped.data_uri();
         let key = format!("{STUDIO_UPLOAD_PREFIX}{guild}:{}:{name}", studio.generation);
         studio.pending_key = Some(key.clone());
@@ -815,14 +930,31 @@ impl Root {
             return;
         };
         let answer = self.fetched.remove(key).unwrap_or(Value::Null);
-        if self.emoji_studio.as_ref().is_none_or(|s| s.pending_key.as_deref() != Some(key)) {
+        if self
+            .emoji_studio
+            .as_ref()
+            .is_none_or(|s| s.pending_key.as_deref() != Some(key))
+        {
             return;
         }
         let Some((guild_str, suffix)) = rest.split_once(':') else {
             return;
         };
-        let Some((generation, fallback_name)) = suffix.split_once(':') else { return };
+        let Some((generation, fallback_name)) = suffix.split_once(':') else {
+            return;
+        };
         let guild_id = guild_str.parse::<Id>().ok();
+        // A new upload (including an edit) has a new id. Cache the input
+        // bytes, not the resized POST body. Never rebind an old id on failure.
+        if let Some(guild) = guild_id
+            && !fallback_name.starts_with("replace:")
+            && let Some(id) = uploaded_id(&answer)
+            && let Some(studio) = self.emoji_studio.as_ref()
+            && studio.original != Some(id)
+            && let Some(source) = &studio.source
+        {
+            self.emoji_originals.insert(guild, id, source.bytes.clone());
+        }
         if let Some(guild) = guild_id
             && let Some(studio) = self.emoji_studio.as_mut()
             && let Some(original) = studio.original
@@ -834,6 +966,7 @@ impl Root {
                     self.put_critical_toast("New emoji uploaded, but the original could not be replaced. Check both entries.".to_owned(), cx);
                     return;
                 }
+                self.emoji_originals.remove(guild, original);
                 self.emoji_studio = None;
                 self.request_emojis(guild);
                 self.put_app_toast(format!("Updated :{name}:"), true, cx);
@@ -843,10 +976,14 @@ impl Root {
                 let Some(new_id) = replacement_id(original, &answer) else {
                     self.emoji_studio = None;
                     self.request_emojis(guild);
-                    self.put_critical_toast("Could not verify the new emoji. The original was kept.".to_owned(), cx);
+                    self.put_critical_toast(
+                        "Could not verify the new emoji. The original was kept.".to_owned(),
+                        cx,
+                    );
                     return;
                 };
-                let next = format!("{STUDIO_UPLOAD_PREFIX}{guild}:{generation}:replace:{fallback_name}");
+                let next =
+                    format!("{STUDIO_UPLOAD_PREFIX}{guild}:{generation}:replace:{fallback_name}");
                 studio.pending_key = Some(next.clone());
                 let _ = self.requests.send(Request::Rest {
                     key: Some(next),
@@ -967,7 +1104,11 @@ impl Root {
         };
 
         let eligible_guilds = self.emoji_studio_guilds();
-        let guild_error = if eligible_guilds.is_empty() {
+        // On edit the guild selector is absent (894399). Its slot count
+        // can be stale and must not silently disable Finish for existing emoji.
+        let guild_error = if studio.original.is_some() {
+            None
+        } else if eligible_guilds.is_empty() {
             Some(StudioError::NoPermissions)
         } else if let Some(sel) = studio.selected_guild {
             eligible_guilds
@@ -1032,31 +1173,18 @@ impl Root {
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        let needs_recrop = if let Some(studio) = this.emoji_studio.as_mut() {
-                            let changed = studio.dragging.is_some() || studio.slider_drag;
-                            studio.dragging = None;
-                            studio.slider_drag = false;
-                            changed
-                        } else {
-                            false
-                        };
-                        if needs_recrop {
-                            this.schedule_emoji_studio_crop(cx);
-                            cx.notify();
-                        }
+                    cx.listener(|this, _, _, cx| {
+                        this.end_emoji_studio_drag(cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.end_emoji_studio_drag(cx);
                     }),
                 );
 
-            // Subtle checkerboard backdrop layer.
-            canvas = canvas.child(
-                div().absolute().inset_0().bg(gpui::rgba(0x00000022)).child(
-                    img(studio.checkerboard.clone())
-                        .w_full()
-                        .h_full()
-                        .opacity(0.35),
-                ),
-            );
+            canvas = canvas.child(transparency_grid());
 
             // Editing container (288x288 center crop frame + positioned image).
             let crop_box = {
@@ -1075,6 +1203,7 @@ impl Root {
                     container = container.child(
                         div()
                             .id("emoji-studio-image")
+                            .debug_selector(|| "emoji-studio-image".to_owned())
                             .absolute()
                             .left(px(left as f32))
                             .top(px(top as f32))
@@ -1110,7 +1239,8 @@ impl Root {
                 // Crop overlay border (`overlay_wNVtHP`: 2px solid white + 4 outer dim curtains leaving the 288x288
                 // crop square at full brightness) + pan hint (`oBPhdN`).
                 if !non_editable && transform.is_some() {
-                    let curtain = gpui::hsla(0., 0., 0., if is_dragging { 0.4 } else { 0.68 });
+                    let mut curtain = color("--background-base-lowest");
+                    curtain.a *= if is_dragging { 0.4 } else { 0.7 };
                     let side = EDITOR_SIZE as f32;
                     container = container
                         // Top curtain
@@ -1173,7 +1303,7 @@ impl Root {
                                 .w(px(side + 160.))
                                 .flex()
                                 .justify_center()
-                                .opacity(0.6)
+                                .opacity(0.4)
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(color("--text-strong"))
@@ -1184,7 +1314,10 @@ impl Root {
                 container
             };
 
-            canvas = canvas.child(crop_box);
+            canvas = canvas
+                .child(crop_box)
+                .child(editor_edge_fade(true))
+                .child(editor_edge_fade(false));
 
             // Top title bar (`titleBar_LuYMto`: 40px high, top 20px, centered).
             canvas = canvas.child(
@@ -1364,7 +1497,7 @@ impl Root {
                         if let Some(studio) = this.emoji_studio.as_mut()
                             && let Some(t) = studio.transform.as_mut()
                         {
-                            t.set_zoom(t.zoom - ZOOM_STEP * 4.);
+                            t.set_zoom(t.zoom - ZOOM_STEP);
                         }
                         this.schedule_emoji_studio_crop(cx);
                         cx.notify();
@@ -1382,7 +1515,7 @@ impl Root {
                         if let Some(studio) = this.emoji_studio.as_mut()
                             && let Some(t) = studio.transform.as_mut()
                         {
-                            t.set_zoom(t.zoom + ZOOM_STEP * 4.);
+                            t.set_zoom(t.zoom + ZOOM_STEP);
                         }
                         this.schedule_emoji_studio_crop(cx);
                         cx.notify();
@@ -1397,6 +1530,7 @@ impl Root {
                 // Interactive zoom slider (`1.0 .. 4.0`).
                 let slider_track = div()
                     .id("emoji-studio-zoom-slider")
+                    .debug_selector(|| "emoji-studio-zoom-slider".to_owned())
                     .relative()
                     .flex_1()
                     .h(px(24.))
@@ -1594,6 +1728,7 @@ impl Root {
                         div()
                             .flex_1()
                             .min_w(px(0.))
+                            .overflow_hidden()
                             .child(studio.name_field.clone()),
                     )
                     .when(!studio.name.is_empty(), |d| {
@@ -1786,7 +1921,8 @@ impl Root {
         });
 
         let can_finish = !studio.uploading
-            && studio.cropped.is_some()
+            && !studio.finish_after_crop
+            && (studio.cropped.is_some() || studio.crop_pending)
             && studio.selected_guild.is_some()
             && studio.name.chars().count() >= 2
             && guild_error.is_none()
@@ -1834,6 +1970,7 @@ impl Root {
                     .child(
                         div()
                             .id("emoji-studio-finish")
+                            .debug_selector(|| "emoji-studio-finish".to_owned())
                             .h(px(40.))
                             .w_full()
                             .rounded(px(8.))
@@ -1859,38 +1996,40 @@ impl Root {
 
         // Backdrop + modal container (`modalRoot_emg1jO`).
         Some(
-            gpui::deferred(div()
-                .id("emoji-studio-backdrop")
-                .occlude()
-                .track_focus(&studio.focus)
-                .absolute()
-                .inset_0()
-                .bg(gpui::rgba(0x000000b3))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.close_emoji_studio(cx)),
-                )
-                .child(
-                    div()
-                        .id("emoji-studio-modal")
-                        .w(px(modal_w))
-                        .h(px(modal_h))
-                        .rounded(px(12.))
-                        .overflow_hidden()
-                        .bg(color("--background-surface-high"))
-                        .border_1()
-                        .border_color(color("--border-subtle"))
-                        .shadow_2xl()
-                        .flex()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(editor_canvas)
-                        .child(aside),
-                ))
-                .with_priority(95)
-                .into_any_element(),
+            gpui::deferred(
+                div()
+                    .id("emoji-studio-backdrop")
+                    .occlude()
+                    .track_focus(&studio.focus)
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui::rgba(0x000000b3))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.close_emoji_studio(cx)),
+                    )
+                    .child(
+                        div()
+                            .id("emoji-studio-modal")
+                            .w(px(modal_w))
+                            .h(px(modal_h))
+                            .rounded(px(12.))
+                            .overflow_hidden()
+                            .bg(color("--background-surface-high"))
+                            .border_1()
+                            .border_color(color("--border-subtle"))
+                            .shadow_2xl()
+                            .flex()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(editor_canvas)
+                            .child(aside),
+                    ),
+            )
+            .with_priority(95)
+            .into_any_element(),
         )
     }
 }
@@ -1908,9 +2047,14 @@ impl Root {
     }
 }
 
+pub(super) fn uploaded_id(answer: &Value) -> Option<Id> {
+    let (ok, body) = super::unwrap_rest_response(answer);
+    let id = body["id"].as_str()?.parse::<Id>().ok()?;
+    (ok && answer["ok"] == true && id != 0).then_some(id)
+}
+
 fn replacement_id(original: Id, answer: &Value) -> Option<Id> {
-    let id = answer["body"]["id"].as_str()?.parse::<Id>().ok()?;
-    (answer["ok"] == true && id != 0 && id != original).then_some(id)
+    uploaded_id(answer).filter(|id| *id != original)
 }
 
 #[cfg(test)]
@@ -1920,9 +2064,18 @@ mod tests {
 
     #[test]
     fn replace_only_after_a_distinct_upload_succeeds() {
-        assert_eq!(replacement_id(1, &json!({"ok": true, "body":{"id":"2"}})), Some(2));
-        assert_eq!(replacement_id(1, &json!({"ok": false, "body":{"id":"2"}})), None);
-        assert_eq!(replacement_id(1, &json!({"ok": true, "body":{"id":"1"}})), None);
+        assert_eq!(
+            replacement_id(1, &json!({"ok": true, "body":{"id":"2"}})),
+            Some(2)
+        );
+        assert_eq!(
+            replacement_id(1, &json!({"ok": false, "body":{"id":"2"}})),
+            None
+        );
+        assert_eq!(
+            replacement_id(1, &json!({"ok": true, "body":{"id":"1"}})),
+            None
+        );
         assert_eq!(replacement_id(1, &json!({"ok": true})), None);
     }
 
@@ -2000,6 +2153,16 @@ mod tests {
             assert!(!err.message().is_empty(), "{err:?} message empty");
         }
         assert!(StudioError::TooBig.message().contains("256"));
+    }
+
+    #[test]
+    fn zoom_does_not_reduce_output_dimensions_or_erase_transparency() {
+        let frame = RgbaImage::new(128, 128);
+        let mut transform = Transform::new(128., 128., false);
+        transform.set_zoom(4.);
+        let out = crop_transformed_frame(&frame, &transform);
+        assert_eq!(out.dimensions(), (128, 128));
+        assert!(out.pixels().all(|p| p.0[3] == 0));
     }
 
     #[test]

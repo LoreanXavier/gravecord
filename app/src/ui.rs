@@ -1197,6 +1197,7 @@ pub struct Root {
     /// Emoji Studio modal (module 894399, `emoji_studio`).
     emoji_studio: Option<emoji_studio::EmojiStudio>,
     emoji_studio_generation: u64,
+    emoji_originals: emoji_studio::RawAssets,
     /// Forum Channels example/onboarding modal (module 774538, `forum_demo`).
     forum_demo: Option<forum_demo::ForumDemo>,
     /// Role Connection Verification modal (module 488358, `role_connection_verify`).
@@ -2167,6 +2168,7 @@ impl Root {
             image_crop: Default::default(),
             emoji_studio: None,
             emoji_studio_generation: 0,
+            emoji_originals: Default::default(),
             forum_demo: None,
             role_verify: None,
             safety_tools: None,
