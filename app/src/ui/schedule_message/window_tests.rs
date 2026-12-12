@@ -210,3 +210,68 @@ fn inbox_places_the_reply_above_the_avatar_and_uses_the_source_role_color() {
         });
     });
 }
+
+#[test]
+fn role_click_uses_the_message_guild_and_only_jump_leaves_the_inbox() {
+    window_test(|app| {
+        let (root, mut queue, cx) = fixture(app);
+        root.update(cx, |root, cx| {
+            let message = json!({
+                "id":"10", "channel_id":"7", "content":"<@&23> please check this",
+                "timestamp":SEND_AT, "author":{"id":"2","username":"someone"}
+            });
+            root.fetched
+                .insert(MENTIONS_KEY.to_owned(), json!([message]));
+            root.inbox = Some(InboxTab::Mentions);
+            assert!(root.current_guild().is_none());
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let body = cx.debug_bounds("inbox-message-body").unwrap();
+        let click_text = |cx: &mut VisualTestContext, left| {
+            let point = gpui::point(body.left() + gpui::px(left), body.center().y);
+            cx.simulate_click(point, Default::default());
+            cx.run_until_parked();
+        };
+        click_text(cx, 125.);
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.inbox, Some(InboxTab::Mentions));
+            assert!(root.role_popout.is_none());
+            assert!(root.current_guild().is_none());
+        });
+
+        click_text(cx, 22.);
+        assert!(cx.debug_bounds("role-popout-card").is_some());
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.inbox, Some(InboxTab::Mentions));
+            assert!(root.role_popout.is_some());
+            assert!(root.current_guild().is_none());
+        });
+        let mut routes = Vec::new();
+        while let Some(request) = queue.try_recv() {
+            if let Request::Fetch { route, .. } = request {
+                routes.push(route);
+            }
+        }
+        assert!(
+            routes
+                .iter()
+                .any(|route| route == "/guilds/5/roles/23/member-ids")
+        );
+        assert!(
+            routes
+                .iter()
+                .any(|route| route == "/guilds/5/roles/member-counts")
+        );
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.inbox, Some(InboxTab::Mentions));
+            assert!(root.role_popout.is_none());
+        });
+        click(cx, "inbox_jump");
+        assert!(root.read_with(cx, |root, _| root.inbox.is_none()));
+    });
+}

@@ -14,6 +14,14 @@ use gpui::{
 use serde_json::Value;
 
 const WIDTH: f32 = 560.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MessageRow {
+    Inbox,
+    Scheduled,
+    Plugin,
+}
+
 /// `upsellImage_jMz1Ee` and `upsellImage_XzStbz`, and the demo message's Wumpus.
 const BOOKMARKS_PICTURE: &str = "https://cdn.discordapp.com/assets/content/bd0327359da757ec3765798e53afa43e172da33e2255bf985c3667f9ff57c8cb.svg";
 const SCHEDULED_PICTURE: &str = "https://cdn.discordapp.com/assets/content/c5582c3bbb97001b8a0f4686a09a93c734eef416f3d0e3c83eba4b6e8bbee2c2.svg";
@@ -1018,13 +1026,14 @@ impl Root {
         let body = (!message.content.is_empty() && !self.hides_inline_media_content(message))
             .then(|| self.content_in(message, cx));
         let content = div()
+            .debug_selector(|| "inbox-message-body".to_owned())
             .children(body)
             .children(self.forwarded_block(message, cx))
             .children(self.accessories(message, cx));
         self.block_offset_override.set(offset);
         self.media_width_override.set(width);
         self.inbox_message_channel.set(channel);
-        self.inbox_message_row(message, preview, content, false, cx)
+        self.inbox_message_row(message, preview, content, MessageRow::Inbox, cx)
     }
 
     /// The same, with the content drawn by the caller.
@@ -1034,17 +1043,17 @@ impl Root {
         content: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.inbox_message_row(message, None, content, false, cx)
+        self.inbox_message_row(message, None, content, MessageRow::Plugin, cx)
     }
 
-    /// A reply occupies its own line above the author and avatar. A scheduled
-    /// message has no destination message to jump to yet.
+    /// The Inbox has a separate Jump button. Keep the whole-row shortcut
+    /// only in plugin views, so clicking a role or selecting text stays here.
     fn inbox_message_row(
         &self,
         message: &Message,
         reply: Option<AnyElement>,
         content: impl IntoElement,
-        scheduled: bool,
+        row_kind: MessageRow,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let guild = self
@@ -1057,7 +1066,7 @@ impl Root {
             .get(&avatar_key)
             .or_else(|| self.images.get(&avatar_source(&message.author).0))
             .cloned();
-        let time = if scheduled {
+        let time = if row_kind == MessageRow::Scheduled {
             super::header_time(message.local_time(), chrono::Local::now())
         } else {
             super::settings::prefs::clock(&message.local_time())
@@ -1071,7 +1080,7 @@ impl Root {
             .pr(px(16.))
             .py(px(2.))
             .min_h(px(48. + offset))
-            .when(!scheduled, |row| {
+            .when(row_kind == MessageRow::Plugin, |row| {
                 let jump = message.clone();
                 row.cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1147,6 +1156,7 @@ impl Root {
     ) -> AnyElement {
         div()
             .id(SharedString::from(id))
+            .debug_selector(move || name.to_owned())
             .size(px(32.))
             .rounded(px(8.))
             .border_1()
@@ -1669,7 +1679,7 @@ impl Root {
                 .into_any_element()
         };
         let body = if let Some(message) = preview.as_ref() {
-            self.inbox_message_row(message, None, content, true, cx)
+            self.inbox_message_row(message, None, content, MessageRow::Scheduled, cx)
         } else {
             div().p(px(12.)).child(content).into_any_element()
         };

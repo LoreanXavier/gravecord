@@ -13931,6 +13931,9 @@ impl Root {
         {
             let root = self.weak.clone();
             let games_click = game_mentions.clone();
+            // The Inbox restores its temporary channel as soon as rendering
+            // ends. Capture the role's server here, before the actual click.
+            let role_guild = self.mention_guild().map(|guild| guild.id);
             element = element.on_piece_click_at(move |piece, bounds, _, cx| {
                 if let Some(Some(kind)) = emoji.get(piece).cloned() {
                     let _ = root.update(cx, |this, cx| this.open_emoji_popout(kind, bounds, cx));
@@ -13939,7 +13942,9 @@ impl Root {
                 } else if let Some(Some(role)) = role_mentions.get(piece).copied() {
                     let _ = root.update(cx, |this, cx| {
                         this.close_emoji_popout(cx);
-                        this.open_role_popout(role, bounds, cx)
+                        if let Some(guild) = role_guild {
+                            this.open_role_popout_in(guild, role, bounds, cx);
+                        }
                     });
                 } else if let Some(Some(game_id)) = games_click.get(piece).copied() {
                     let _ = root.update(cx, |this, cx| {
@@ -19930,7 +19935,11 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if event.keystroke.key == "escape" && this.inbox.is_some() {
+                if event.keystroke.key == "escape"
+                    && this.inbox.is_some()
+                    && this.role_popout.is_none()
+                    && this.profile.is_none()
+                {
                     if this.schedule.edit.take().is_none() {
                         this.inbox = None;
                     }
