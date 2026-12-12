@@ -3,9 +3,9 @@
 //! at the row's right. An activity shows instead when the last message is over an hour old. Not part of the pinned
 //! client.
 //!
-//! Previews read the newest message held locally or fetched on demand (`GET /channels/{id}/messages?limit=1` in batches
-//! of 5 spaced by 3000 ms for up to the 25 newest sorted DMs currently visible on screen, without marking `ChannelWindow`
-//! ready so full history still loads when a DM is opened).
+//! Live DMs update independently of the chat history window. Missing previews are fetched on demand
+//! (`GET /channels/{id}/messages?limit=1`) in batches of five spaced by three seconds for up to 25 visible
+//! DMs. The preview does not mark `ChannelWindow` ready, so opening a DM still loads the full history.
 
 use super::super::{Root, color, icon};
 use crate::plugins::State;
@@ -206,7 +206,10 @@ pub(in crate::ui) enum Peek {
 struct PeekFetchState {
     account: Option<Id>,
     previews: HashMap<Id, Message>,
-    attempted: HashSet<Id>,
+    // Channel -> newest known id at the last attempt. A newer tip without its body
+    // is eligible again, with the same request cap and batch cooldown.
+    attempted: HashMap<Id, Id>,
+    invalidated: HashSet<Id>,
     in_flight: HashSet<Id>,
     requests_sent: usize,
     cooldown_until: Option<Instant>,
@@ -220,6 +223,7 @@ impl PeekFetchState {
         self.account = None;
         self.previews.clear();
         self.attempted.clear();
+        self.invalidated.clear();
         self.in_flight.clear();
         self.requests_sent = 0;
         self.cooldown_until = None;
@@ -246,7 +250,33 @@ impl PeekFetchState {
         true
     }
 
-    fn next_batch(&mut self, candidates: &[Id], now: Instant) -> Vec<Id> {
+    fn cache_newest(&mut self, message: Message) -> bool {
+        let channel = message.channel_id;
+        if self
+            .previews
+            .get(&channel)
+            .is_some_and(|old| old.id >= message.id)
+        {
+            return false;
+        }
+        if self.previews.len() >= MAX_CHANNELS
+            && !self.previews.contains_key(&channel)
+            && let Some((&oldest, _)) = self.previews.iter().min_by_key(|(_, message)| message.id)
+        {
+            self.previews.remove(&oldest);
+        }
+        self.previews.insert(channel, message);
+        true
+    }
+
+    fn forget_preview(&mut self, channel: Id) {
+        self.previews.remove(&channel);
+        if self.in_flight.contains(&channel) {
+            self.invalidated.insert(channel);
+        }
+    }
+
+    fn next_batch(&mut self, candidates: &[Id], now: Instant, latest: &HashMap<Id, Id>) -> Vec<Id> {
         if !self.in_flight.is_empty() || self.requests_sent >= MAX_CHANNELS {
             return Vec::new();
         }
@@ -263,7 +293,8 @@ impl PeekFetchState {
             if batch.len() >= budget {
                 break;
             }
-            if self.attempted.insert(channel) {
+            let tip = latest.get(&channel).copied().unwrap_or_default();
+            if self.attempted.insert(channel, tip) != Some(tip) {
                 self.in_flight.insert(channel);
                 self.requests_sent += 1;
                 batch.push(channel);
@@ -279,15 +310,18 @@ impl PeekFetchState {
         enabled: bool,
         now: Instant,
     ) -> (bool, Option<Duration>) {
-        self.in_flight.remove(&channel);
+        if !self.in_flight.remove(&channel) {
+            return (false, None);
+        }
+        let invalidated = self.invalidated.remove(&channel);
         let mut updated = false;
         if enabled {
             if let Some(items) = body.as_array() {
-                if let Some(message) = items.first().and_then(Message::from_value) {
-                    let mut message = message;
+                if !invalidated
+                    && let Some(mut message) = items.first().and_then(Message::from_value)
+                {
                     message.channel_id = channel;
-                    self.previews.insert(channel, message);
-                    updated = true;
+                    updated = self.cache_newest(message);
                 }
             } else if body["fetch_failed"] == true && body["status"].as_u64() == Some(429) {
                 let secs = body["body"]["retry_after"]
@@ -358,13 +392,14 @@ impl Root {
             .messages
             .get(&channel)
             .and_then(|list| list.last());
-        let cached = FETCH_STATE.with(|cell| cell.borrow().previews.get(&channel).cloned());
-        match (stored, cached) {
-            (Some(store), Some(preview)) if preview.id > store.id => Some(Cow::Owned(preview)),
-            (Some(store), _) => Some(Cow::Borrowed(store)),
-            (None, Some(preview)) => Some(Cow::Owned(preview)),
-            (None, None) => None,
-        }
+        let cached = FETCH_STATE.with(|cell| {
+            let state = cell.borrow();
+            let preview = state.previews.get(&channel)?;
+            stored
+                .is_none_or(|message| preview.id > message.id)
+                .then(|| preview.clone())
+        });
+        cached.map(Cow::Owned).or_else(|| stored.map(Cow::Borrowed))
     }
 
     fn preview_candidates_from_visible(&self, visible: &[Id], hide_muted: bool) -> Vec<Id> {
@@ -382,7 +417,28 @@ impl Root {
             if hide_muted && self.peek_muted(id) {
                 continue;
             }
-            if self.last_message(id).is_some() {
+            let latest = self
+                .stores
+                .read_states
+                .latest
+                .get(&id)
+                .copied()
+                .unwrap_or_default();
+            // Eligibility needs only an id, even for a preview with several attachments.
+            let current = self
+                .stores
+                .messages
+                .get(&id)
+                .and_then(|list| list.last())
+                .is_some_and(|message| message.id >= latest)
+                || FETCH_STATE.with(|state| {
+                    state
+                        .borrow()
+                        .previews
+                        .get(&id)
+                        .is_some_and(|message| message.id >= latest)
+                });
+            if current {
                 continue;
             }
             out.push(id);
@@ -578,20 +634,20 @@ impl Root {
             return;
         }
         let now = Instant::now();
-        let (batch, wait) = FETCH_STATE.with(|cell| {
+        let (batch, wait, session) = FETCH_STATE.with(|cell| {
             let mut st = cell.borrow_mut();
-            let batch = st.next_batch(&candidates, now);
+            let batch = st.next_batch(&candidates, now, &self.stores.read_states.latest);
             let wait =
                 if batch.is_empty() && st.in_flight.is_empty() && st.requests_sent < MAX_CHANNELS {
                     st.wait_remaining(now)
                 } else {
                     None
                 };
-            (batch, wait)
+            (batch, wait, st.timer_gen)
         });
         for channel in batch {
             let _ = self.requests.send(crate::net::Request::Fetch {
-                key: format!("{FETCH_KEY_PREFIX}{channel}"),
+                key: format!("{FETCH_KEY_PREFIX}{session}:{channel}"),
                 route: format!("/channels/{channel}/messages?limit=1"),
             });
         }
@@ -609,13 +665,20 @@ impl Root {
         let Some(rest) = key.strip_prefix(FETCH_KEY_PREFIX) else {
             return false;
         };
-        let Ok(channel) = rest.parse::<Id>() else {
+        let Some((session, channel)) = rest.split_once(':').and_then(|(session, channel)| {
+            Some((session.parse::<u64>().ok()?, channel.parse::<Id>().ok()?))
+        }) else {
             return true;
         };
         let enabled = !crate::plugins::bypassed() && crate::plugins::with(hide_muted_in).is_some();
         let now = Instant::now();
         let (updated, wait, can_continue) = FETCH_STATE.with(|cell| {
             let mut st = cell.borrow_mut();
+            if st.timer_gen != session
+                || st.account != self.stores.current_user.as_ref().map(|u| u.id)
+            {
+                return (false, None, false);
+            }
             let (updated, wait) = st.finish_fetch(channel, body, enabled, now);
             let can_continue = st.in_flight.is_empty() && st.requests_sent < MAX_CHANNELS;
             (updated, wait, can_continue)
@@ -634,15 +697,91 @@ impl Root {
     }
 
     pub(in crate::ui) fn message_peek_on_messages_loaded(&self, channel: Id) {
-        if !self.stores.window(channel).has_more_after {
-            FETCH_STATE.with(|cell| {
-                cell.borrow_mut().previews.remove(&channel);
-            });
-        }
+        let Some(latest) = self
+            .stores
+            .messages
+            .get(&channel)
+            .and_then(|messages| messages.last())
+        else {
+            return;
+        };
+        FETCH_STATE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            if state.account.is_some()
+                && state.account == self.stores.current_user.as_ref().map(|u| u.id)
+                && self
+                    .stores
+                    .private_channels
+                    .iter()
+                    .any(|dm| dm.id == channel)
+                && state
+                    .previews
+                    .get(&channel)
+                    .is_none_or(|cached| cached.id < latest.id)
+            {
+                state.cache_newest(latest.clone());
+            }
+        });
     }
 
     pub(in crate::ui) fn message_peek_dispatch(&self, name: &str, data: &Value) {
         match name {
+            // A fresh READY can follow a reconnect to the same account. Outstanding
+            // one-message requests from before that READY no longer own the preview.
+            "READY" => FETCH_STATE.with(|state| state.borrow_mut().clear()),
+            "CHANNEL_DELETE" if data["guild_id"].is_null() => {
+                if let Some(channel) = data["id"].as_str().and_then(|s| s.parse().ok()) {
+                    FETCH_STATE.with(|state| state.borrow_mut().forget_preview(channel));
+                }
+            }
+            "MESSAGE_CREATE" if data["guild_id"].is_null() => {
+                let Some(channel) = data["channel_id"]
+                    .as_str()
+                    .and_then(|s| s.parse::<Id>().ok())
+                else {
+                    return;
+                };
+                let Some(id) = data["id"].as_str().and_then(|s| s.parse::<Id>().ok()) else {
+                    return;
+                };
+                let Some(account) = self.stores.current_user.as_ref().map(|u| u.id) else {
+                    return;
+                };
+                if !self
+                    .stores
+                    .private_channels
+                    .iter()
+                    .any(|dm| dm.id == channel)
+                {
+                    return;
+                }
+                FETCH_STATE.with(|cell| {
+                    let mut state = cell.borrow_mut();
+                    if state.account != Some(account)
+                        && !state.sync_session(Some(account), crate::plugins::on(ID))
+                    {
+                        return;
+                    }
+                    // MESSAGE_CREATE has already reached the stores. A detached history
+                    // deliberately skipped the message, so read its gateway payload in
+                    // that case. No history load, navigation or read acknowledgement.
+                    let tail = self
+                        .stores
+                        .messages
+                        .get(&channel)
+                        .and_then(|list| list.last());
+                    if tail.is_some_and(|last| last.id > id) {
+                        return;
+                    }
+                    if let Some(message) = tail
+                        .filter(|last| last.id == id)
+                        .cloned()
+                        .or_else(|| Message::from_value(data))
+                    {
+                        state.cache_newest(message);
+                    }
+                });
+            }
             "MESSAGE_UPDATE" => {
                 let (Some(channel), Some(message)) = (
                     data["channel_id"]
@@ -672,7 +811,7 @@ impl Root {
                 FETCH_STATE.with(|cell| {
                     let mut st = cell.borrow_mut();
                     if st.previews.get(&channel).is_some_and(|p| p.id == message) {
-                        st.previews.remove(&channel);
+                        st.forget_preview(channel);
                     }
                 });
             }
@@ -699,7 +838,7 @@ impl Root {
                         .get(&channel)
                         .is_some_and(|p| ids.contains(&p.id))
                     {
-                        st.previews.remove(&channel);
+                        st.forget_preview(channel);
                     }
                 });
             }
@@ -1219,11 +1358,14 @@ mod tests {
         let start = Instant::now();
         let candidates: Vec<Id> = (100..112).collect();
 
-        let b1 = st.next_batch(&candidates, start);
+        let b1 = st.next_batch(&candidates, start, &HashMap::new());
         assert_eq!(b1, vec![100, 101, 102, 103, 104]);
         assert_eq!(st.requests_sent, 5);
         // No second batch while the first batch is still in flight.
-        assert!(st.next_batch(&candidates, start).is_empty());
+        assert!(
+            st.next_batch(&candidates, start, &HashMap::new())
+                .is_empty()
+        );
 
         for (idx, ch) in b1.iter().enumerate() {
             let body = if idx == 4 {
@@ -1254,11 +1396,19 @@ mod tests {
 
         // Still blocked at +3100ms because 429 retry_after was 5.0s after settle.
         assert!(
-            st.next_batch(&candidates, start + Duration::from_millis(3100))
-                .is_empty()
+            st.next_batch(
+                &candidates,
+                start + Duration::from_millis(3100),
+                &HashMap::new()
+            )
+            .is_empty()
         );
         // After 5s backoff expires, next batch starts with channels 105..110 (capped at 5).
-        let b2 = st.next_batch(&candidates, start + Duration::from_millis(5200));
+        let b2 = st.next_batch(
+            &candidates,
+            start + Duration::from_millis(5200),
+            &HashMap::new(),
+        );
         assert_eq!(b2, vec![105, 106, 107, 108, 109]);
 
         // Clearing on plugin disable drops cached previews and counters.
@@ -1294,7 +1444,7 @@ mod tests {
         let now = Instant::now();
         for step in 0..5 {
             let t = now + Duration::from_secs(step * 4);
-            let batch = st.next_batch(&thirty, t);
+            let batch = st.next_batch(&thirty, t, &HashMap::new());
             assert!(!batch.is_empty());
             assert!(batch.len() <= BATCH_SIZE);
             for ch in batch {
@@ -1303,7 +1453,7 @@ mod tests {
         }
         assert_eq!(st.requests_sent, 25);
         assert!(
-            st.next_batch(&thirty, now + Duration::from_secs(30))
+            st.next_batch(&thirty, now + Duration::from_secs(30), &HashMap::new())
                 .is_empty()
         );
 
@@ -1320,5 +1470,226 @@ mod tests {
         assert_eq!(top_25.len(), 25);
         assert!(top_25.contains(&30));
         assert!(!top_25.contains(&1));
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod live_tests {
+    use super::*;
+    use crate::net::{Update, request_channel};
+    use serde_json::json;
+
+    fn message(channel: Id, id: Id, content: &str) -> Value {
+        json!({
+            "channel_id":channel.to_string(),"id":id.to_string(),"type":0,
+            "author":{"id":"2","username":"peer"}, "content":content,
+            "timestamp":"2026-12-12T12:30:00Z"
+        })
+    }
+
+    fn with_inbox(test: fn(&mut Root, &mut gpui::Context<Root>)) {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    let dm = |id: &str, user: &str| {
+                        json!({
+                            "id":id, "type":1, "recipients":[{"id":user,"username":"peer"}]
+                        })
+                    };
+                    let group = json!({
+                        "id":"43","type":3,"recipients":[
+                            {"id":"2","username":"peer"},{"id":"3","username":"friend"}
+                        ]
+                    });
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user":{"id":"1","username":"me"},"guilds":[],
+                            "private_channels":[dm("41","4"),dm("42","2"),group]
+                        }),
+                    );
+                    root.select_home(Some(41));
+                    // Enable just this UI thread's preview cache and leave global settings alone.
+                    FETCH_STATE.with(|state| {
+                        let mut state = state.borrow_mut();
+                        let now = Instant::now();
+                        state.sync_session(Some(1), true);
+                        state.next_batch(&[42, 43], now, &HashMap::new());
+                        state.finish_fetch(42, &json!([message(42, 500, "before")]), true, now);
+                    });
+                    test(root, cx);
+                    assert_eq!(root.channel, Some(41));
+                    assert_eq!(root.stores.read_states.acked(42, 0), 0);
+                    assert_eq!(root.stores.read_states.acked(43, 0), 0);
+                    FETCH_STATE.with(|state| state.borrow_mut().clear());
+                });
+                cx.run_until_parked();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn live_previews_are_bounded_and_cannot_be_rolled_back_by_a_fetch() {
+        let mut state = PeekFetchState::default();
+        state.sync_session(Some(1), true);
+        let now = Instant::now();
+        let latest = HashMap::new();
+        state.next_batch(&[42, 43], now, &latest);
+        let mut live = Message::from_value(&message(42, 501, "first")).unwrap();
+        apply_preview_update(
+            &mut live,
+            &json!({"content":"edited","edited_timestamp":"2026-12-12T12:30:30Z"}),
+        );
+        assert!(state.cache_newest(live));
+        assert!(
+            !state
+                .finish_fetch(42, &json!([message(42, 501, "first")]), true, now)
+                .0
+        );
+        assert_eq!(state.previews[&42].content, "edited");
+        state.forget_preview(43);
+        assert!(
+            !state
+                .finish_fetch(43, &json!([message(43, 601, "deleted")]), true, now)
+                .0
+        );
+        assert!(!state.previews.contains_key(&43));
+        for channel in 100..180 {
+            state.cache_newest(
+                Message::from_value(&message(channel, 1000 + channel, "later")).unwrap(),
+            );
+        }
+        assert_eq!(state.previews.len(), MAX_CHANNELS);
+        assert_eq!(state.previews[&179].id, 1179);
+        let session = state.timer_gen;
+        state.sync_session(Some(2), true);
+        assert_ne!(state.timer_gen, session);
+        assert!(state.previews.is_empty());
+        assert!(
+            !state
+                .finish_fetch(42, &json!([message(42, 502, "old session")]), true, now)
+                .0
+        );
+    }
+
+    #[test]
+    fn new_dm_updates_preview_while_history_stays_on_an_older_page() {
+        with_inbox(|root, cx| {
+            root.stores
+                .load_messages(42, &json!([message(42, 400, "old page")]));
+            root.stores.windows.get_mut(&42).unwrap().has_more_after = true;
+            assert_eq!(root.last_message(42).unwrap().content, "before");
+            root.update(
+                Update::Dispatch {
+                    name: "MESSAGE_CREATE".into(),
+                    data: message(42, 501, "new"),
+                },
+                cx,
+            );
+            assert_eq!(root.last_message(42).unwrap().content, "new");
+            assert_eq!(root.stores.messages[&42].last().unwrap().id, 400);
+            let data = json!({
+                "channel_id":"42","id":"501","content":"edited",
+                "edited_timestamp":"2026-12-12T12:30:30Z"
+            });
+            root.update(
+                Update::Dispatch {
+                    name: "MESSAGE_UPDATE".into(),
+                    data,
+                },
+                cx,
+            );
+            root.update(
+                Update::Dispatch {
+                    name: "MESSAGE_CREATE".into(),
+                    data: message(42, 500, "late"),
+                },
+                cx,
+            );
+            assert_eq!(root.last_message(42).unwrap().content, "edited");
+            root.update(
+                Update::Dispatch {
+                    name: "MESSAGE_DELETE".into(),
+                    data: json!({"channel_id":"42","id":"501"}),
+                },
+                cx,
+            );
+            assert_ne!(root.last_message(42).map(|m| m.id), Some(501));
+        });
+    }
+
+    #[test]
+    fn newer_channel_tip_makes_an_older_preview_eligible_again() {
+        with_inbox(|root, cx| {
+            assert!(
+                root.preview_candidates_from_visible(&[42], false)
+                    .is_empty()
+            );
+            root.update(
+                Update::Dispatch {
+                    name: "CHANNEL_UPDATE".into(),
+                    data: json!({"type":1,"id":"42","last_message_id":"502"}),
+                },
+                cx,
+            );
+            assert_eq!(root.preview_candidates_from_visible(&[42], false), [42]);
+            FETCH_STATE.with(|state| {
+                let mut state = state.borrow_mut();
+                let now = Instant::now();
+                state.finish_fetch(43, &json!([]), true, now);
+                assert!(
+                    state
+                        .next_batch(&[42], now, &root.stores.read_states.latest)
+                        .is_empty()
+                );
+                assert_eq!(
+                    state.next_batch(&[42], now + BATCH_DELAY, &root.stores.read_states.latest),
+                    [42]
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn unopened_group_dm_keeps_live_preview_after_eviction_and_a_late_fetch() {
+        with_inbox(|root, cx| {
+            root.update(
+                Update::Dispatch {
+                    name: "MESSAGE_CREATE".into(),
+                    data: message(43, 601, "live"),
+                },
+                cx,
+            );
+            assert_eq!(root.last_message(43).unwrap().content, "live");
+            assert!(!root.stores.window(43).ready);
+            root.stores.messages.remove(&43);
+            root.stores.windows.remove(&43);
+            FETCH_STATE.with(|state| {
+                state.borrow_mut().finish_fetch(
+                    43,
+                    &json!([message(43, 600, "stale")]),
+                    true,
+                    Instant::now(),
+                );
+            });
+            assert_eq!(root.last_message(43).unwrap().content, "live");
+            root.update(
+                Update::Dispatch {
+                    name: "MESSAGE_DELETE_BULK".into(),
+                    data: json!({"channel_id":"43","ids":["601"]}),
+                },
+                cx,
+            );
+            assert!(root.last_message(43).is_none());
+        });
     }
 }
