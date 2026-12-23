@@ -696,6 +696,7 @@ pub(super) fn windows_code(key: &str) -> Option<u32> {
         "xf86audioprev" => "rewind",
         "xf86audioplay" => "play",
         "xf86audionext" => "fast forward",
+        "altgr" | "alt gr" | "alt_graph" | "iso_level3_shift" | "mod5" => "right alt",
         "!" => "1",
         "@" => "2",
         "#" => "3",
