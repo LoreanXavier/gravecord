@@ -8157,6 +8157,10 @@ impl Root {
         {
             return Some(gpui::rgb(custom));
         }
+        // Not in the pinned client: EditUsers local name color override.
+        if let Some(edit) = plugin_hooks::edit_users::name_color_any(user, guild.is_some(), member_list, role_color) {
+            return Some(gpui::rgb(edit));
+        }
         // Not in the pinned client: BetterRoleDot's `bothStyles` (`plugin_hooks/better_role_dot.rs`).
         if !self.role_names_colored() {
             return None;
@@ -8332,12 +8336,21 @@ impl Root {
 
     pub(super) fn guild_display_name_in(&self, guild_id: Option<Id>, user: &User) -> String {
         if guild_id.is_none() && self.current_dm().is_some() {
-            return self.dm_display_name(user);
+            let base = self.dm_display_name(user);
+            let in_guild = false;
+            if let Some(over) = plugin_hooks::edit_users::name_label_any(user.id, in_guild, &user.username, user.global_name.as_deref(), None) {
+                if !over.is_empty() { return over; }
+            }
+            return base;
         }
-        self.guild_by_id(guild_id)
+        let server_nick = self.guild_by_id(guild_id)
             .and_then(|guild| self.stores.members.get(guild.id, user.id))
-            .and_then(|member| member.nick.clone())
-            .unwrap_or_else(|| self.concealed_display_name(user).0)
+            .and_then(|member| member.nick.clone());
+        let in_guild = guild_id.is_some();
+        if let Some(over) = plugin_hooks::edit_users::name_label_any(user.id, in_guild, &user.username, user.global_name.as_deref(), server_nick.as_deref()) {
+            if !over.is_empty() { return over; }
+        }
+        server_nick.unwrap_or_else(|| self.concealed_display_name(user).0)
     }
 
     fn guild_display_name(&self, user: &User) -> String {
@@ -22119,6 +22132,16 @@ fn image_format(key: &str, bytes: &[u8]) -> ImageFormat {
 }
 
 fn avatar_source(user: &User) -> (String, String) {
+    // Not in the pinned client: EditUsers local avatar override.
+    if let Some(over) = plugin_hooks::edit_users::avatar_override_any(user.id) {
+        return match over {
+            Some(url) => (format!("edit-users:{url}"), url),
+            None => {
+                let index = user.default_avatar_index();
+                (format!("avatar:default:{index}"), format!("https://cdn.discordapp.com/embed/avatars/{index}.png"))
+            }
+        };
+    }
     // Not in the pinned client: UserPFP's avatar (`plugin_hooks/userpfp.rs`).
     if let Some(url) = plugin_hooks::userpfp_avatar(user, false) {
         return (format!("userpfp:{url}"), url);
@@ -22155,6 +22178,9 @@ const MEMBER_ROW_SIDE: u32 = 128;
 /// `avatar_source` for a picture whose file side is `side` (module 486020 `kr(size * devicePixelRatio)`): the rows'
 /// file up to its side, a file of its own above it.
 fn avatar_source_at(user: &User, side: u32) -> (String, String) {
+    if plugin_hooks::edit_users::avatar_override_any(user.id).is_some() {
+        return avatar_source(user);
+    }
     match &user.avatar {
         Some(hash) if side > AVATAR_ROW_SIDE && !(user.bot && user.id == 1 && hash == "clyde") => (
             format!("avatar:{}:{hash}@{side}", user.id),
@@ -24810,6 +24836,7 @@ impl Render for Root {
             .children(self.ghosted_dialog(cx))
             .children(self.voice_channel_log_dialog(cx))
             .children(self.custom_user_colors_dialog(cx))
+            .children(self.edit_users_dialog(cx))
             .children(self.duplicate_category_dialog(cx))
             // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).
             .children(self.quoter_dialog(window, cx))

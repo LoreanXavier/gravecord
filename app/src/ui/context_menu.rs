@@ -470,6 +470,9 @@ pub(super) enum Act {
     PluginStatusBypass,
     /// Not in the pinned client: UserPFP's Set Avatar (`plugin_hooks/userpfp.rs`).
     PluginSetAvatar,
+    /// Not in the pinned client: EditUsers local settings/reset (`plugin_hooks/edit_users.rs`).
+    PluginEditUserSettings,
+    PluginEditUserReset,
     /// Not in the pinned client: GlobalBadges' badge menu (`plugin_hooks/global_badges.rs`).
     PluginCopyBadgeName,
     PluginCopyBadgeLink,
@@ -825,6 +828,8 @@ impl Act {
         Act::PluginGreetSticker(0),
         Act::PluginStatusBypass,
         Act::PluginSetAvatar,
+        Act::PluginEditUserSettings,
+        Act::PluginEditUserReset,
         Act::PluginCopyBadgeName,
         Act::PluginCopyBadgeLink,
         Act::PluginDecorCopyHash,
@@ -1095,26 +1100,28 @@ impl Act {
             Act::PluginGreetSticker(_) => 153,
             Act::PluginStatusBypass => 154,
             Act::PluginSetAvatar => 155,
-            Act::PluginCopyBadgeName => 156,
-            Act::PluginCopyBadgeLink => 157,
-            Act::PluginViewPermissions => 158,
-            Act::PluginClearMessageLog => 159,
-            Act::PluginCloneSticker => 160,
-            Act::PluginEditExpression => 161,
-            Act::PluginDeleteExpression => 162,
-            Act::PluginCopyStickerLink => 163,
-            Act::PluginOpenStickerLink => 164,
-            Act::PluginRemoveFromRecents => 165,
-            Act::ConnectSpotify => 166,
-            Act::PlayOnSpotify => 167,
-            Act::EditTags => 168,
-            Act::CopyGifLink => 169,
-            Act::ReapplyApplication => 170,
-            Act::WithdrawApplication => 171,
-            Act::MarkAlertCompleted => 172,
-            Act::TransferOwnership => 173,
-            Act::DeleteActivityHistory => 174,
-            Act::ViewBadgeDetails => 175,
+            Act::PluginEditUserSettings => 156,
+            Act::PluginEditUserReset => 157,
+            Act::PluginCopyBadgeName => 158,
+            Act::PluginCopyBadgeLink => 159,
+            Act::PluginViewPermissions => 160,
+            Act::PluginClearMessageLog => 161,
+            Act::PluginCloneSticker => 162,
+            Act::PluginEditExpression => 163,
+            Act::PluginDeleteExpression => 164,
+            Act::PluginCopyStickerLink => 165,
+            Act::PluginOpenStickerLink => 166,
+            Act::PluginRemoveFromRecents => 167,
+            Act::ConnectSpotify => 168,
+            Act::PlayOnSpotify => 169,
+            Act::EditTags => 170,
+            Act::CopyGifLink => 171,
+            Act::ReapplyApplication => 172,
+            Act::WithdrawApplication => 173,
+            Act::MarkAlertCompleted => 174,
+            Act::TransferOwnership => 175,
+            Act::DeleteActivityHistory => 176,
+            Act::ViewBadgeDetails => 177,
             Act::MoveBadgeFront => 176,
             Act::MoveBadgeBack => 177,
             Act::HideBadge => 178,
@@ -1296,6 +1303,8 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginGreetSticker(_)
         | Act::PluginStatusBypass
         | Act::PluginSetAvatar
+        | Act::PluginEditUserSettings
+        | Act::PluginEditUserReset
         | Act::PluginCopyBadgeName
         | Act::PluginCopyBadgeLink
         | Act::PluginDecorCopyHash
@@ -6876,6 +6885,8 @@ impl Root {
         let items = self.with_bypass_status_row(items, target);
         // Not in the pinned client: UserPFP's Set Avatar, last (`plugin_hooks/userpfp.rs`).
         let items = self.with_userpfp_row(items, target);
+        // Not in the pinned client: EditUsers local settings (`plugin_hooks/edit_users.rs`).
+        let items = self.with_edit_users_row(items, target);
         // Not in the pinned client: PermissionsViewer's View Permissions (`plugin_hooks/permissions_viewer.rs`).
         let items = self.with_permissions_viewer_row(items, target);
         // Not in the pinned client: MessageLogger's Clear Message Log (`plugin_hooks/message_logger.rs`).
@@ -7257,6 +7268,18 @@ impl Root {
             (Act::PluginStatusBypass, target) => self.bypass_status_toggle(target, cx),
             // Not in the pinned client: UserPFP (`plugin_hooks/userpfp.rs`).
             (Act::PluginSetAvatar, Target::User { user, .. }) => self.userpfp_open(user, cx),
+            // Not in the pinned client: EditUsers (`plugin_hooks/edit_users.rs`).
+            (Act::PluginEditUserSettings, Target::User { user, .. }) => {
+                self.open_edit_user_modal(user, window, cx);
+            }
+            (Act::PluginEditUserReset, Target::User { user, .. }) => {
+                if window.modifiers().shift || !plugin_hooks::edit_users::is_changed(user) {
+                    if plugin_hooks::edit_users::is_changed(user) { crate::plugins::edit_users::reset(user); cx.notify(); }
+                } else {
+                    self.open_edit_user_modal(user, window, cx);
+                    self.confirm_edit_user_reset(user, window, cx);
+                }
+            }
             // Not in the pinned client: GlobalBadges (`plugin_hooks/global_badges.rs`).
             (Act::PluginCopyBadgeName, Target::PluginBadge) => self.global_badge_copy(false, cx),
             // Not in the pinned client: Decor (`plugin_hooks/decor.rs`).

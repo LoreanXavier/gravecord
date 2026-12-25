@@ -42,6 +42,14 @@ pub(super) fn banner_source_at(
             .or_else(|| body["user"]["banner"].as_str())
             .map(|hash| format!("https://cdn.discordapp.com/banners/{user}/{hash}.png?size={side}"))
     };
+    // Not in the pinned client: EditUsers local banner override.
+    let in_guild = guild.is_some();
+    if let Some(over) = super::plugin_hooks::edit_users::banner_override(user, in_guild, super::plugin_hooks::edit_users::Place::UserProfile) {
+        return match over {
+            Some(url) => Some((format!("edit-users-banner:{url}"), url)),
+            None => None,
+        };
+    }
     // Not in the pinned client: USRBG's banner in its place (`plugin_hooks/usrbg.rs`).
     let url = super::plugin_hooks::usrbg_banner(user, own.is_some()).or(own)?;
     Some((format!("profile-banner:{url}"), url))
@@ -55,6 +63,11 @@ pub(super) fn live_banner_source(
     body: &Value,
     side: u32,
 ) -> Option<(String, String)> {
+    // Not in the pinned client: EditUsers local banner override.
+    let in_guild = guild.is_some();
+    if super::plugin_hooks::edit_users::banner_override(user, in_guild, super::plugin_hooks::edit_users::Place::UserProfile).is_some() {
+        return None;
+    }
     let member = &body["guild_member_profile"];
     let member_guild = member["guild_id"]
         .as_str()
