@@ -4970,13 +4970,15 @@ impl Root {
             roles.push(role);
         }
         let list: Vec<String> = roles.iter().map(ToString::to_string).collect();
-        let _ = self.requests.send(super::member_actions::member_patch_keyed(
-            guild,
-            user,
-            "roles",
-            json!(list),
-            super::member_actions::role_key(guild, user),
-        ));
+        let _ = self
+            .requests
+            .send(super::member_actions::member_patch_keyed(
+                guild,
+                user,
+                "roles",
+                json!(list),
+                super::member_actions::role_key(guild, user),
+            ));
     }
 
     /// The open `guild-moderation-roles` menu follows the member store, as module 180798's rows do (`checked:
@@ -6460,8 +6462,8 @@ impl Root {
                         bot: user.bot,
                         in_guild: false,
                         friend: self.stores.relationships.get(&user.id) == Some(&1),
-                    incoming: self.stores.relationships.get(&user.id)
-                        == Some(&super::friends::RELATIONSHIP_INCOMING),
+                        incoming: self.stores.relationships.get(&user.id)
+                            == Some(&super::friends::RELATIONSHIP_INCOMING),
                         nickname: self.nickname_for(user.id).is_some(),
                         blocked: self.stores.relationships.get(&user.id) == Some(&2),
                         ignored: self.stores.is_ignored(user.id),
@@ -6512,8 +6514,8 @@ impl Root {
                         bot: user.bot,
                         in_guild: false,
                         friend: self.stores.relationships.get(&user.id) == Some(&1),
-                    incoming: self.stores.relationships.get(&user.id)
-                        == Some(&super::friends::RELATIONSHIP_INCOMING),
+                        incoming: self.stores.relationships.get(&user.id)
+                            == Some(&super::friends::RELATIONSHIP_INCOMING),
                         nickname: self.nickname_for(user.id).is_some(),
                         blocked: self.stores.relationships.get(&user.id) == Some(&2),
                         ignored: self.stores.is_ignored(user.id),
@@ -7148,7 +7150,10 @@ impl Root {
         // Module 334738 `hS`: a channel's Mark As Read is a `CHANNEL_ACK` without a message, which is not local and
         // leaves the NEW line where the unread messages started (module 218461); a forum's passes one and rebuilds.
         if self.channel == Some(channel) {
-            if self.current_channel().is_some_and(dc_state::Channel::is_forum) {
+            if self
+                .current_channel()
+                .is_some_and(dc_state::Channel::is_forum)
+            {
                 self.unread_from = None;
             } else {
                 self.remember_unread_start(channel);
@@ -7273,8 +7278,11 @@ impl Root {
                 self.open_edit_user_modal(user, window, cx);
             }
             (Act::PluginEditUserReset, Target::User { user, .. }) => {
-                if window.modifiers().shift || !plugin_hooks::edit_users::is_changed(user) {
-                    if plugin_hooks::edit_users::is_changed(user) { crate::plugins::edit_users::reset(user); cx.notify(); }
+                if window.modifiers().shift || !crate::plugins::edit_users::is_changed(user) {
+                    if crate::plugins::edit_users::is_changed(user) {
+                        crate::plugins::edit_users::reset(user);
+                        cx.notify();
+                    }
                 } else {
                     self.open_edit_user_modal(user, window, cx);
                     self.confirm_edit_user_reset(user, window, cx);
@@ -9146,33 +9154,13 @@ impl Root {
             (Act::LeaveGroup, Target::Dm(channel) | Target::OverlayDm(channel)) => {
                 self.open_group_leave(channel, false, cx)
             }
-            (
-                Act::RemoveFromGroup,
-                Target::User {
-                    user,
-                    guild: None,
-                },
-            ) => {
-                if let Some(channel) = self
-                    .current_dm()
-                    .filter(|dm| dm.kind == 3)
-                    .map(|dm| dm.id)
-                {
+            (Act::RemoveFromGroup, Target::User { user, guild: None }) => {
+                if let Some(channel) = self.current_dm().filter(|dm| dm.kind == 3).map(|dm| dm.id) {
                     self.remove_group_dm_recipient(channel, user, cx);
                 }
             }
-            (
-                Act::MakeGroupOwner,
-                Target::User {
-                    user,
-                    guild: None,
-                },
-            ) => {
-                if let Some(channel) = self
-                    .current_dm()
-                    .filter(|dm| dm.kind == 3)
-                    .map(|dm| dm.id)
-                {
+            (Act::MakeGroupOwner, Target::User { user, guild: None }) => {
+                if let Some(channel) = self.current_dm().filter(|dm| dm.kind == 3).map(|dm| dm.id) {
                     self.open_group_transfer_owner(channel, user, cx);
                 }
             }
@@ -9825,9 +9813,7 @@ impl Root {
                 | Target::OverlayChannel(id) = target
                     && let Some((guild, parent)) = self.forum_like_channel_info(id)
                 {
-                    let enabled = self
-                        .stores
-                        .new_forum_threads_created(guild, id, parent);
+                    let enabled = self.stores.new_forum_threads_created(guild, id, parent);
                     rows.push(SubRow {
                         label: dc_intl::t("Rkgjph").to_owned(),
                         on: enabled,
@@ -9927,7 +9913,10 @@ impl Root {
             .channels
             .iter()
             .find(|known| known.id == channel)?;
-        found.kind.is_forum_like().then_some((guild, found.parent_id))
+        found
+            .kind
+            .is_forum_like()
+            .then_some((guild, found.parent_id))
     }
 
     /// The level a channel gets from "Use Category Default": its category's own, else the server's.
@@ -10340,15 +10329,11 @@ impl Root {
                             | Target::OverlayVoiceChannel(_)
                             | Target::OverlayChannel(_)
                     );
-                    let forum_info = channel
-                        .then(|| self.forum_like_channel_info(id))
-                        .flatten();
+                    let forum_info = channel.then(|| self.forum_like_channel_info(id)).flatten();
                     if let Some((guild, parent)) = forum_info
                         && index == 0
                     {
-                        let enabled = self
-                            .stores
-                            .new_forum_threads_created(guild, id, parent);
+                        let enabled = self.stores.new_forum_threads_created(guild, id, parent);
                         let flags = dc_state::guild_settings::GuildSettingsStore::set_new_forum_threads_flags(
                             self.stores.guild_settings.channel(guild, id).flags,
                             !enabled,
@@ -10436,22 +10421,20 @@ impl Root {
             .border_1()
             .border_color(color(super::settings::client_theme::menu_border()))
             .shadow(vec![super::shadow_high()])
-            .on_mouse_down_out(cx.listener(
-                |this, event: &gpui::MouseDownEvent, _, cx| {
-                    let in_sub = ["submenu", "submenu2"].iter().any(|key| {
-                        this.tip_anchors
-                            .borrow()
-                            .get(*key)
-                            .is_some_and(|bounds| bounds.contains(&event.position))
-                    });
-                    if !in_sub
-                        && this.press_outside(super::keyboard::Layer::ContextMenu, cx)
-                        && event.button != gpui::MouseButton::Right
-                    {
-                        cx.stop_propagation();
-                    }
-                },
-            ))
+            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                let in_sub = ["submenu", "submenu2"].iter().any(|key| {
+                    this.tip_anchors
+                        .borrow()
+                        .get(*key)
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                });
+                if !in_sub
+                    && this.press_outside(super::keyboard::Layer::ContextMenu, cx)
+                    && event.button != gpui::MouseButton::Right
+                {
+                    cx.stop_propagation();
+                }
+            }))
             // `flexible_M3qk4j`: the menu grows with its labels up to 320 wide.
             .max_w(px(320.))
             // A menu taller than the window stops 96px short of its height and scrolls (user-guild: 624 of 720).
@@ -11493,14 +11476,21 @@ mod tests {
 
     #[test]
     fn a_pending_incoming_request_reads_accept_friend_request() {
-        let incoming = super::UserFacts { incoming: true, ..Default::default() };
+        let incoming = super::UserFacts {
+            incoming: true,
+            ..Default::default()
+        };
         let row = super::add_friend_row(&incoming);
         assert_eq!(row.act, Act::AddFriend);
         assert_eq!(row.label, dc_intl::tr("Accept Friend Request"));
         assert!(!row.disabled);
         let stranger = super::add_friend_row(&super::UserFacts::default());
         assert_eq!(stranger.label, dc_intl::tr("Add Friend"));
-        let blocked = super::UserFacts { incoming: true, blocked: true, ..Default::default() };
+        let blocked = super::UserFacts {
+            incoming: true,
+            blocked: true,
+            ..Default::default()
+        };
         assert!(super::add_friend_row(&blocked).disabled);
     }
 
@@ -13159,7 +13149,6 @@ mod tests {
             "All Messages",
         ));
         assert!(!without_tabs.iter().any(|l| l == "Open in New Tab"));
-
     }
 
     #[test]

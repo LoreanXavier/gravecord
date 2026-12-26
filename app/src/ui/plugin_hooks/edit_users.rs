@@ -1,15 +1,15 @@
 //! EditUsers UI hooks: local per-user edits (name/avatar/banner/status/colors/tag/profile theme).
 
-use super::super::modal::{self, Tone};
+use super::super::modal;
 use super::super::{Root, color, editor_style};
 use crate::editor::{Editor, EditorEvent};
 use crate::plugins::State;
 use crate::plugins::edit_users::{self, ColorFlags, CustomStatus, ID, UserEdit};
-use dc_state::{Id, User};
+use dc_state::Id;
 use gpui::{
-    AnyElement, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    AnyElement, AppContext as _, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -407,13 +407,13 @@ impl Root {
         let user_name = self
             .stores
             .users
-            .get(user_id)
+            .get(&user_id)
             .map(|u| u.username.clone())
             .or_else(|| {
                 self.stores
                     .me()
                     .filter(|m| m.id == user_id)
-                    .map(|m| m.username.clone())
+                    .map(|_| "You".to_owned())
             })
             .unwrap_or_else(|| user_id.to_string());
         let original = edit_users::get(user_id);
@@ -544,7 +544,24 @@ impl Root {
                     d.banner_editor.read(cx).text().to_owned(),
                 ))
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                (
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                )
+            });
         DIALOG.with(|c| {
             let mut b = c.borrow_mut();
             let Some(d) = b.as_mut() else {
@@ -685,7 +702,7 @@ impl Root {
                         color("--background-mod-subtle")
                     })
                     .text_color(if active {
-                        gpui::white()
+                        rgb(0xffffff)
                     } else {
                         color("--text-normal")
                     })
@@ -761,7 +778,7 @@ impl Root {
         let toggle = |label: &str,
                       id: &'static str,
                       value: bool,
-                      on_toggle: impl Fn(&mut UserEdit, bool) + 'static,
+                      on_toggle: fn(&mut UserEdit, bool),
                       cx: &mut Context<Self>| {
             let label = label.to_owned();
             div()
@@ -1123,7 +1140,7 @@ enum ConfirmKind {
 
 fn chip(id: &'static str, label: &str, danger: bool, disabled: bool) -> gpui::Stateful<gpui::Div> {
     let (bg, fg) = if danger {
-        (color("--status-danger"), gpui::white())
+        (color("--status-danger"), rgb(0xffffff))
     } else {
         (color("--background-mod-subtle"), color("--text-normal"))
     };
@@ -1190,13 +1207,13 @@ impl Root {
                 let name = self
                     .stores
                     .users
-                    .get(uid)
+                    .get(&uid)
                     .map(|u| u.username.clone())
                     .or_else(|| {
                         self.stores
                             .me()
                             .filter(|m| m.id == uid)
-                            .map(|m| m.username.clone())
+                            .map(|_| "You".to_owned())
                     })
                     .unwrap_or_else(|| uid.to_string());
                 list = list.child(

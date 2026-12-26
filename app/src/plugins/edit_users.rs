@@ -416,7 +416,7 @@ fn adjust_brightness((r, g, b, a): (u8, u8, u8, f32), delta: f32) -> (u8, u8, u8
         } else {
             c + c * delta
         };
-        clamp_u8(c * 255.0)
+        clamp_u8((c * 255.0) as f64)
     };
     (adj(r), adj(g), adj(b), a)
 }
