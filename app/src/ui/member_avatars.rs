@@ -953,6 +953,10 @@ impl Root {
         user: &User,
         guild: Option<Id>,
     ) -> (String, String) {
+        // Not in the pinned client: EditUsers local avatar override.
+        if super::plugin_hooks::edit_users::avatar_override_any(user.id).is_some() {
+            return super::avatar_source(user);
+        }
         // Not in the pinned client: UserPFP's `overrideServerAvatars` (`plugin_hooks/userpfp.rs`).
         let server = guild
             .and_then(|guild| self.stores.members.get(guild, user.id))
@@ -994,6 +998,10 @@ impl Root {
         guild: Option<Id>,
         side: u32,
     ) -> Option<(String, String)> {
+        // Not in the pinned client: EditUsers local avatar override.
+        if super::plugin_hooks::edit_users::avatar_override_any(user.id).is_some() {
+            return None;
+        }
         // Not in the pinned client: UserPFP's moving avatar, or none over a custom one (`plugin_hooks/userpfp.rs`).
         match super::plugin_hooks::userpfp_live_avatar(user) {
             Some(Some(source)) => Some(source),
@@ -2087,6 +2095,9 @@ pub(super) fn avatar_source_for(
     member: Option<(Id, &dc_state::members::Member)>,
     side: u32,
 ) -> (String, String) {
+    if super::plugin_hooks::edit_users::avatar_override_any(user.id).is_some() {
+        return super::avatar_source_at(user, side);
+    }
     let Some((guild, member, hash)) =
         member.and_then(|(guild, member)| Some((guild, member, member.avatar.as_deref()?)))
     else {

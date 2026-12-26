@@ -39,6 +39,7 @@ pub(in crate::ui) use custom_timestamps::{custom_header_time, custom_tooltip_tim
 pub(in crate::ui) mod banners_everywhere;
 pub(in crate::ui) mod client_theme;
 pub(in crate::ui) mod custom_user_colors;
+pub(in crate::ui) mod edit_users;
 mod dataset_cache;
 pub(in crate::ui) mod dearrow;
 pub(in crate::ui) mod declutter;
@@ -1275,6 +1276,7 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "WhitelistedEmojis"
             | "USRBG"
             | "UserPFP"
+            | "EditUsers"
             | "GlobalBadges"
             | "SearchFix"
             | "CustomRPC"
@@ -1370,6 +1372,7 @@ impl super::Root {
             "SaveFavoriteGIFs" => Some(self.save_favorite_gifs_settings(cx)),
             "WhitelistedEmojis" => Some(self.whitelisted_emojis_settings(cx)),
             "UserPFP" => Some(self.userpfp_settings(cx)),
+            "EditUsers" => Some(self.edit_users_settings(cx)),
             "GlobalBadges" => Some(self.global_badges_settings(cx)),
             "CustomRPC" => Some(self.custom_rpc_settings(cx)),
             "LimitlessScreenshare" => Some(self.limitless_screenshare_settings(cx)),
@@ -1465,6 +1468,7 @@ pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor
     out.extend(better_image_editor::editors());
     out.extend(file_upload::editors());
     out.extend(remix_revived::editors());
+    out.extend(edit_users::editors());
     out
 }
 

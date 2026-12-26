@@ -71,6 +71,7 @@ pub(crate) mod custom_sounds;
 pub(crate) mod custom_status_timeouts;
 pub(crate) mod custom_timestamps;
 pub(crate) mod custom_user_colors;
+pub(crate) mod edit_users;
 pub(crate) mod decode_base64;
 pub(crate) mod discord_dev_banner;
 pub(crate) mod drag_favorite_emotes;

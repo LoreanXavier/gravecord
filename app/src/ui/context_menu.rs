@@ -470,6 +470,9 @@ pub(super) enum Act {
     PluginStatusBypass,
     /// Not in the pinned client: UserPFP's Set Avatar (`plugin_hooks/userpfp.rs`).
     PluginSetAvatar,
+    /// Not in the pinned client: EditUsers local settings/reset (`plugin_hooks/edit_users.rs`).
+    PluginEditUserSettings,
+    PluginEditUserReset,
     /// Not in the pinned client: GlobalBadges' badge menu (`plugin_hooks/global_badges.rs`).
     PluginCopyBadgeName,
     PluginCopyBadgeLink,
@@ -825,6 +828,8 @@ impl Act {
         Act::PluginGreetSticker(0),
         Act::PluginStatusBypass,
         Act::PluginSetAvatar,
+        Act::PluginEditUserSettings,
+        Act::PluginEditUserReset,
         Act::PluginCopyBadgeName,
         Act::PluginCopyBadgeLink,
         Act::PluginDecorCopyHash,
@@ -1095,26 +1100,28 @@ impl Act {
             Act::PluginGreetSticker(_) => 153,
             Act::PluginStatusBypass => 154,
             Act::PluginSetAvatar => 155,
-            Act::PluginCopyBadgeName => 156,
-            Act::PluginCopyBadgeLink => 157,
-            Act::PluginViewPermissions => 158,
-            Act::PluginClearMessageLog => 159,
-            Act::PluginCloneSticker => 160,
-            Act::PluginEditExpression => 161,
-            Act::PluginDeleteExpression => 162,
-            Act::PluginCopyStickerLink => 163,
-            Act::PluginOpenStickerLink => 164,
-            Act::PluginRemoveFromRecents => 165,
-            Act::ConnectSpotify => 166,
-            Act::PlayOnSpotify => 167,
-            Act::EditTags => 168,
-            Act::CopyGifLink => 169,
-            Act::ReapplyApplication => 170,
-            Act::WithdrawApplication => 171,
-            Act::MarkAlertCompleted => 172,
-            Act::TransferOwnership => 173,
-            Act::DeleteActivityHistory => 174,
-            Act::ViewBadgeDetails => 175,
+            Act::PluginEditUserSettings => 156,
+            Act::PluginEditUserReset => 157,
+            Act::PluginCopyBadgeName => 158,
+            Act::PluginCopyBadgeLink => 159,
+            Act::PluginViewPermissions => 160,
+            Act::PluginClearMessageLog => 161,
+            Act::PluginCloneSticker => 162,
+            Act::PluginEditExpression => 163,
+            Act::PluginDeleteExpression => 164,
+            Act::PluginCopyStickerLink => 165,
+            Act::PluginOpenStickerLink => 166,
+            Act::PluginRemoveFromRecents => 167,
+            Act::ConnectSpotify => 168,
+            Act::PlayOnSpotify => 169,
+            Act::EditTags => 170,
+            Act::CopyGifLink => 171,
+            Act::ReapplyApplication => 172,
+            Act::WithdrawApplication => 173,
+            Act::MarkAlertCompleted => 174,
+            Act::TransferOwnership => 175,
+            Act::DeleteActivityHistory => 176,
+            Act::ViewBadgeDetails => 177,
             Act::MoveBadgeFront => 176,
             Act::MoveBadgeBack => 177,
             Act::HideBadge => 178,
@@ -1296,6 +1303,8 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginGreetSticker(_)
         | Act::PluginStatusBypass
         | Act::PluginSetAvatar
+        | Act::PluginEditUserSettings
+        | Act::PluginEditUserReset
         | Act::PluginCopyBadgeName
         | Act::PluginCopyBadgeLink
         | Act::PluginDecorCopyHash
@@ -4961,13 +4970,15 @@ impl Root {
             roles.push(role);
         }
         let list: Vec<String> = roles.iter().map(ToString::to_string).collect();
-        let _ = self.requests.send(super::member_actions::member_patch_keyed(
-            guild,
-            user,
-            "roles",
-            json!(list),
-            super::member_actions::role_key(guild, user),
-        ));
+        let _ = self
+            .requests
+            .send(super::member_actions::member_patch_keyed(
+                guild,
+                user,
+                "roles",
+                json!(list),
+                super::member_actions::role_key(guild, user),
+            ));
     }
 
     /// The open `guild-moderation-roles` menu follows the member store, as module 180798's rows do (`checked:
@@ -6451,8 +6462,8 @@ impl Root {
                         bot: user.bot,
                         in_guild: false,
                         friend: self.stores.relationships.get(&user.id) == Some(&1),
-                    incoming: self.stores.relationships.get(&user.id)
-                        == Some(&super::friends::RELATIONSHIP_INCOMING),
+                        incoming: self.stores.relationships.get(&user.id)
+                            == Some(&super::friends::RELATIONSHIP_INCOMING),
                         nickname: self.nickname_for(user.id).is_some(),
                         blocked: self.stores.relationships.get(&user.id) == Some(&2),
                         ignored: self.stores.is_ignored(user.id),
@@ -6503,8 +6514,8 @@ impl Root {
                         bot: user.bot,
                         in_guild: false,
                         friend: self.stores.relationships.get(&user.id) == Some(&1),
-                    incoming: self.stores.relationships.get(&user.id)
-                        == Some(&super::friends::RELATIONSHIP_INCOMING),
+                        incoming: self.stores.relationships.get(&user.id)
+                            == Some(&super::friends::RELATIONSHIP_INCOMING),
                         nickname: self.nickname_for(user.id).is_some(),
                         blocked: self.stores.relationships.get(&user.id) == Some(&2),
                         ignored: self.stores.is_ignored(user.id),
@@ -6876,6 +6887,8 @@ impl Root {
         let items = self.with_bypass_status_row(items, target);
         // Not in the pinned client: UserPFP's Set Avatar, last (`plugin_hooks/userpfp.rs`).
         let items = self.with_userpfp_row(items, target);
+        // Not in the pinned client: EditUsers local settings (`plugin_hooks/edit_users.rs`).
+        let items = self.with_edit_users_row(items, target);
         // Not in the pinned client: PermissionsViewer's View Permissions (`plugin_hooks/permissions_viewer.rs`).
         let items = self.with_permissions_viewer_row(items, target);
         // Not in the pinned client: MessageLogger's Clear Message Log (`plugin_hooks/message_logger.rs`).
@@ -7137,7 +7150,10 @@ impl Root {
         // Module 334738 `hS`: a channel's Mark As Read is a `CHANNEL_ACK` without a message, which is not local and
         // leaves the NEW line where the unread messages started (module 218461); a forum's passes one and rebuilds.
         if self.channel == Some(channel) {
-            if self.current_channel().is_some_and(dc_state::Channel::is_forum) {
+            if self
+                .current_channel()
+                .is_some_and(dc_state::Channel::is_forum)
+            {
                 self.unread_from = None;
             } else {
                 self.remember_unread_start(channel);
@@ -7257,6 +7273,21 @@ impl Root {
             (Act::PluginStatusBypass, target) => self.bypass_status_toggle(target, cx),
             // Not in the pinned client: UserPFP (`plugin_hooks/userpfp.rs`).
             (Act::PluginSetAvatar, Target::User { user, .. }) => self.userpfp_open(user, cx),
+            // Not in the pinned client: EditUsers (`plugin_hooks/edit_users.rs`).
+            (Act::PluginEditUserSettings, Target::User { user, .. }) => {
+                self.open_edit_user_modal(user, window, cx);
+            }
+            (Act::PluginEditUserReset, Target::User { user, .. }) => {
+                if window.modifiers().shift || !crate::plugins::edit_users::is_changed(user) {
+                    if crate::plugins::edit_users::is_changed(user) {
+                        crate::plugins::edit_users::reset(user);
+                        cx.notify();
+                    }
+                } else {
+                    self.open_edit_user_modal(user, window, cx);
+                    self.confirm_edit_user_reset(user, window, cx);
+                }
+            }
             // Not in the pinned client: GlobalBadges (`plugin_hooks/global_badges.rs`).
             (Act::PluginCopyBadgeName, Target::PluginBadge) => self.global_badge_copy(false, cx),
             // Not in the pinned client: Decor (`plugin_hooks/decor.rs`).
@@ -9123,33 +9154,13 @@ impl Root {
             (Act::LeaveGroup, Target::Dm(channel) | Target::OverlayDm(channel)) => {
                 self.open_group_leave(channel, false, cx)
             }
-            (
-                Act::RemoveFromGroup,
-                Target::User {
-                    user,
-                    guild: None,
-                },
-            ) => {
-                if let Some(channel) = self
-                    .current_dm()
-                    .filter(|dm| dm.kind == 3)
-                    .map(|dm| dm.id)
-                {
+            (Act::RemoveFromGroup, Target::User { user, guild: None }) => {
+                if let Some(channel) = self.current_dm().filter(|dm| dm.kind == 3).map(|dm| dm.id) {
                     self.remove_group_dm_recipient(channel, user, cx);
                 }
             }
-            (
-                Act::MakeGroupOwner,
-                Target::User {
-                    user,
-                    guild: None,
-                },
-            ) => {
-                if let Some(channel) = self
-                    .current_dm()
-                    .filter(|dm| dm.kind == 3)
-                    .map(|dm| dm.id)
-                {
+            (Act::MakeGroupOwner, Target::User { user, guild: None }) => {
+                if let Some(channel) = self.current_dm().filter(|dm| dm.kind == 3).map(|dm| dm.id) {
                     self.open_group_transfer_owner(channel, user, cx);
                 }
             }
@@ -9802,9 +9813,7 @@ impl Root {
                 | Target::OverlayChannel(id) = target
                     && let Some((guild, parent)) = self.forum_like_channel_info(id)
                 {
-                    let enabled = self
-                        .stores
-                        .new_forum_threads_created(guild, id, parent);
+                    let enabled = self.stores.new_forum_threads_created(guild, id, parent);
                     rows.push(SubRow {
                         label: dc_intl::t("Rkgjph").to_owned(),
                         on: enabled,
@@ -9904,7 +9913,10 @@ impl Root {
             .channels
             .iter()
             .find(|known| known.id == channel)?;
-        found.kind.is_forum_like().then_some((guild, found.parent_id))
+        found
+            .kind
+            .is_forum_like()
+            .then_some((guild, found.parent_id))
     }
 
     /// The level a channel gets from "Use Category Default": its category's own, else the server's.
@@ -10317,15 +10329,11 @@ impl Root {
                             | Target::OverlayVoiceChannel(_)
                             | Target::OverlayChannel(_)
                     );
-                    let forum_info = channel
-                        .then(|| self.forum_like_channel_info(id))
-                        .flatten();
+                    let forum_info = channel.then(|| self.forum_like_channel_info(id)).flatten();
                     if let Some((guild, parent)) = forum_info
                         && index == 0
                     {
-                        let enabled = self
-                            .stores
-                            .new_forum_threads_created(guild, id, parent);
+                        let enabled = self.stores.new_forum_threads_created(guild, id, parent);
                         let flags = dc_state::guild_settings::GuildSettingsStore::set_new_forum_threads_flags(
                             self.stores.guild_settings.channel(guild, id).flags,
                             !enabled,
@@ -10413,22 +10421,20 @@ impl Root {
             .border_1()
             .border_color(color(super::settings::client_theme::menu_border()))
             .shadow(vec![super::shadow_high()])
-            .on_mouse_down_out(cx.listener(
-                |this, event: &gpui::MouseDownEvent, _, cx| {
-                    let in_sub = ["submenu", "submenu2"].iter().any(|key| {
-                        this.tip_anchors
-                            .borrow()
-                            .get(*key)
-                            .is_some_and(|bounds| bounds.contains(&event.position))
-                    });
-                    if !in_sub
-                        && this.press_outside(super::keyboard::Layer::ContextMenu, cx)
-                        && event.button != gpui::MouseButton::Right
-                    {
-                        cx.stop_propagation();
-                    }
-                },
-            ))
+            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                let in_sub = ["submenu", "submenu2"].iter().any(|key| {
+                    this.tip_anchors
+                        .borrow()
+                        .get(*key)
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                });
+                if !in_sub
+                    && this.press_outside(super::keyboard::Layer::ContextMenu, cx)
+                    && event.button != gpui::MouseButton::Right
+                {
+                    cx.stop_propagation();
+                }
+            }))
             // `flexible_M3qk4j`: the menu grows with its labels up to 320 wide.
             .max_w(px(320.))
             // A menu taller than the window stops 96px short of its height and scrolls (user-guild: 624 of 720).
@@ -11470,14 +11476,21 @@ mod tests {
 
     #[test]
     fn a_pending_incoming_request_reads_accept_friend_request() {
-        let incoming = super::UserFacts { incoming: true, ..Default::default() };
+        let incoming = super::UserFacts {
+            incoming: true,
+            ..Default::default()
+        };
         let row = super::add_friend_row(&incoming);
         assert_eq!(row.act, Act::AddFriend);
         assert_eq!(row.label, dc_intl::tr("Accept Friend Request"));
         assert!(!row.disabled);
         let stranger = super::add_friend_row(&super::UserFacts::default());
         assert_eq!(stranger.label, dc_intl::tr("Add Friend"));
-        let blocked = super::UserFacts { incoming: true, blocked: true, ..Default::default() };
+        let blocked = super::UserFacts {
+            incoming: true,
+            blocked: true,
+            ..Default::default()
+        };
         assert!(super::add_friend_row(&blocked).disabled);
     }
 
@@ -13136,7 +13149,6 @@ mod tests {
             "All Messages",
         ));
         assert!(!without_tabs.iter().any(|l| l == "Open in New Tab"));
-
     }
 
     #[test]
