@@ -14,9 +14,9 @@
 //! experiment is off), `sD` (the All Quests list with its sort and filter popouts), `sM` (its empty states), `sZ`/`sX`
 //! (Claimed Quests) and `H` of module 863705 (the balance pill).
 
-use super::discover::{gutter_scrollbar, text};
+use super::discover::text;
 use super::motion::{PopKind, PopSide, Popout as _};
-use super::quest_bar::{QuestBarState, progress_badge};
+use super::quest_bar::QuestBarState;
 use super::quest_copy::{
     CtaAction, CtaContext, CtaSurface, CtaVariant, InstructionsContext, card_description,
     format_month_day, game_cta_subtitle, platform_menu_aria_label, platform_menu_options,
@@ -34,8 +34,8 @@ use dc_state::quests::{
     VirtualCurrencyStore, filter_and_sort,
 };
 use gpui::{
-    AnyElement, Context, IntoElement, ScrollHandle, SharedString, Window, deferred, div, img,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rgba,
+    AnyElement, Context, IntoElement, ListAlignment, ListOffset, ListState, SharedString, Window,
+    deferred, div, img, linear_color_stop, linear_gradient, list, point, prelude::*, px, rgba,
 };
 
 pub(super) const FETCH_PREFIX: &str = "quests:";
@@ -170,6 +170,33 @@ pub(crate) fn video_quest_reward_tooltip(
     )
 }
 
+struct HeroVideoView {
+    cache: std::rc::Rc<std::cell::RefCell<super::inline_video::Cache>>,
+    url: String,
+    size: (f32, f32),
+    scale: f32,
+}
+
+impl gpui::Render for HeroVideoView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        Root::quests_hero_video_element(
+            self.cache.clone(),
+            &self.url,
+            self.size,
+            self.scale,
+            cx.entity_id(),
+        )
+    }
+}
+
+struct CachedTileText {
+    heading: String,
+    reward_text: String,
+    description: String,
+    extra_note: Option<String>,
+    ends_copy: String,
+}
+
 pub(super) struct State {
     pub open: bool,
     pub tab: Tab,
@@ -177,7 +204,10 @@ pub(super) struct State {
     pub questify_sort: bool,
     pub filters: Vec<Filter>,
     pub menu: Menu,
-    pub scroll: ScrollHandle,
+    pub all_list: ListState,
+    pub claimed_list: ListState,
+    all_list_sig: (usize, usize, bool),
+    claimed_list_sig: (usize, usize, bool),
     pub store: QuestStore,
     pub currency: VirtualCurrencyStore,
     /// The hero video was asked for, and the size of its first frame once decoded.
@@ -186,10 +216,10 @@ pub(super) struct State {
     /// The Quest Home hero of the last decision (module 153229 `V`), and when it was asked for.
     pub home_hero: Option<dc_state::quests::HomeHero>,
     pub home_hero_at: Option<std::time::Instant>,
-    /// The claimed card under the pointer (`hovered_HjAsMI`).
-    pub claimed_hover: Option<String>,
-    /// Quest Home tile under the pointer (module 793217).
-    pub hovered_tile: Option<String>,
+    /// Isolated view entity for the Quest Home hero looping video.
+    hero_video_view: Option<gpui::Entity<HeroVideoView>>,
+    /// Cached formatted strings for quest tiles, cleared when `CURRENT_KEY` refreshes.
+    tile_text_cache: std::cell::RefCell<std::collections::HashMap<(String, bool, bool), CachedTileText>>,
     /// Quest whose console/desktop platform selector dropdown is open (module 793217 `eb`).
     pub open_platform_selector: Option<String>,
     /// Quest whose `Play` platform dropdown is open (module 452411 `tc`).
@@ -231,15 +261,18 @@ impl Default for State {
             questify_sort: false,
             filters: Vec::new(),
             menu: Menu::None,
-            scroll: ScrollHandle::new(),
+            all_list: ListState::new(0, ListAlignment::Top, px(600.)),
+            claimed_list: ListState::new(0, ListAlignment::Top, px(600.)),
+            all_list_sig: (0, 0, false),
+            claimed_list_sig: (0, 0, false),
             store: QuestStore::default(),
             currency: VirtualCurrencyStore::default(),
             hero_requested: false,
             hero_size: None,
             home_hero: None,
             home_hero_at: None,
-            claimed_hover: None,
-            hovered_tile: None,
+            hero_video_view: None,
+            tile_text_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             open_platform_selector: None,
             open_platform_menu: None,
             bar: QuestBarState::default(),
@@ -461,6 +494,7 @@ impl Root {
         self.trim_offscreen_on_route_change(cx);
         self.rebuild_rows();
         self.request_images();
+        self.request_current_quest_assets();
         self.quests.tab = Tab::All;
         self.quests.menu = Menu::None;
         if let Some((q_sort, sort_method)) = super::plugin_hooks::questify::initial_sort_choice() {
@@ -472,7 +506,14 @@ impl Root {
         if let Some(saved_filters) = super::plugin_hooks::questify::initial_filter_choices() {
             self.quests.filters = saved_filters;
         }
-        self.quests.scroll.set_offset(point(px(0.), px(0.)));
+        self.quests.all_list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        self.quests.claimed_list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
         // `Qh` fetches with the "cache-and-network" policy: the quests are asked for on every visit.
         if !super::plugin_hooks::questify::blocks_quest_fetch() {
             self.quests_fetch(CURRENT_KEY, dc_state::quests::CURRENT_ROUTE);
@@ -499,6 +540,39 @@ impl Root {
             self.quests.currency.begin();
         }
         cx.notify();
+    }
+
+    fn request_current_quest_assets(&mut self) {
+        let wanted: Vec<String> = self
+            .quests
+            .store
+            .quests
+            .iter()
+            .flat_map(|q| {
+                [
+                    q.config
+                        .assets_hero
+                        .as_deref()
+                        .map(|a| quest_asset(&q.id, a)),
+                    q.config
+                        .assets_reward_tile
+                        .as_deref()
+                        .or(q.config.assets_game_tile.as_deref())
+                        .map(|a| quest_still_asset_url(&q.id, a)),
+                    q.config
+                        .assets_logotype_dark
+                        .as_deref()
+                        .or(q.config.assets_logotype.as_deref())
+                        .map(|a| quest_asset(&q.id, a)),
+                ]
+            })
+            .flatten()
+            .collect();
+        for url in wanted {
+            if !self.images.contains_key(&url) {
+                self.request_image(url.clone(), url);
+            }
+        }
     }
 
     /// Fetches active quests when the gateway `READY` completes so Play/Stream quests begin heartbeats
@@ -603,39 +677,12 @@ impl Root {
                     .cloned()
                     .collect();
                 self.quests.store.apply_current(&body);
-                if !super::plugin_hooks::questify::active()
+                self.quests.tile_text_cache.borrow_mut().clear();
+                if self.quests.open
+                    || !super::plugin_hooks::questify::active()
                     || super::plugin_hooks::questify::should_preload_assets()
                 {
-                    let wanted: Vec<String> = self
-                        .quests
-                        .store
-                        .quests
-                        .iter()
-                        .flat_map(|q| {
-                            [
-                                q.config
-                                    .assets_hero
-                                    .as_deref()
-                                    .map(|a| quest_asset(&q.id, a)),
-                                q.config
-                                    .assets_reward_tile
-                                    .as_deref()
-                                    .or(q.config.assets_game_tile.as_deref())
-                                    .map(|a| quest_asset(&q.id, a)),
-                                q.config
-                                    .assets_logotype_dark
-                                    .as_deref()
-                                    .or(q.config.assets_logotype.as_deref())
-                                    .map(|a| quest_asset(&q.id, a)),
-                            ]
-                        })
-                        .flatten()
-                        .collect();
-                    for url in wanted {
-                        if !self.images.contains_key(&url) {
-                            self.request_image(url.clone(), url);
-                        }
-                    }
+                    self.request_current_quest_assets();
                 }
                 self.questify_on_quests_fetched(&prev_ids, &prev_excluded, cx);
                 self.sync_quest_heartbeats(cx);
@@ -1374,7 +1421,14 @@ impl Root {
     /// time its tab opens (`Iq` fetches when the tab mounts).
     fn select_quests_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.quests.menu = Menu::None;
-        self.quests.scroll.set_offset(point(px(0.), px(0.)));
+        self.quests.all_list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        self.quests.claimed_list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
         if self.quests.tab == tab {
             cx.notify();
             return;
@@ -1479,38 +1533,6 @@ impl Root {
         .collect()
     }
 
-    /// The quest cards of the grid (module 793217, CSS `CXA5dw` / `clpvxq` / `DLRZY4` / `bvFqCe`).
-    fn quest_tiles(&self, quests: &[&Quest], cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if quests.is_empty() {
-            return Vec::new();
-        }
-        let avail = (self.viewport.0 - self.combined_sidebar_width() - 48.).max(360.);
-        let cols = if avail >= 1180. {
-            3.
-        } else if avail >= 740. {
-            2.
-        } else {
-            1.
-        };
-        let card_w = ((avail - (cols - 1.) * 20.) / cols).clamp(320., 460.);
-        vec![
-            div()
-                .mt(px(24.))
-                .w_full()
-                .flex_none()
-                .flex()
-                .flex_wrap()
-                .gap(px(20.))
-                .children(
-                    quests
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, quest)| self.quest_tile(quest, idx == 0, card_w, cx)),
-                )
-                .into_any_element(),
-        ]
-    }
-
     /// Full Quest Home card (`eF` / `$` / `eU` / `eD` / `W` of module 793217).
     fn quest_tile(
         &self,
@@ -1526,8 +1548,6 @@ impl Root {
         let enrolled = quest.is_enrolled();
         let completed = quest.is_completed();
         let is_nitro = self.stores.account.premium_type == Some(2);
-        let hovered = self.quests.hovered_tile.as_deref() == Some(quest.id.as_str());
-        let hover_id = quest.id.clone();
 
         let hero_img = quest
             .config
@@ -1540,7 +1560,7 @@ impl Root {
             .assets_reward_tile
             .as_deref()
             .or(quest.config.assets_game_tile.as_deref())
-            .map(|a| quest_asset(&quest.id, a))
+            .map(|a| quest_still_asset_url(&quest.id, a))
             .and_then(|u| self.images.get(&u).cloned());
         let logo_img = quest
             .config
@@ -1558,16 +1578,97 @@ impl Root {
             .to_owned();
         let tile_theme = super::plugin_hooks::questify::tile_theme_for(quest, now);
         let claim_deadline = super::plugin_hooks::questify::claim_deadline_text(quest);
-        let expiry_str = format_month_day(&quest.config.expires_at);
-        let ends_copy = claim_deadline.clone().unwrap_or_else(|| {
-            dc_intl::format(
-                "7D8r4F",
-                &[(
-                    "expiryDate",
-                    Arg::Str(std::borrow::Cow::Borrowed(&expiry_str)),
-                )],
+        let is_orbs = quest.config.has_virtual_currency_reward();
+        let cache_key = (quest.id.clone(), is_nitro, claimed);
+        let (heading, reward_text, description, extra_note, ends_copy) = {
+            let mut cache = self.quests.tile_text_cache.borrow_mut();
+            let entry = cache.entry(cache_key).or_insert_with(|| {
+                let expiry_str = format_month_day(&quest.config.expires_at);
+                let ends_copy = claim_deadline.clone().unwrap_or_else(|| {
+                    dc_intl::format(
+                        "7D8r4F",
+                        &[(
+                            "expiryDate",
+                            Arg::Str(std::borrow::Cow::Borrowed(&expiry_str)),
+                        )],
+                    )
+                });
+                let heading = dc_intl::format(
+                    "EAYZAr",
+                    &[(
+                        "questName",
+                        Arg::Str(std::borrow::Cow::Borrowed(&quest.config.quest_name)),
+                    )],
+                );
+                let reward_text = if claimed && is_orbs {
+                    let orbs = quest
+                        .user_status
+                        .as_ref()
+                        .and_then(|s| s.orb_quantity_claimed)
+                        .or_else(|| quest.config.orb_quantity(is_nitro))
+                        .unwrap_or(0) as i64;
+                    dc_intl::format("nLXlh+", &[("orbAmount", Arg::Num(orbs as f64))])
+                } else if claimed {
+                    reward_name(quest, is_nitro, false)
+                } else if is_orbs {
+                    let orbs = quest.config.orb_quantity(is_nitro).unwrap_or(0) as i64;
+                    let orb_text =
+                        dc_intl::format("nLXlh+", &[("orbAmount", Arg::Num(orbs as f64))]);
+                    dc_intl::format_runs(
+                        "0IUT4Y",
+                        &[(
+                            "rewardWithArticleHook",
+                            Arg::Str(std::borrow::Cow::Borrowed(&orb_text)),
+                        )],
+                    )
+                    .into_iter()
+                    .map(|(t, _)| t)
+                    .collect()
+                } else {
+                    let with_art = reward_name(quest, is_nitro, true);
+                    dc_intl::format_runs(
+                        "0IUT4Y",
+                        &[(
+                            "rewardWithArticleHook",
+                            Arg::Str(std::borrow::Cow::Borrowed(&with_art)),
+                        )],
+                    )
+                    .into_iter()
+                    .map(|(t, _)| t)
+                    .collect()
+                };
+                let description = card_description(
+                    quest,
+                    InstructionsContext {
+                        has_nitro: is_nitro,
+                        without_markdown: false,
+                        has_game_profile_link: false,
+                        needs_to_connect: false,
+                    },
+                );
+                let extra_note = if claimed {
+                    redemption_instructions(quest, 0)
+                        .map(str::to_owned)
+                        .or_else(|| Some(game_cta_subtitle(quest)))
+                } else {
+                    None
+                };
+                CachedTileText {
+                    heading,
+                    reward_text,
+                    description,
+                    extra_note,
+                    ends_copy,
+                }
+            });
+            (
+                entry.heading.clone(),
+                entry.reward_text.clone(),
+                entry.description.clone(),
+                entry.extra_note.clone(),
+                entry.ends_copy.clone(),
             )
-        });
+        };
         let error_hints = self.quests.store.error_hints(&quest.id);
         let warning_hint = self.quests.bar.warning_override.map(|w| w.hint_text());
         let show_hint_bar = !completed
@@ -1753,7 +1854,12 @@ impl Root {
                             .h(px(30.))
                             .flex()
                             .items_center()
-                            .child(img(im).max_h(px(30.)).max_w(px(140.)))
+                            .child(
+                                img(im)
+                                    .max_h(px(30.))
+                                    .max_w(px(140.))
+                                    .max_decode_side(280),
+                            )
                     }))
                     // `bottomRow_CXA5dw`: "Promoted by" + verified badge + publisher | "Ends M/D"
                     .child(
@@ -1885,90 +1991,28 @@ impl Root {
         let pct_int = self
             .questify_tile_progress_override(quest)
             .unwrap_or_else(|| (pct * 100.).floor().clamp(0., 100.) as u64);
-        let heading = dc_intl::format(
-            "EAYZAr",
-            &[(
-                "questName",
-                Arg::Str(std::borrow::Cow::Borrowed(&quest.config.quest_name)),
-            )],
-        );
-        let is_orbs = quest.config.has_virtual_currency_reward();
-        let reward_heading: AnyElement = if claimed && is_orbs {
-            let orbs = quest
-                .user_status
-                .as_ref()
-                .and_then(|s| s.orb_quantity_claimed)
-                .or_else(|| quest.config.orb_quantity(is_nitro))
-                .unwrap_or(0) as i64;
+        let reward_heading: AnyElement = if is_orbs {
             div()
                 .flex()
                 .items_center()
                 .gap(px(4.))
                 .child(icon("pm_orbs", 14., "--text-strong"))
-                .child(text(16., 20., 600., "--text-strong").child(dc_intl::format(
-                    "nLXlh+",
-                    &[("orbAmount", Arg::Num((orbs) as f64))],
-                )))
-                .into_any_element()
-        } else if claimed {
-            text(16., 20., 600., "--text-strong")
-                .child(reward_name(quest, is_nitro, false))
-                .into_any_element()
-        } else if is_orbs {
-            let orbs = quest.config.orb_quantity(is_nitro).unwrap_or(0) as i64;
-            let orb_text = dc_intl::format("nLXlh+", &[("orbAmount", Arg::Num((orbs) as f64))]);
-            let claim_text: String = dc_intl::format_runs(
-                "0IUT4Y",
-                &[(
-                    "rewardWithArticleHook",
-                    Arg::Str(std::borrow::Cow::Borrowed(&orb_text)),
-                )],
-            )
-            .into_iter()
-            .map(|(t, _)| t)
-            .collect();
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(icon("pm_orbs", 14., "--text-strong"))
-                .child(text(16., 20., 600., "--text-strong").child(claim_text))
+                .child(text(16., 20., 600., "--text-strong").child(reward_text))
                 .into_any_element()
         } else {
-            let with_art = reward_name(quest, is_nitro, true);
-            let claim_text: String = dc_intl::format_runs(
-                "0IUT4Y",
-                &[(
-                    "rewardWithArticleHook",
-                    Arg::Str(std::borrow::Cow::Borrowed(&with_art)),
-                )],
-            )
-            .into_iter()
-            .map(|(t, _)| t)
-            .collect();
             text(16., 20., 600., "--text-strong")
-                .child(claim_text)
+                .child(reward_text)
                 .into_any_element()
-        };
-        let description = card_description(
-            quest,
-            InstructionsContext {
-                has_nitro: is_nitro,
-                without_markdown: false,
-                has_game_profile_link: false,
-                needs_to_connect: false,
-            },
-        );
-        let extra_note: Option<String> = if claimed {
-            redemption_instructions(quest, 0)
-                .map(str::to_owned)
-                .or_else(|| Some(game_cta_subtitle(quest)))
-        } else {
-            None
         };
 
         let reward_visual = if enrolled {
-            progress_badge(76., pct_int, completed)
+            super::quest_bar::progress_badge_with_image(
+                76.,
+                pct_int,
+                completed,
+                reward_img,
+                is_orbs,
+            )
         } else {
             let reward_is_nitro = quest
                 .config
@@ -2047,21 +2091,11 @@ impl Root {
             );
 
         let card_border = tile_theme
-            .map(|t| {
-                let c = if hovered {
-                    t.button_hover
-                } else {
-                    t.button_normal
-                };
-                rgba(c.to_rgba(0xff))
-            })
-            .unwrap_or_else(|| {
-                color(if hovered {
-                    "--border-normal"
-                } else {
-                    "--border-subtle"
-                })
-            });
+            .map(|t| rgba(t.button_normal.to_rgba(0xff)))
+            .unwrap_or_else(|| color("--border-subtle"));
+        let card_border_hover = tile_theme
+            .map(|t| rgba(t.button_hover.to_rgba(0xff)))
+            .unwrap_or_else(|| color("--border-normal"));
         let card_bg = tile_theme
             .map(|t| rgba(t.base.to_rgba(0xff)))
             .unwrap_or_else(|| color("--background-surface-high"));
@@ -2073,17 +2107,10 @@ impl Root {
             .rounded(px(10.))
             .border_1()
             .border_color(card_border)
+            .hover(move |s| s.border_color(card_border_hover))
             .bg(card_bg)
             .flex()
             .flex_col()
-            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                if *over {
-                    this.quests.hovered_tile = Some(hover_id.clone());
-                } else if this.quests.hovered_tile.as_deref() == Some(hover_id.as_str()) {
-                    this.quests.hovered_tile = None;
-                }
-                cx.notify();
-            }))
             .child(header)
             .children(hint_strip)
             .child(body)
@@ -2721,28 +2748,13 @@ impl Root {
 
     pub(super) fn quests_page(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let scroll = self.quests.scroll.clone();
-        let body = match self.quests.tab {
-            Tab::All => self.quests_all_body(window, cx),
-            Tab::Claimed => self.quests_claimed_body(cx),
-        };
-        let scroller = div()
-            .id("quests-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .on_scroll(cx.listener(|this, _, _, cx| {
-                // The popouts close when the page scrolls (`scrollBehavior: "close"`).
-                if this.quests.menu != Menu::None {
-                    this.quests.menu = Menu::None;
-                    cx.notify();
-                }
-            }))
-            .pr(px(GUTTER))
-            .child(body);
+        let view = self.regions.place(
+            super::regions::Kind::Quests,
+            super::regions::style_of(super::regions::Kind::Quests),
+        );
         // midnight's `.headerBar_tSk_LE` and `.scroller_jkJlMe`.
         if let Some(layout) = super::theme_layout() {
             let header = self.quests_header(cx);
@@ -2750,8 +2762,7 @@ impl Root {
                 .relative()
                 .flex_1()
                 .min_h(px(0.))
-                .child(scroller)
-                .child(gutter_scrollbar(scroll))
+                .child(view)
                 .into_any_element();
             return self.theme_page_panels(layout, header, body, cx);
         }
@@ -2773,16 +2784,23 @@ impl Root {
                     .flex_col()
                     .bg(color("--background-base-lower"))
                     .child(self.quests_header(cx))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .child(scroller)
-                            .child(gutter_scrollbar(scroll)),
-                    ),
+                    .child(div().relative().flex_1().min_h(px(0.)).child(view)),
             )
             .into_any_element()
+    }
+
+    pub(super) fn quests_region_body(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.quests_active() {
+            return div().into_any_element();
+        }
+        match self.quests.tab {
+            Tab::All => self.quests_all_body(window, cx),
+            Tab::Claimed => self.quests_claimed_body(cx),
+        }
     }
 
     /// `lP`: the 49px bar with its 24px icon, the tabs 44px on, and the balance pill at the right.
@@ -2885,83 +2903,197 @@ impl Root {
             .into_any_element()
     }
 
-    /// `sD`: the hero, the "Available Quests" row with its two buttons, and the grid or an empty state.
-    fn quests_all_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let visible = self.visible_quests();
+    /// `sD`: the hero, the "Available Quests" row with its two buttons, and the virtualized grid or an empty state.
+    fn quests_all_body(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let visible_ids: std::rc::Rc<Vec<String>> = std::rc::Rc::new(
+            self.visible_quests()
+                .into_iter()
+                .map(|q| q.id.clone())
+                .collect(),
+        );
         let filtered = !self.quests.filters.is_empty();
-        let loading = self.quests.store.is_fetching_current_quests && visible.is_empty();
-        let tiles = self.quest_tiles(&visible, cx);
-        let empty = visible.is_empty() && !loading;
+        let loading = self.quests.store.is_fetching_current_quests && visible_ids.is_empty();
+        let empty = visible_ids.is_empty() && !loading;
         let hide_hero = super::plugin_hooks::questify::hides_sponsored_banner();
-        let hero = (!hide_hero).then(|| self.quests_hero(cx));
-        let controls = self.quests_heading_controls(window, cx);
-        div()
-            .w_full()
-            .px(px(20.))
-            .py(px(24.))
-            .flex()
-            .flex_col()
-            .children(hero)
-            .child(
-                div()
-                    .parity("quests-heading")
-                    .mt(px(if hide_hero { 0. } else { 64. }))
-                    .h(px(32.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.))
-                    .child(text(20., 24., 500., "--text-strong").child("Available Quests"))
-                    .child(controls),
-            )
-            .when(empty, |this| {
-                let title = if filtered {
-                    "There is nothing to see here"
-                } else {
-                    "Sorry adventurer, there are no Quests for you right now"
-                };
-                this.child(
-                    div()
-                        .parity("quests-empty")
-                        .flex_none()
+
+        let avail = (self.viewport.0 - self.combined_sidebar_width() - 48.).max(360.);
+        let cols: usize = if avail >= 1180. {
+            3
+        } else if avail >= 740. {
+            2
+        } else {
+            1
+        };
+        let card_w = ((avail - (cols - 1) as f32 * 20.) / cols as f32).clamp(320., 460.);
+        let row_count = visible_ids.len().div_ceil(cols);
+        let item_count = 1 + row_count;
+        let sig = (item_count, cols, empty);
+        if self.quests.all_list_sig != sig {
+            self.quests.all_list_sig = sig;
+            self.quests.all_list.reset(item_count);
+        }
+        let list_state = self.quests.all_list.clone();
+        let rows = list(
+            list_state.clone(),
+            cx.processor(move |this, index: usize, window, cx| {
+                if index == 0 {
+                    if !hide_hero
+                        && let Some((url, size)) = this
+                            .quests
+                            .home_hero
+                            .as_ref()
+                            .and_then(|hero| hero.hero_video.clone())
+                            .zip(this.quests.hero_size)
+                    {
+                        let width = this
+                            .tip_anchors
+                            .borrow()
+                            .get("quests-hero")
+                            .map_or(857., |bounds| f32::from(bounds.size.width))
+                            - 2.;
+                        let (_, _, box_width, box_height) =
+                            home_hero_asset_box(size, (width, HERO_HEIGHT - 2.));
+                        let scale = this.ui_scale.get().max(1.);
+                        let cache = this.inline_videos.clone();
+                        match this.quests.hero_video_view.as_ref() {
+                            Some(entity) => {
+                                let current = entity.read(cx);
+                                if current.url != url
+                                    || current.size != (box_width, box_height)
+                                    || current.scale != scale
+                                {
+                                    entity.update(cx, |view, _| {
+                                        view.url = url;
+                                        view.size = (box_width, box_height);
+                                        view.scale = scale;
+                                    });
+                                }
+                            }
+                            None => {
+                                let entity = cx.new(|_| HeroVideoView {
+                                    cache,
+                                    url,
+                                    size: (box_width, box_height),
+                                    scale,
+                                });
+                                this.quests.hero_video_view = Some(entity);
+                            }
+                        }
+                    }
+                    let hero = (!hide_hero).then(|| this.quests_hero(cx));
+                    let controls = this.quests_heading_controls(window, cx);
+                    return div()
                         .w_full()
-                        .max_w(px(751.))
-                        .mx_auto()
-                        .p(px(88.))
                         .flex()
                         .flex_col()
-                        .items_center()
-                        .gap(px(16.))
-                        .text_center()
-                        .child(text(24., 32., 600., "--text-strong").child(title))
-                        .child(if filtered {
-                            // `LdYS1H`: "No results found. See all Quests", the link clears the filters.
-                            text(16., 20., 400., "--text-subtle")
+                        .children(hero)
+                        .child(
+                            div()
+                                .parity("quests-heading")
+                                .mt(px(if hide_hero { 0. } else { 64. }))
+                                .h(px(32.))
+                                .flex_none()
                                 .flex()
-                                .flex_wrap()
-                                .justify_center()
-                                .child("No results found.\u{a0}")
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.))
                                 .child(
-                                    div()
-                                        .id("quests-clear-filters")
-                                        .cursor_pointer()
-                                        .text_color(color("--text-link"))
-                                        .hover(|style| style.underline())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.quests.filters.clear();
-                                            cx.notify();
-                                        }))
-                                        .child("See all Quests"),
+                                    text(20., 24., 500., "--text-strong").child("Available Quests"),
                                 )
-                        } else {
-                            text(16., 20., 400., "--text-subtle").child(
-                                "We couldn't find any Quests that are a good fit for you. Some Quests are only available in certain regions or to users of certain ages. Try checking back later!",
+                                .child(controls),
+                        )
+                        .when(empty, |el| {
+                            let title = if filtered {
+                                "There is nothing to see here"
+                            } else {
+                                "Sorry adventurer, there are no Quests for you right now"
+                            };
+                            el.child(
+                                div()
+                                    .parity("quests-empty")
+                                    .flex_none()
+                                    .w_full()
+                                    .max_w(px(751.))
+                                    .mx_auto()
+                                    .p(px(88.))
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(16.))
+                                    .text_center()
+                                    .child(text(24., 32., 600., "--text-strong").child(title))
+                                    .child(if filtered {
+                                        // `LdYS1H`: "No results found. See all Quests", the link clears the filters.
+                                        text(16., 20., 400., "--text-subtle")
+                                            .flex()
+                                            .flex_wrap()
+                                            .justify_center()
+                                            .child("No results found.\u{a0}")
+                                            .child(
+                                                div()
+                                                    .id("quests-clear-filters")
+                                                    .cursor_pointer()
+                                                    .text_color(color("--text-link"))
+                                                    .hover(|style| style.underline())
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.quests.filters.clear();
+                                                        cx.notify();
+                                                    }))
+                                                    .child("See all Quests"),
+                                            )
+                                    } else {
+                                        text(16., 20., 400., "--text-subtle").child(
+                                            "We couldn't find any Quests that are a good fit for you. Some Quests are only available in certain regions or to users of certain ages. Try checking back later!",
+                                        )
+                                    }),
                             )
-                        }),
-                )
-            })
-            .children(tiles)
+                        })
+                        .into_any_element();
+                }
+
+                let start = (index - 1) * cols;
+                let end = (start + cols).min(visible_ids.len());
+                let mut cards = Vec::with_capacity(end.saturating_sub(start));
+                for (offset, qid) in visible_ids[start..end].iter().enumerate() {
+                    if let Some(quest) = this.quests.store.quests.iter().find(|q| q.id == *qid) {
+                        cards.push(this.quest_tile(quest, start + offset == 0, card_w, cx));
+                    }
+                }
+                div()
+                    .pt(px(if index == 1 { 24. } else { 20. }))
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .gap(px(20.))
+                    .children(cards)
+                    .into_any_element()
+            }),
+        )
+        .size_full()
+        .pl(px(20.))
+        .pr(px(20. + GUTTER))
+        .py(px(24.));
+        div()
+            .id("quests-scroll")
+            .relative()
+            .size_full()
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                // The popouts close when the page scrolls (`scrollBehavior: "close"`).
+                if this.quests.menu != Menu::None {
+                    this.quests.menu = Menu::None;
+                    if !super::regions::wake_kinds(cx, &[super::regions::Kind::Quests]) {
+                        cx.notify();
+                    }
+                }
+            }))
+            .child(rows)
+            .child(super::scrollbar::list_vertical(
+                list_state,
+                super::scrollbar::GUTTER,
+                false,
+                None,
+                None,
+            ))
             .into_any_element()
     }
 
@@ -3002,12 +3134,18 @@ impl Root {
                     .h(px(picture_height))
                     .into_any_element()
             });
-        // The hero's video over its still (`eF.N` with `showVideo`), playing while in view in the focused window.
-        let video = home_hero
+        // The hero's video over its still (`eF.N` with `showVideo`), playing inside its own view entity.
+        let video = self
+            .quests
+            .hero_video_view
             .as_ref()
-            .and_then(|hero| hero.hero_video.clone())
-            .zip(self.quests.hero_size)
-            .map(|(url, size)| {
+            .zip(
+                home_hero
+                    .as_ref()
+                    .and_then(|hero| hero.hero_video.as_ref())
+                    .zip(self.quests.hero_size),
+            )
+            .map(|(entity, (_, size))| {
                 let (left, top, box_width, box_height) =
                     home_hero_asset_box(size, (width, HERO_HEIGHT - 2.));
                 div()
@@ -3016,7 +3154,7 @@ impl Root {
                     .top(px(top))
                     .w(px(box_width))
                     .h(px(box_height))
-                    .child(self.quests_hero_video(&url, (box_width, box_height)))
+                    .child(entity.clone())
             });
         let background = div()
             .absolute()
@@ -3506,11 +3644,9 @@ impl Root {
         &self,
         quest: &dc_state::quests::ClaimedQuest,
         side: f32,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> AnyElement {
         let group: SharedString = format!("claimed-{}", quest.id).into();
-        let hovered = self.quests.claimed_hover.as_deref() == Some(quest.id.as_str());
-        let hover_id = quest.id.clone();
         let picture = claimed_picture(quest).and_then(|url| self.images.get(&url).cloned());
         let logo = claimed_logo(quest).and_then(|url| self.images.get(&url).cloned());
         let reward = quest.claimed_reward();
@@ -3545,15 +3681,8 @@ impl Root {
             .unwrap_or_default();
         let overlay_top = side / 2.;
         div()
-            .id(group)
-            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                if *over {
-                    this.quests.claimed_hover = Some(hover_id.clone());
-                } else if this.quests.claimed_hover.as_deref() == Some(hover_id.as_str()) {
-                    this.quests.claimed_hover = None;
-                }
-                cx.notify();
-            }))
+            .id(group.clone())
+            .group(group.clone())
             .relative()
             .w(px(side))
             .h(px(side))
@@ -3564,12 +3693,13 @@ impl Root {
                 div()
                     .absolute()
                     .inset_0()
-                    .when(hovered, |this| this.opacity(0.8))
+                    .group_hover(group.clone(), |s| s.opacity(0.8))
                     .child(
                         img(picture)
                             .size_full()
                             .rounded(px(16.))
-                            .object_fit(gpui::ObjectFit::Cover),
+                            .object_fit(gpui::ObjectFit::Cover)
+                            .max_decode_side(660),
                     )
             }))
             // `overlay_HjAsMI` with `darkThemeGradient`: `--primary-660` at the bottom, half at the middle, clear on top.
@@ -3578,11 +3708,8 @@ impl Root {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(if hovered {
-                        overlay_top - 80.
-                    } else {
-                        overlay_top
-                    }))
+                    .top(px(overlay_top))
+                    .group_hover(group.clone(), move |s| s.top(px(overlay_top - 80.)))
                     .h(px(side))
                     .bg(linear_gradient(
                         0.,
@@ -3595,17 +3722,24 @@ impl Root {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .bottom(px(if hovered { 84. } else { 20. }))
+                    .bottom(px(20.))
+                    .group_hover(group.clone(), |s| s.bottom(px(84.)))
                     .flex()
                     .justify_center()
-                    .child(img(logo).max_h(px(45.)).max_w(px(140.)))
+                    .child(
+                        img(logo)
+                            .max_h(px(45.))
+                            .max_w(px(140.))
+                            .max_decode_side(280),
+                    )
             }))
             .child(
                 div()
                     .absolute()
                     .left_0()
                     .right_0()
-                    .bottom(px(if hovered { 20. } else { -60. }))
+                    .bottom(px(-60.))
+                    .group_hover(group, |s| s.bottom(px(20.)))
                     .px(px(16.))
                     .flex()
                     .flex_col()
@@ -3633,80 +3767,119 @@ impl Root {
             .into_any_element()
     }
 
-    /// `sZ`: the claimed quests, or the spinner while they load, or the note with its art.
+    /// `sZ`: the claimed quests (virtualized), or the spinner while they load, or the note with its art.
     fn quests_claimed_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let raw_claimed = self.quests.store.claimed_by_date();
-        let claimed =
-            super::plugin_hooks::questify::sort_claimed(&raw_claimed).unwrap_or(raw_claimed);
-        let loading = self.quests.store.is_fetching_claimed_quests && claimed.is_empty();
-        let empty = claimed.is_empty() && !loading;
+        let claimed_ids: std::rc::Rc<Vec<String>> = {
+            let raw_claimed = self.quests.store.claimed_by_date();
+            let claimed =
+                super::plugin_hooks::questify::sort_claimed(&raw_claimed).unwrap_or(raw_claimed);
+            std::rc::Rc::new(claimed.into_iter().map(|q| q.id.clone()).collect())
+        };
+        let loading = self.quests.store.is_fetching_claimed_quests && claimed_ids.is_empty();
+        let empty = claimed_ids.is_empty() && !loading;
         let art = self.images.get(CLAIMED_IMAGE).cloned();
         // `gridContainer_5UwkbV`: columns of at least 230px, 24px apart, filling the page; a card is square up to 330.
         let width = (self.viewport.0 - self.combined_sidebar_width() - 40.).max(230.);
-        let columns = ((width + 24.) / (230. + 24.)).floor().max(1.);
-        let side = ((width - (columns - 1.) * 24.) / columns).min(330.);
-        let cards: Vec<AnyElement> = claimed
-            .iter()
-            .map(|quest| self.claimed_card(quest, side, cx))
-            .collect();
-        div()
-            .w_full()
-            .px(px(20.))
-            .py(px(24.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .when(!cards.is_empty(), |this| {
-                this.child(
-                    div()
+        let columns = ((width + 24.) / (230. + 24.)).floor().max(1.) as usize;
+        let side = ((width - (columns - 1) as f32 * 24.) / columns as f32).min(330.);
+        let item_count = if empty {
+            1
+        } else {
+            claimed_ids.len().div_ceil(columns)
+        };
+        let sig = (item_count, columns, empty);
+        if self.quests.claimed_list_sig != sig {
+            self.quests.claimed_list_sig = sig;
+            self.quests.claimed_list.reset(item_count);
+        }
+        let list_state = self.quests.claimed_list.clone();
+        let rows = list(
+            list_state.clone(),
+            cx.processor(move |this, index: usize, _window, cx| {
+                if empty {
+                    // `sX` (module 396478): a 440px column, the 415 by 200 art, 40px, then the note 8px down.
+                    return div()
                         .w_full()
                         .flex()
-                        .flex_wrap()
-                        .gap(px(24.))
-                        .children(cards),
-                )
-            })
-            .when(empty, |this| {
-                // `sX` (module 396478): a 440px column, the 415 by 200 art, 40px, then the note 8px down.
-                this.child(
-                    div()
-                        .parity("quests-claimed-empty")
-                        .w(px(440.))
-                        .h(px(268.))
-                        .flex()
-                        .flex_col()
-                        .items_center()
                         .justify_center()
                         .child(
                             div()
-                                .w(px(415.))
-                                .h(px(200.))
-                                .mb(px(40.))
-                                .flex_none()
-                                .children(art.map(|image| img(image).w(px(415.)).h(px(200.)))),
-                        )
-                        .child(
-                            div()
-                                .mt(px(8.))
+                                .parity("quests-claimed-empty")
+                                .w(px(440.))
+                                .h(px(268.))
                                 .flex()
-                                .text_size(px(16.))
-                                .line_height(px(20.))
-                                .text_color(color("--text-muted"))
-                                .child("You haven't completed any Quests yet!\u{a0}")
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
                                 .child(
                                     div()
-                                        .id("quests-see-all")
-                                        .cursor_pointer()
-                                        .text_color(color("--text-link"))
-                                        .hover(|style| style.underline())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.select_quests_tab(Tab::All, cx)
-                                        }))
-                                        .child("See all Quests"),
+                                        .w(px(415.))
+                                        .h(px(200.))
+                                        .mb(px(40.))
+                                        .flex_none()
+                                        .children(
+                                            art.clone()
+                                                .map(|image| img(image).w(px(415.)).h(px(200.))),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .mt(px(8.))
+                                        .flex()
+                                        .text_size(px(16.))
+                                        .line_height(px(20.))
+                                        .text_color(color("--text-muted"))
+                                        .child("You haven't completed any Quests yet!\u{a0}")
+                                        .child(
+                                            div()
+                                                .id("quests-see-all")
+                                                .cursor_pointer()
+                                                .text_color(color("--text-link"))
+                                                .hover(|style| style.underline())
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.select_quests_tab(Tab::All, cx)
+                                                }))
+                                                .child("See all Quests"),
+                                        ),
                                 ),
-                        ),
-                )
-            })
+                        )
+                        .into_any_element();
+                }
+                let start = index * columns;
+                let end = (start + columns).min(claimed_ids.len());
+                let all_claimed = this.quests.store.claimed_by_date();
+                let mut cards = Vec::with_capacity(end.saturating_sub(start));
+                for qid in &claimed_ids[start..end] {
+                    if let Some(quest) = all_claimed.iter().find(|q| q.id == *qid) {
+                        cards.push(this.claimed_card(quest, side, cx));
+                    }
+                }
+                div()
+                    .when(index > 0, |d| d.pt(px(24.)))
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .gap(px(24.))
+                    .children(cards)
+                    .into_any_element()
+            }),
+        )
+        .size_full()
+        .pl(px(20.))
+        .pr(px(20. + GUTTER))
+        .py(px(24.));
+        div()
+            .id("quests-scroll")
+            .relative()
+            .size_full()
+            .child(rows)
+            .child(super::scrollbar::list_vertical(
+                list_state,
+                super::scrollbar::GUTTER,
+                false,
+                None,
+                None,
+            ))
             .into_any_element()
     }
 }
@@ -3933,6 +4106,22 @@ pub(super) fn quest_asset_url(quest: &str, asset: &str) -> String {
     quest_asset(quest, asset)
 }
 
+/// Like [`quest_asset_url`], appending `?format=webp` for video quest reward assets (`.mp4`/`.webm`/`.mov`)
+/// so Discord's CDN returns a still WebP image that GPUI's `img()` can decode.
+pub(super) fn quest_still_asset_url(quest: &str, asset: &str) -> String {
+    let url = quest_asset(quest, asset);
+    let path = url.split('?').next().unwrap_or(&url).to_ascii_lowercase();
+    if path.ends_with(".mp4") || path.ends_with(".webm") || path.ends_with(".mov") {
+        if url.contains('?') {
+            format!("{url}&format=webp")
+        } else {
+            format!("{url}?format=webp")
+        }
+    } else {
+        url
+    }
+}
+
 impl Root {
     /// Closes the Video Quest modal and stops its underlying video playback cleanly.
     pub(super) fn close_video_quest_modal(&mut self) {
@@ -4145,7 +4334,7 @@ impl Root {
             .as_ref()
             .and_then(|q| q.config.assets_reward_tile.as_deref())
             .filter(|s| !s.is_empty())
-            .map(|asset| quest_asset(&quest_id, asset));
+            .map(|asset| quest_still_asset_url(&quest_id, asset));
         let claimed = found.as_ref().is_some_and(|q| q.is_claimed());
         if let Some(url) = &reward_image {
             self.request_image(format!("quest-reward:{quest_id}"), url.clone());
@@ -5343,6 +5532,7 @@ impl Root {
                     .size_full()
                     .rounded(px(if has_learn { 7. } else { 3. }))
                     .object_fit(gpui::ObjectFit::Cover)
+                    .max_decode_side(((size * 2.).ceil() as u32).max(160))
             }))
             .when(!has_image, |d| {
                 d.child(icon(
@@ -5478,6 +5668,7 @@ pub(super) fn render_quest_tile_banner(
         Some(im) => img(im)
             .size_full()
             .object_fit(gpui::ObjectFit::Cover)
+            .max_decode_side(360)
             .into_any_element(),
         None => div()
             .size_full()
@@ -5540,12 +5731,16 @@ fn quest_asset(quest: &str, asset: &str) -> String {
     }
 }
 
-/// The claimed reward's still picture (`reward`: the video when there is one; this client shows the picture).
+/// The claimed reward's still picture (`reward`: the video when there is one; Discord's CDN converts video
+/// assets to WebP with `?format=webp`).
 fn claimed_picture(quest: &dc_state::quests::ClaimedQuest) -> Option<String> {
     let reward = quest.claimed_reward();
+    let assets = &quest.raw["config"]["assets"];
     reward["asset"]
         .as_str()
-        .map(|asset| quest_asset(&quest.id, asset))
+        .or_else(|| assets["reward_tile"].as_str())
+        .or_else(|| assets["game_tile"].as_str())
+        .map(|asset| quest_still_asset_url(&quest.id, asset))
 }
 
 /// `logo_type` in the dark theme: `logotype_dark`, else `logotype`.

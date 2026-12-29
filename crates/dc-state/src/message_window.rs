@@ -245,7 +245,7 @@ pub fn has_more(spec: &FetchSpec, ids: &[Id]) -> (bool, bool) {
     let after = spec.after.is_some();
     let plain = !before && !after;
     let around = spec.jump.as_ref().and_then(|jump| jump.message_id);
-    let full = ids.len() == spec.limit as usize;
+    let full = ids.len() >= spec.limit as usize;
     let mut more_before = around.is_some() || (full && (before || plain));
     let mut more_after = around.is_some() || (after && full);
     if let Some(target) = around {
@@ -927,6 +927,20 @@ mod tests {
         around.last_message_id = Some(129);
         assert_eq!(
             has_more(&around, &(100..130).rev().collect::<Vec<_>>()),
+            (true, false)
+        );
+        // Plugin-injected deleted messages can push a full page above `limit`.
+        let oversized: Vec<Id> = (1..=21).rev().collect();
+        assert_eq!(
+            has_more(&spec(Some(50), None, 20, None), &oversized),
+            (true, false)
+        );
+        assert_eq!(
+            has_more(&spec(None, Some(0), 20, None), &oversized),
+            (false, true)
+        );
+        assert_eq!(
+            has_more(&spec(None, None, 20, None), &oversized),
             (true, false)
         );
     }

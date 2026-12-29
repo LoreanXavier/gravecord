@@ -5158,9 +5158,10 @@ impl Root {
                 // landed on with them. This run's READY opens the channel again (`reopen_at_first_ready`).
                 let old_acks = self.hydrated_from_cache;
                 self.messages_retry_attempts.remove(&channel);
-                self.stores.load_messages_since(
+                self.stores.load_messages_since_with_server_page(
                     channel,
                     hooked.as_ref().unwrap_or(&page),
+                    hooked.as_ref().map(|_| &page),
                     started_ms,
                 );
                 self.message_logger_put_back(channel);
@@ -6602,6 +6603,7 @@ impl Root {
                 // A Shop picture likewise: the Shop page is the main view's own drawing, and its fifty pictures each
                 // rebuilt the sidebar, the header and the rest beside it.
                 let picker_only = crate::net::is_picker_image(&key);
+                let lightbox_only = key.starts_with("lightbox:");
                 let shop = key.starts_with("shop:img:")
                     && self.shop_active()
                     && self.profile_editor.is_none()
@@ -6618,6 +6620,14 @@ impl Root {
                 if network_back {
                     // Pictures resting after the failures go out again as the views draw them.
                     cx.notify();
+                    return;
+                }
+                if lightbox_only {
+                    if self.lightbox.is_some()
+                        && !regions::wake_kinds(cx, &[regions::Kind::Lightbox])
+                    {
+                        cx.notify();
+                    }
                     return;
                 }
                 if redraw == image_retry::Redraw::Nothing {

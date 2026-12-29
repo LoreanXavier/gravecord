@@ -390,7 +390,11 @@ impl Root {
             .assets_game_tile
             .as_deref()
             .or(quest.config.assets_reward_tile.as_deref())
-            .and_then(|a| self.images.get(&quest_asset_url(&quest.id, a)).cloned());
+            .and_then(|a| {
+                self.images
+                    .get(&super::quests::quest_still_asset_url(&quest.id, a))
+                    .cloned()
+            });
         let logo_alt = dc_intl::format(
             "rtm15P",
             &[("name", Arg::Str(Cow::Borrowed(&quest.config.game_title)))],

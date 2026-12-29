@@ -303,6 +303,358 @@ impl Drop for BrowserCaptcha {
     }
 }
 
+/// A short-lived captcha popup window on Linux showing [`BrowserCaptcha::url`] without leaving
+/// Electron running persistently or opening the user's main browser tab. Prefers an on-demand
+/// system `electron` process (auto-falling back to ANGLE SwiftShader if the GPU process crashes),
+/// then a Chromium `--app=` window, then WebKitGTK 4.1. Dropping it closes, reaps, and deletes the
+/// ephemeral temp directory automatically.
+pub struct PopupWindow {
+    #[cfg(target_os = "linux")]
+    child: Option<std::process::Child>,
+    #[cfg(target_os = "linux")]
+    temp_dir: Option<std::path::PathBuf>,
+    #[cfg(target_os = "linux")]
+    electron_url: Option<String>,
+    #[cfg(target_os = "linux")]
+    electron_sw_retried: bool,
+}
+
+#[cfg(target_os = "linux")]
+const ELECTRON_GPU_RETRY_CODE: i32 = 42;
+
+#[cfg(target_os = "linux")]
+const ELECTRON_POPUP_MAIN_JS: &str = r#"const { app, BrowserWindow } = require('electron');
+
+const url = process.argv.find((arg) => typeof arg === 'string' && arg.startsWith('http://127.0.0.1:'));
+if (!url) {
+  app.exit(1);
+}
+
+const useSw = process.env.GRAVECORD_CAPTCHA_SW === '1';
+app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+if (useSw) {
+  app.commandLine.appendSwitch('use-gl', 'angle');
+  app.commandLine.appendSwitch('use-angle', 'swiftshader');
+  app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+}
+
+if (!useSw) {
+  app.on('child-process-gone', (_event, details) => {
+    if (details && details.type === 'GPU') {
+      app.exit(42);
+    }
+  });
+}
+
+app.on('window-all-closed', () => app.quit());
+process.on('SIGTERM', () => app.quit());
+process.stdin.resume();
+process.stdin.on('end', () => app.quit());
+process.stdin.on('error', () => app.quit());
+
+app.whenReady().then(() => {
+  const win = new BrowserWindow({
+    width: 440,
+    height: 620,
+    title: 'Discord Verification',
+    autoHideMenuBar: true,
+    alwaysOnTop: true,
+    resizable: true,
+    backgroundColor: '#1e1f22',
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      partition: 'in-memory',
+    },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, target) => {
+    if (!target.startsWith('http://127.0.0.1:')) {
+      event.preventDefault();
+    }
+  });
+  win.loadURL(url).catch((err) => {
+    if (err && err.code === 'ERR_ABORTED') return;
+    console.error('loadURL failed:', err && err.message ? err.message : err);
+    app.exit(1);
+  });
+});
+"#;
+
+#[cfg(target_os = "linux")]
+const WEBKIT_POPUP_SCRIPT: &str = r#"import signal, sys
+try:
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import Gdk, Gtk, WebKit2
+except Exception:
+    sys.exit(1)
+
+url = sys.argv[1] if len(sys.argv) > 1 else ""
+if not url.startswith("http://127.0.0.1:"):
+    sys.exit(1)
+
+settings = Gtk.Settings.get_default()
+if settings is not None:
+    settings.set_property("gtk-application-prefer-dark-theme", True)
+
+win = Gtk.Window(title="Discord Verification")
+win.set_default_size(440, 620)
+win.set_position(Gtk.WindowPosition.CENTER)
+win.set_keep_above(True)
+win.set_resizable(True)
+
+header = Gtk.HeaderBar()
+header.set_show_close_button(True)
+header.set_title("Discord Verification")
+win.set_titlebar(header)
+
+bg = Gdk.RGBA(0.118, 0.122, 0.133, 1.0)
+ctx = WebKit2.WebContext.new_ephemeral()
+try:
+    ctx.get_cookie_manager().set_accept_policy(WebKit2.CookieAcceptPolicy.ALWAYS)
+except Exception:
+    pass
+view = WebKit2.WebView.new_with_context(ctx)
+view.set_background_color(bg)
+view.load_uri(url)
+
+win.add(view)
+win.connect("destroy", Gtk.main_quit)
+signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
+win.show_all()
+Gtk.main()
+"#;
+
+#[cfg(target_os = "linux")]
+fn create_popup_temp_dir() -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = std::env::temp_dir().join(format!(
+        "gravecord-captcha-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .ok()?;
+    Some(dir)
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_electron_popup(
+    dir: &std::path::Path,
+    url: &str,
+    use_sw: bool,
+) -> Option<std::process::Child> {
+    let stderr = std::fs::File::create(dir.join("electron.log"))
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(|_| std::process::Stdio::null());
+    let mut cmd = std::process::Command::new("electron");
+    cmd.arg(dir)
+        .arg(format!("--user-data-dir={}", dir.join("profile").display()))
+        .arg(url)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr);
+    if use_sw {
+        cmd.env("GRAVECORD_CAPTCHA_SW", "1");
+    } else {
+        cmd.env_remove("GRAVECORD_CAPTCHA_SW");
+    }
+    cmd.spawn().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn open_electron_popup(url: &str) -> Option<PopupWindow> {
+    let dir = create_popup_temp_dir()?;
+    if std::fs::write(
+        dir.join("package.json"),
+        r#"{"name":"gravecord-captcha","main":"main.js"}"#,
+    )
+    .is_err()
+        || std::fs::write(dir.join("main.js"), ELECTRON_POPUP_MAIN_JS).is_err()
+    {
+        let _ = std::fs::remove_dir_all(&dir);
+        return None;
+    }
+    // Default to ANGLE SwiftShader on Linux so Electron 44 GPU process crashes (SIGILL/SIGSEGV)
+    // do not race with page load and force a fallback to the external browser.
+    let start_sw = std::env::var_os("GRAVECORD_CAPTCHA_HW_GPU").is_none();
+    let Some(child) = spawn_electron_popup(&dir, url, start_sw) else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return None;
+    };
+    Some(PopupWindow {
+        child: Some(child),
+        temp_dir: Some(dir),
+        electron_url: Some(url.to_owned()),
+        electron_sw_retried: start_sw,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn open_chromium_app_popup(url: &str) -> Option<PopupWindow> {
+    let dir = create_popup_temp_dir()?;
+    for bin in ["chromium", "google-chrome", "brave-browser", "brave"] {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.arg(format!("--app={url}"))
+            .arg("--window-size=440,620")
+            .arg(format!("--user-data-dir={}", dir.join("profile").display()))
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg("--disable-sync")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Ok(child) = cmd.spawn() {
+            return Some(PopupWindow {
+                child: Some(child),
+                temp_dir: Some(dir),
+                electron_url: None,
+                electron_sw_retried: false,
+            });
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn open_webkit_popup(url: &str) -> Option<PopupWindow> {
+    let mut cmd = std::process::Command::new("python3");
+    cmd.arg("-c")
+        .arg(WEBKIT_POPUP_SCRIPT)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // WebKitGTK 2.42+ DMA-BUF renderer commonly leaves hCaptcha challenge canvases blank on Wayland.
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+    let child = cmd.spawn().ok()?;
+    Some(PopupWindow {
+        child: Some(child),
+        temp_dir: None,
+        electron_url: None,
+        electron_sw_retried: false,
+    })
+}
+
+impl PopupWindow {
+    /// Launches an ephemeral popup window for a loopback `BrowserCaptcha` URL on Linux.
+    /// Returns `None` on non-Linux platforms or if no popup runtime can be spawned.
+    pub fn open(url: &str) -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            if !url.starts_with("http://127.0.0.1:") {
+                return None;
+            }
+            open_electron_popup(url)
+                .or_else(|| open_chromium_app_popup(url))
+                .or_else(|| open_webkit_popup(url))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = url;
+            None
+        }
+    }
+
+    /// Returns `true` once if the popup exited unexpectedly (e.g. runtime missing or crashed),
+    /// signalling the caller to fall back to the system browser. If Electron's hardware GPU
+    /// process crashed (`ELECTRON_GPU_RETRY_CODE`), transparently relaunches once with ANGLE
+    /// SwiftShader and returns `false`.
+    pub fn check_failed(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let Some(child) = self.child.as_mut() else {
+                return false;
+            };
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if status.code() == Some(ELECTRON_GPU_RETRY_CODE)
+                        && !self.electron_sw_retried
+                        && let (Some(dir), Some(url)) =
+                            (self.temp_dir.as_deref(), self.electron_url.as_deref())
+                    {
+                        self.electron_sw_retried = true;
+                        tracing::info!(
+                            "dc_webhost: Electron GPU process crashed; retrying captcha popup with ANGLE SwiftShader"
+                        );
+                        if let Some(retry) = spawn_electron_popup(dir, url, true) {
+                            self.child = Some(retry);
+                            return false;
+                        }
+                    }
+                    self.child = None;
+                    if !status.success() {
+                        let log_tail = self
+                            .temp_dir
+                            .as_deref()
+                            .and_then(|d| std::fs::read_to_string(d.join("electron.log")).ok())
+                            .map(|s| {
+                                s.lines()
+                                    .rev()
+                                    .take(6)
+                                    .collect::<Vec<_>>()
+                                    .into_iter()
+                                    .rev()
+                                    .collect::<Vec<_>>()
+                                    .join(" | ")
+                            })
+                            .unwrap_or_default();
+                        tracing::warn!(
+                            "dc_webhost: captcha popup exited with status {status:?}: {log_tail}"
+                        );
+                    }
+                    !status.success()
+                }
+                Ok(None) => false,
+                Err(_) => {
+                    self.child = None;
+                    true
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+}
+
+impl Drop for PopupWindow {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(mut child) = self.child.take() {
+                drop(child.stdin.take());
+                let deadline = Instant::now() + Duration::from_millis(750);
+                let mut exited = false;
+                while Instant::now() < deadline {
+                    if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                        exited = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                if !exited {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            if let Some(dir) = self.temp_dir.take() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
 /// Serves until a token arrives, [`WAIT`] passes or `stop` is set. The listener closes when this returns.
 fn listen(
     listener: TcpListener,

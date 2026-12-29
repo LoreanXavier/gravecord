@@ -1781,7 +1781,11 @@ impl Root {
             self.clear_profile_editor_selection();
         }
         let user = self.profile_editor_user();
+        let palette = self.profile_editor_palette();
         self.profile_editor_request_art(&user);
+        let header_bg = palette.token("--control-secondary-background-default");
+        let header_hover = palette.token("--control-secondary-background-hover");
+        let header_fg = palette.token("--control-secondary-text-default");
         // `modalHeaderButtons_ZhNJfE`: 8px from the top (below the title bar under 785px) and the right.
         let close = div()
             .id("profile-editor-close")
@@ -1793,17 +1797,18 @@ impl Root {
                     .id("profile-editor-close-button")
                     .size(px(32.))
                     .rounded(px(crate::ui::theme_radius(8.)))
-                    .bg(color("--control-secondary-background-default"))
-                    .hover(|style| style.bg(color("--control-secondary-background-hover")))
+                    .bg(header_bg)
+                    .hover(move |style| style.bg(header_hover))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(super::icon(
-                        "modal_close",
-                        16.,
-                        "--control-secondary-text-default",
-                    ))
+                    .child(
+                        gpui::svg()
+                            .path("icons/modal_close.svg")
+                            .size(px(16.))
+                            .text_color(header_fg),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| this.close_profile_editor(cx))),
             );
         // `UserProfileModalV2` (module 927071) is on the legacy modal root (`root__KoJTP` in the capture, `EO` in
@@ -1836,17 +1841,18 @@ impl Root {
                 .size(px(32.))
                 .rounded(px(crate::ui::theme_radius(8.)))
                 .backdrop_blur(px(4.))
-                .bg(color("--control-secondary-background-default"))
-                .hover(|style| style.bg(color("--control-secondary-background-hover")))
+                .bg(header_bg)
+                .hover(move |style| style.bg(header_hover))
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .child(super::icon(
-                    "profile_editor_collapse",
-                    16.,
-                    "--control-secondary-text-default",
-                ))
+                .child(
+                    gpui::svg()
+                        .path("icons/profile_editor_collapse.svg")
+                        .size(px(16.))
+                        .text_color(header_fg),
+                )
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(open) = this.profile_editor.as_mut() {
                         open.panel_collapsed = false;

@@ -1316,6 +1316,28 @@ fn save_to_disk_cache(work: impl FnOnce() + Send + 'static) {
         work,
     ));
 }
+/// Whether `url` is a Discord Quest image asset (excluding un-converted video streams).
+fn is_quest_image_url(url: &str) -> bool {
+    if !url.contains("/quests/") {
+        return false;
+    }
+    let (path, query) = match url.split_once('?') {
+        Some((p, q)) => (p, q.split('#').next().unwrap_or(q)),
+        None => (url.split('#').next().unwrap_or(url), ""),
+    };
+    let lower_path = path.to_ascii_lowercase();
+    let is_video = lower_path.ends_with(".mp4")
+        || lower_path.ends_with(".webm")
+        || lower_path.ends_with(".mov");
+    !is_video
+        || query.split('&').any(|pair| {
+            pair.eq_ignore_ascii_case("format=webp")
+                || pair.eq_ignore_ascii_case("format=png")
+                || pair.eq_ignore_ascii_case("format=jpeg")
+                || pair.eq_ignore_ascii_case("format=jpg")
+        })
+}
+
 /// Pure classification of whether an asset kind is suitable for `img-cache` raw disk persistence.
 pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
     if url.starts_with("data:")
@@ -1376,6 +1398,7 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
         || url.contains("/discovery-splashes/")
         || url.contains("/splashes/")
         || url.contains("/icons/")
+        || is_quest_image_url(url)
 }
 
 /// Content-addressed CDN assets cached raw on disk under `img-cache` when the start cache is active.
@@ -8982,6 +9005,18 @@ Connection: close
         assert!(super::disk_cacheable_raw_image_kind(
             "discover:img:icon",
             "https://cdn.discordapp.com/icons/1/abc.webp?size=96"
+        ));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "https://cdn.discordapp.com/quests/123/hero.png",
+            "https://cdn.discordapp.com/quests/123/hero.png"
+        ));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "https://cdn.discordapp.com/quests/123/reward.mp4?format=webp",
+            "https://cdn.discordapp.com/quests/123/reward.mp4?format=webp"
+        ));
+        assert!(!super::disk_cacheable_raw_image_kind(
+            "https://cdn.discordapp.com/quests/123/trailer.mp4",
+            "https://cdn.discordapp.com/quests/123/trailer.mp4"
         ));
         assert!(!super::disk_cacheable_raw_image_kind(
             "nitro-art:gift-box-lottie",

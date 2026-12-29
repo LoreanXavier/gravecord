@@ -1800,7 +1800,7 @@ index 12f3f08..90e35f9 100644
      SwitchAnchor,
  }
 diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
-index 9b34aa2..3bf3556 100644
+index 9b34aa2..5e771e0 100644
 --- a/crates/gpui/src/elements/div.rs
 +++ b/crates/gpui/src/elements/div.rs
 @@ -23,8 +23,9 @@ use crate::{
@@ -2165,7 +2165,80 @@ index 9b34aa2..3bf3556 100644
              }
          }
  
-@@ -3395,6 +3584,16 @@ impl Interactivity {
+@@ -2995,6 +3184,7 @@ impl Interactivity {
+         }
+ 
+         if let Some(element_state) = element_state {
++            let current_view = window.current_view();
+             if !click_listeners.is_empty()
+                 || !aux_click_listeners.is_empty()
+                 || drag_listener.is_some()
+@@ -3018,13 +3208,13 @@ impl Interactivity {
+                     let pending_mouse_down = pending_mouse_down.clone();
+                     let hitbox = hitbox.clone();
+                     let has_aux_click_listeners = !aux_click_listeners.is_empty();
+-                    move |event: &MouseDownEvent, phase, window, _cx| {
++                    move |event: &MouseDownEvent, phase, window, cx| {
+                         if phase == DispatchPhase::Bubble
+                             && (event.button == MouseButton::Left || has_aux_click_listeners)
+                             && hitbox.is_hovered(window)
+                         {
+                             *pending_mouse_down.borrow_mut() = Some(event.clone());
+-                            window.refresh();
++                            cx.notify(current_view);
+                         }
+                     }
+                 });
+@@ -3152,7 +3342,7 @@ impl Interactivity {
+                             let mut pending_mouse_down = pending_mouse_down.borrow_mut();
+                             if pending_mouse_down.is_some() && hitbox.is_hovered(window) {
+                                 captured_mouse_down = pending_mouse_down.take();
+-                                window.refresh();
++                                cx.notify(current_view);
+                             } else if pending_mouse_down.is_some() {
+                                 // Clear the pending mouse down event (without firing click handlers)
+                                 // if the hitbox is not being hovered.
+@@ -3160,7 +3350,7 @@ impl Interactivity {
+                                 // immediately after being clicked.
+                                 // See https://github.com/zed-industries/zed/issues/24600 for more details
+                                 pending_mouse_down.take();
+-                                window.refresh();
++                                cx.notify(current_view);
+                             }
+                         }
+                         // Fire click handlers during the bubble phase.
+@@ -3300,10 +3490,10 @@ impl Interactivity {
+ 
+             {
+                 let active_state = active_state.clone();
+-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _cx| {
++                window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
+                     if phase == DispatchPhase::Capture && active_state.borrow().is_clicked() {
+                         *active_state.borrow_mut() = ElementClickedState::default();
+-                        window.refresh();
++                        cx.notify(current_view);
+                     }
+                 });
+             }
+@@ -3314,7 +3504,7 @@ impl Interactivity {
+                     .as_ref()
+                     .and_then(|group_active| GroupHitboxes::get(&group_active.group, cx));
+                 let hitbox = hitbox.clone();
+-                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _cx| {
++                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                     if phase == DispatchPhase::Bubble && !window.default_prevented() {
+                         let group_hovered = active_group_hitbox
+                             .is_some_and(|group_hitbox_id| group_hitbox_id.is_hovered(window));
+@@ -3324,7 +3514,7 @@ impl Interactivity {
+                                 group: group_hovered,
+                                 element: element_hovered,
+                             };
+-                            window.refresh();
++                            cx.notify(current_view);
+                         }
+                     }
+                 });
+@@ -3395,6 +3585,16 @@ impl Interactivity {
              let allow_concurrent_scroll = style.allow_concurrent_scroll;
              let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
              let line_height = window.line_height();
@@ -2182,7 +2255,7 @@ index 9b34aa2..3bf3556 100644
              let hitbox = hitbox.clone();
              let current_view = window.current_view();
              window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-@@ -3412,22 +3611,16 @@ impl Interactivity {
+@@ -3412,22 +3612,16 @@ impl Interactivity {
                              .filter(&mut delta, event.touch_phase);
                      }
  
@@ -7818,7 +7891,7 @@ index 1eea420..4335a66 100644
  }
  
 diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
-index 5691782..1ba268f 100644
+index 5691782..177e79e 100644
 --- a/crates/gpui/src/text_system/line.rs
 +++ b/crates/gpui/src/text_system/line.rs
 @@ -142,6 +142,7 @@ impl ShapedLine {
@@ -7850,9 +7923,14 @@ index 5691782..1ba268f 100644
  
          paint_line(
              origin,
-@@ -545,8 +553,12 @@ fn paint_line(
+@@ -544,9 +552,17 @@ fn paint_line(
+         align_width,
          wrap_boundaries,
      );
++    let mask = window.content_mask().bounds;
++    if window.paint_scale_bounds(line_bounds).intersect(&mask).is_empty() {
++        return Ok(());
++    }
      window.paint_layer(line_bounds, |window| {
 -        let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
 -        let baseline_offset = point(px(0.), padding_top + layout.ascent);
@@ -7865,7 +7943,7 @@ index 5691782..1ba268f 100644
          let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
          let mut decoration_runs = decoration_runs.iter();
          let mut wraps = wrap_boundaries.iter().peekable();
-@@ -728,8 +740,12 @@ fn paint_line(
+@@ -728,8 +744,12 @@ fn paint_line(
                      size: max_glyph_size,
                  };
  
@@ -7879,7 +7957,18 @@ index 5691782..1ba268f 100644
                      let vertical_offset = point(px(0.0), glyph.position.y);
                      if glyph.is_emoji {
                          window.paint_emoji(
-@@ -1042,6 +1058,7 @@ mod tests {
+@@ -807,6 +827,10 @@ fn paint_line_background(
+         align_width,
+         wrap_boundaries,
+     );
++    let mask = window.content_mask().bounds;
++    if window.paint_scale_bounds(line_bounds).intersect(&mask).is_empty() {
++        return Ok(());
++    }
+     window.paint_layer(line_bounds, |window| {
+         let mut decoration_runs = decoration_runs.iter();
+         let mut wraps = wrap_boundaries.iter().peekable();
+@@ -1042,6 +1066,7 @@ mod tests {
                  runs: vec![ShapedRun {
                      font_id: FontId(0),
                      glyphs: shaped_glyphs,
@@ -7887,7 +7976,7 @@ index 5691782..1ba268f 100644
                  }],
                  len: text.len(),
              }),
-@@ -1508,6 +1525,7 @@ mod tests {
+@@ -1508,6 +1533,7 @@ mod tests {
                                  is_emoji: false,
                              },
                          ],
@@ -7895,7 +7984,7 @@ index 5691782..1ba268f 100644
                      },
                      ShapedRun {
                          font_id: FontId(1),
-@@ -1531,6 +1549,7 @@ mod tests {
+@@ -1531,6 +1557,7 @@ mod tests {
                                  is_emoji: false,
                              },
                          ],
@@ -7903,7 +7992,7 @@ index 5691782..1ba268f 100644
                      },
                  ],
                  len: 6,
-@@ -1754,6 +1773,7 @@ mod tests {
+@@ -1754,6 +1781,7 @@ mod tests {
                                  is_emoji: false,
                              },
                          ],
@@ -7911,7 +8000,7 @@ index 5691782..1ba268f 100644
                      },
                      ShapedRun {
                          font_id: FontId(8),
-@@ -1771,6 +1791,7 @@ mod tests {
+@@ -1771,6 +1799,7 @@ mod tests {
                                  is_emoji: false,
                              },
                          ],
@@ -8818,7 +8907,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..ad306ba 100644
+index 4e2e1a7..47607c1 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -9380,7 +9469,7 @@ index 4e2e1a7..ad306ba 100644
              activation_observers: SingleSubscriberSet::new(),
              focus: None,
              focus_enabled: true,
-@@ -2475,6 +2784,120 @@ impl ContentMask<Pixels> {
+@@ -2475,6 +2784,180 @@ impl ContentMask<Pixels> {
      }
  }
  
@@ -9445,6 +9534,37 @@ index 4e2e1a7..ad306ba 100644
 +    }
 +}
 +
++fn frame_log_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| std::env::var_os("GRAVECORD_FRAME_LOG").is_some_and(|v| v != "0"))
++}
++
++fn maybe_log_frame(
++    kind: &str,
++    layout_ms: f64,
++    prepaint_ms: f64,
++    paint_ms: f64,
++    atlas_ms: f64,
++    present_ms: f64,
++) {
++    let total = layout_ms + prepaint_ms + paint_ms + present_ms;
++    if total < 8.0 {
++        return;
++    }
++    static LAST_LOG_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++    let now_ms = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_or(0, |d| d.as_millis() as u64);
++    let prev = LAST_LOG_MS.load(std::sync::atomic::Ordering::Relaxed);
++    if now_ms.saturating_sub(prev) < 100 {
++        return;
++    }
++    LAST_LOG_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
++    eprintln!(
++        "[frame:{kind}] total={total:.2}ms layout={layout_ms:.2}ms prepaint={prepaint_ms:.2}ms paint={paint_ms:.2}ms atlas={atlas_ms:.2}ms present={present_ms:.2}ms"
++    );
++}
++
 +fn record_draw_phases(
 +    start: std::time::Instant,
 +    layout: std::time::Instant,
@@ -9452,19 +9572,48 @@ index 4e2e1a7..ad306ba 100644
 +    end: std::time::Instant,
 +) {
 +    use std::sync::atomic::Ordering::Relaxed;
-+    DRAW_PHASE_NS[0].fetch_add((layout - start).as_nanos() as u64, Relaxed);
-+    DRAW_PHASE_NS[1].fetch_add((prepaint - layout).as_nanos() as u64, Relaxed);
-+    DRAW_PHASE_NS[2].fetch_add((end - prepaint).as_nanos() as u64, Relaxed);
++    let layout_ns = (layout - start).as_nanos() as u64;
++    let prepaint_ns = (prepaint - layout).as_nanos() as u64;
++    let paint_ns = (end - prepaint).as_nanos() as u64;
++    DRAW_PHASE_NS[0].fetch_add(layout_ns, Relaxed);
++    DRAW_PHASE_NS[1].fetch_add(prepaint_ns, Relaxed);
++    DRAW_PHASE_NS[2].fetch_add(paint_ns, Relaxed);
 +    DRAW_PHASE_NS[3].fetch_add(1, Relaxed);
++    if frame_log_enabled() {
++        static LAST_ATLAS_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++        let cur_atlas = DRAW_PHASE_NS[11].load(Relaxed);
++        let prev_atlas = LAST_ATLAS_NS.swap(cur_atlas, Relaxed);
++        let atlas_ns = cur_atlas.saturating_sub(prev_atlas);
++        maybe_log_frame(
++            "draw",
++            layout_ns as f64 / 1e6,
++            prepaint_ns as f64 / 1e6,
++            paint_ns as f64 / 1e6,
++            atlas_ns as f64 / 1e6,
++            0.0,
++        );
++    }
 +}
 +
 +/// A frame the window drew and presented on its own (not one a script drew): the draw, the present and the clearing
 +/// after it.
 +fn record_frame(start: std::time::Instant, drawn: std::time::Instant, end: std::time::Instant) {
 +    use std::sync::atomic::Ordering::Relaxed;
-+    DRAW_PHASE_NS[4].fetch_add((drawn - start).as_nanos() as u64, Relaxed);
-+    DRAW_PHASE_NS[5].fetch_add((end - drawn).as_nanos() as u64, Relaxed);
++    let draw_ns = (drawn - start).as_nanos() as u64;
++    let present_ns = (end - drawn).as_nanos() as u64;
++    DRAW_PHASE_NS[4].fetch_add(draw_ns, Relaxed);
++    DRAW_PHASE_NS[5].fetch_add(present_ns, Relaxed);
 +    DRAW_PHASE_NS[6].fetch_add(1, Relaxed);
++    if frame_log_enabled() {
++        maybe_log_frame(
++            "frame",
++            0.0,
++            0.0,
++            draw_ns as f64 / 1e6,
++            0.0,
++            present_ns as f64 / 1e6,
++        );
++    }
 +}
 +
 +static FRAME_PRESENTED_HOOK: std::sync::OnceLock<fn(u64, std::time::Instant, std::time::Instant)> =
@@ -9501,7 +9650,7 @@ index 4e2e1a7..ad306ba 100644
  impl Window {
      fn mark_view_dirty(&mut self, view_id: EntityId) {
          // Mark ancestor views as dirty. If already in the `dirty_views` set, then all its ancestors
-@@ -2490,6 +2913,11 @@ impl Window {
+@@ -2490,6 +2973,11 @@ impl Window {
          }
      }
  
@@ -9513,7 +9662,7 @@ index 4e2e1a7..ad306ba 100644
      pub(crate) fn refresh_visibility(&mut self, cx: &mut App) {
          let visibility = self.platform_window.visibility();
          if self.visibility != visibility {
-@@ -2588,18 +3016,165 @@ impl Window {
+@@ -2588,18 +3076,165 @@ impl Window {
      }
  
      /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
@@ -9679,7 +9828,7 @@ index 4e2e1a7..ad306ba 100644
      /// Obtain the currently focused [`FocusHandle`]. If no elements are focused, returns `None`.
      pub fn focused(&self, cx: &App) -> Option<FocusHandle> {
          self.focus
-@@ -2919,8 +3494,19 @@ impl Window {
+@@ -2919,8 +3554,19 @@ impl Window {
      }
  
      /// Schedule the given closure to be run directly after the current frame is rendered.
@@ -9700,7 +9849,7 @@ index 4e2e1a7..ad306ba 100644
          self.platform_window.schedule_frame();
          // Next-frame callbacks create frame demand without dirtying the
          // window, so the platform's frame source must be woken explicitly.
-@@ -2939,6 +3525,7 @@ impl Window {
+@@ -2939,6 +3585,7 @@ impl Window {
      /// which automatically respects [`App::reduce_motion`]. When using this
      /// method directly for decorative motion, check [`App::reduce_motion`]
      /// and skip the frame request when it is set.
@@ -9708,7 +9857,7 @@ index 4e2e1a7..ad306ba 100644
      pub fn request_animation_frame(&self) {
          let entity = self.current_view();
          self.on_next_frame(move |_, cx| cx.notify(entity));
-@@ -2995,15 +3582,37 @@ impl Window {
+@@ -2995,15 +3642,37 @@ impl Window {
          })
      }
  
@@ -9749,7 +9898,7 @@ index 4e2e1a7..ad306ba 100644
  
          self.refresh();
  
-@@ -3119,6 +3728,12 @@ impl Window {
+@@ -3119,6 +3788,12 @@ impl Window {
          self.rendered_frame.scene.underlines.clone()
      }
  
@@ -9762,7 +9911,7 @@ index 4e2e1a7..ad306ba 100644
      /// Set the content size of the window.
      pub fn resize(&mut self, size: Size<Pixels>) {
          self.platform_window.resize(size);
-@@ -3205,6 +3820,13 @@ impl Window {
+@@ -3205,6 +3880,13 @@ impl Window {
          self.active.get()
      }
  
@@ -9776,7 +9925,7 @@ index 4e2e1a7..ad306ba 100644
      /// Returns whether this window is considered to be the window
      /// that currently owns the mouse cursor.
      /// On mac, this is equivalent to `is_window_active`.
-@@ -3222,6 +3844,9 @@ impl Window {
+@@ -3222,6 +3904,9 @@ impl Window {
  
      /// Toggle zoom on the window.
      pub fn zoom_window(&self) {
@@ -9786,7 +9935,7 @@ index 4e2e1a7..ad306ba 100644
          self.platform_window.zoom();
      }
  
-@@ -3321,6 +3946,76 @@ impl Window {
+@@ -3321,6 +4006,76 @@ impl Window {
          self.platform_window.show_character_palette();
      }
  
@@ -9863,7 +10012,7 @@ index 4e2e1a7..ad306ba 100644
      /// The scale factor of the display associated with the window. For example, it could
      /// return 2.0 for a "retina" display, indicating that each logical pixel should actually
      /// be rendered as two pixels on screen.
-@@ -3507,6 +4202,12 @@ impl Window {
+@@ -3507,6 +4262,12 @@ impl Window {
      }
  
      fn underline(&self, origin: Point<Pixels>, width: Pixels, style: &UnderlineStyle) -> Underline {
@@ -9876,7 +10025,7 @@ index 4e2e1a7..ad306ba 100644
          Underline {
              order: 0,
              pad: 0,
-@@ -3683,18 +4384,28 @@ impl Window {
+@@ -3683,18 +4444,28 @@ impl Window {
          // cached paint_range indices in reuse_paint find the handler at the
          // expected position.
          if let Some(input_handler) = self.platform_window.take_input_handler() {
@@ -9912,7 +10061,7 @@ index 4e2e1a7..ad306ba 100644
          if !cx.mode.skip_drawing() {
              self.draw_roots(cx);
              #[cfg(feature = "profiler")]
-@@ -3716,19 +4427,21 @@ impl Window {
+@@ -3716,19 +4487,21 @@ impl Window {
          // paint_range indices remain valid for reuse_paint on the next frame.
          // Search backwards to find the last Some entry, since reuse_paint may
          // have copied None slots from the previous frame. (Fixes #50456)
@@ -9942,7 +10091,7 @@ index 4e2e1a7..ad306ba 100644
          self.apply_text_input_configuration(cx);
          let previous = mem::replace(&mut self.focused_text_input, focused_text_input);
          if previous.is_some() != focused_text_input.is_some() {
-@@ -3749,6 +4462,7 @@ impl Window {
+@@ -3749,6 +4522,7 @@ impl Window {
          let previous_window_active = self.rendered_frame.window_active;
          mem::swap(&mut self.rendered_frame, &mut self.next_frame);
          self.next_frame.clear();
@@ -9950,7 +10099,7 @@ index 4e2e1a7..ad306ba 100644
          let current_focus_path = self.rendered_frame.focus_path();
          let current_window_active = self.rendered_frame.window_active;
          let mut focus_before_listeners = self.focus;
-@@ -3795,10 +4509,11 @@ impl Window {
+@@ -3795,10 +4569,11 @@ impl Window {
          // panel). `Window::focus` suppresses `refresh` while a draw is in progress, so
          // schedule another frame here to render the new focus state and dispatch the
          // resulting focus events.
@@ -9963,21 +10112,46 @@ index 4e2e1a7..ad306ba 100644
  
          #[cfg(feature = "profiler")]
          {
-@@ -3815,6 +4530,94 @@ impl Window {
+@@ -3815,35 +4590,123 @@ impl Window {
          arena_scope.exit(&cx.element_arena)
      }
  
+-    fn record_entities_accessed(&mut self, cx: &mut App) {
+-        let entities = cx.entities.take_accessed();
+-        let handle = self.handle;
+-        cx.record_entities_accessed(
+-            handle,
+-            // Try moving window invalidator into the Window
+-            self.invalidator.clone(),
+-            &entities,
+-        );
+-        cx.entities.restore_accessed(entities);
 +    /// Timestamp of the most recent completed [`Self::draw`], if any.
 +    pub fn last_draw_at(&self) -> Option<std::time::Instant> {
 +        self.last_draw_at
-+    }
-+
+     }
+ 
+-    fn invalidate_entities(&mut self) {
+-        let mut views = self.invalidator.take_views();
+-        for entity in views.drain() {
+-            self.mark_view_dirty(entity);
+-        }
+-        self.invalidator.replace_views(views);
 +    /// When the window last turned dirty after a draw (only while [`set_dirty_stamps`] is on): during a draw, the
 +    /// moment the change that asked for it came.
 +    pub fn became_dirty_at(&self) -> Option<Instant> {
 +        self.invalidator.became_dirty_at()
-+    }
-+
+     }
+ 
+-    #[profiling::function]
+-    fn present(&mut self) {
+-        #[cfg(feature = "profiler")]
+-        let _foreground_turn = profiler::journal::foreground_turn();
+-        #[cfg(feature = "profiler")]
+-        let present_start = Instant::now();
+-        self.platform_window.draw(&self.rendered_frame.scene);
+-        #[cfg(feature = "profiler")]
+-        self.window_profiler.record_present(
 +    /// The caller of the notify or refresh that turned the window dirty, or of the next-frame request whose callback
 +    /// did (only while [`set_dirty_stamps`] is on; `None` for a change that came another way).
 +    pub fn became_dirty_by(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -10055,10 +10229,39 @@ index 4e2e1a7..ad306ba 100644
 +        self.platform_window.gpu_adapter_luid()
 +    }
 +
-     fn record_entities_accessed(&mut self, cx: &mut App) {
-         let entities = cx.entities.take_accessed();
-         let handle = self.handle;
-@@ -3910,6 +4713,16 @@ impl Window {
++    fn record_entities_accessed(&mut self, cx: &mut App) {
++        let entities = cx.entities.take_accessed();
++        let handle = self.handle;
++        cx.record_entities_accessed(
++            handle,
++            // Try moving window invalidator into the Window
++            self.invalidator.clone(),
++            &entities,
++        );
++        cx.entities.restore_accessed(entities);
++    }
++
++    fn invalidate_entities(&mut self) {
++        let mut views = self.invalidator.take_views();
++        for entity in views.drain() {
++            self.mark_view_dirty(entity);
++        }
++        self.invalidator.replace_views(views);
++    }
++
++    #[profiling::function]
++    fn present(&mut self) {
++        #[cfg(feature = "profiler")]
++        let _foreground_turn = profiler::journal::foreground_turn();
++        #[cfg(feature = "profiler")]
++        let present_start = Instant::now();
++        self.platform_window.draw(&self.rendered_frame.scene);
++        #[cfg(feature = "profiler")]
++        self.window_profiler.record_present(
+             present_start,
+             Instant::now(),
+             self.active.get(),
+@@ -3910,6 +4773,16 @@ impl Window {
              self.a11y.begin_frame();
          }
  
@@ -10075,7 +10278,7 @@ index 4e2e1a7..ad306ba 100644
          let _inspector_width: Pixels = rems(30.0).to_pixels(self.rem_size());
          let root_size = {
              #[cfg(any(feature = "inspector", debug_assertions))]
-@@ -3928,14 +4741,8 @@ impl Window {
+@@ -3928,14 +4801,8 @@ impl Window {
              }
          };
  
@@ -10091,7 +10294,7 @@ index 4e2e1a7..ad306ba 100644
          #[cfg(feature = "profiler")]
          let prepaint_start = Instant::now();
          self.layout_engine
-@@ -3974,6 +4781,7 @@ impl Window {
+@@ -3974,6 +4841,7 @@ impl Window {
  
          self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
  
@@ -10099,7 +10302,7 @@ index 4e2e1a7..ad306ba 100644
          // Now actually paint the elements.
          #[cfg(feature = "profiler")]
          let paint_start = Instant::now();
-@@ -3996,6 +4804,13 @@ impl Window {
+@@ -3996,6 +4864,13 @@ impl Window {
          #[cfg(any(feature = "inspector", debug_assertions))]
          self.paint_inspector_hitbox(cx);
  
@@ -10113,7 +10316,7 @@ index 4e2e1a7..ad306ba 100644
          #[cfg(feature = "profiler")]
          self.window_profiler
              .record_draw_phases(profiler::DrawPhases {
-@@ -4202,6 +5017,10 @@ impl Window {
+@@ -4202,6 +5077,10 @@ impl Window {
  
              let paint_start = self.paint_index();
              let content_mask = deferred_draw.content_mask;
@@ -10124,7 +10327,7 @@ index 4e2e1a7..ad306ba 100644
              if let Some(element) = deferred_draw.element.as_mut() {
                  let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                      self.with_rendered_view(deferred_draw.current_view, |window| {
-@@ -4217,6 +5036,19 @@ impl Window {
+@@ -4217,6 +5096,19 @@ impl Window {
                  self.reuse_paint(deferred_draw.paint_range.clone());
              }
              let paint_end = self.paint_index();
@@ -10144,7 +10347,7 @@ index 4e2e1a7..ad306ba 100644
              deferred_draw.paint_range = paint_start..paint_end;
          }
          self.next_frame.deferred_draws = deferred_draws;
-@@ -4289,6 +5121,7 @@ impl Window {
+@@ -4289,6 +5181,7 @@ impl Window {
                      prepaint_range: deferred_draw.prepaint_range.clone(),
                      paint_range: deferred_draw.paint_range.clone(),
                      accessed_entities: deferred_draw.accessed_entities.clone(),
@@ -10152,7 +10355,7 @@ index 4e2e1a7..ad306ba 100644
                  }),
          );
      }
-@@ -4301,6 +5134,8 @@ impl Window {
+@@ -4301,6 +5194,8 @@ impl Window {
              mouse_listeners_index: self.next_frame.mouse_listeners.len(),
              input_handlers_index: self.next_frame.input_handlers.len(),
              cursor_styles_index: self.next_frame.cursor_styles.len(),
@@ -10161,7 +10364,7 @@ index 4e2e1a7..ad306ba 100644
              accessed_element_states_index: self.next_frame.accessed_element_states.len(),
              tab_handle_index: self.next_frame.tab_stops.paint_index(),
              line_layout_index: self.text_system.layout_index(),
-@@ -4328,6 +5163,20 @@ impl Window {
+@@ -4328,6 +5223,20 @@ impl Window {
                  .iter_mut()
                  .map(|handler| handler.take()),
          );
@@ -10182,7 +10385,7 @@ index 4e2e1a7..ad306ba 100644
          self.next_frame.mouse_listeners.extend(
              self.rendered_frame.mouse_listeners
                  [range.start.mouse_listeners_index..range.end.mouse_listeners_index]
-@@ -4416,6 +5265,9 @@ impl Window {
+@@ -4416,6 +5325,9 @@ impl Window {
      ) -> R {
          self.invalidator.debug_assert_paint_or_prepaint();
          if let Some(mask) = mask {
@@ -10192,7 +10395,7 @@ index 4e2e1a7..ad306ba 100644
              let mask = mask.intersect(&self.content_mask());
              self.content_mask_stack.push(mask);
              let result = f(self);
-@@ -4458,7 +5310,9 @@ impl Window {
+@@ -4458,7 +5370,9 @@ impl Window {
          result
      }
  
@@ -10203,7 +10406,7 @@ index 4e2e1a7..ad306ba 100644
          &mut self,
          opacity: Option<f32>,
          f: impl FnOnce(&mut Self) -> R,
-@@ -4772,6 +5626,7 @@ impl Window {
+@@ -4772,6 +5686,7 @@ impl Window {
              prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
              paint_range: PaintIndex::default()..PaintIndex::default(),
              accessed_entities: FxHashSet::default(),
@@ -10211,7 +10414,7 @@ index 4e2e1a7..ad306ba 100644
          });
      }
  
-@@ -4780,10 +5635,217 @@ impl Window {
+@@ -4780,10 +5695,217 @@ impl Window {
      /// for performance reasons.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
@@ -10429,7 +10632,7 @@ index 4e2e1a7..ad306ba 100644
          let clipped_bounds = bounds.intersect(&content_mask.bounds);
          if !clipped_bounds.is_empty() {
              self.next_frame
-@@ -4816,9 +5878,12 @@ impl Window {
+@@ -4816,13 +5938,20 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -10442,7 +10645,15 @@ index 4e2e1a7..ad306ba 100644
              if shadow.inset {
                  continue;
              }
-@@ -4838,6 +5903,55 @@ impl Window {
+             let shadow_bounds = (bounds + shadow.offset).dilate(shadow.spread_radius);
++            let expanded = self.cover_bounds(shadow_bounds.dilate(shadow.blur_radius * 3.0));
++            if expanded.intersect(&content_mask.bounds).is_empty() {
++                continue;
++            }
+             self.next_frame.scene.insert_primitive(Shadow {
+                 order: 0,
+                 blur_radius: shadow.blur_radius.scale(scale_factor),
+@@ -4838,6 +5967,59 @@ impl Window {
          }
      }
  
@@ -10483,13 +10694,17 @@ index 4e2e1a7..ad306ba 100644
 +            .last()
 +            .map_or(1.0, |transform| transform.scale);
 +        let bounds = self.snap_bounds(self.paint_scale_bounds(bounds));
++        let content_mask = self.snapped_content_mask();
++        if bounds.intersect(&content_mask.bounds).is_empty() {
++            return;
++        }
 +        let corner_radii = self.paint_scale_corners(corner_radii).scale(scale_factor);
 +        self.next_frame.scene.insert_primitive(BackdropBlur {
 +            order: 0,
 +            blur_radius: (blur_radius * paint_scale).scale(scale_factor),
 +            bounds,
 +            corner_radii,
-+            content_mask: self.snapped_content_mask(),
++            content_mask,
 +            opacity,
 +            fade_top: (fade_top.max(Pixels::ZERO) * paint_scale).scale(scale_factor),
 +        });
@@ -10498,20 +10713,23 @@ index 4e2e1a7..ad306ba 100644
      /// Paint the inset shadows from `shadows` into the scene at the current z-index. Should
      /// be called after the element's background so the shadow layers on top of the fill.
      /// Drop shadows are skipped; paint those with [`Self::paint_drop_shadows`] before the background.
-@@ -4852,9 +5966,12 @@ impl Window {
+@@ -4852,9 +6034,15 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
 +        let bounds = self.paint_scale_bounds(bounds);
 +        let corner_radii = self.paint_scale_corners(corner_radii);
          let element_bounds = self.cover_bounds(bounds);
++        if element_bounds.intersect(&content_mask.bounds).is_empty() {
++            return;
++        }
          let element_corner_radii = corner_radii.scale(scale_factor);
          for shadow in shadows {
 +            let shadow = &self.paint_scale_shadow(shadow);
              if !shadow.inset {
                  continue;
              }
-@@ -4935,6 +6052,12 @@ impl Window {
+@@ -4935,12 +6123,22 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let opacity = self.element_opacity();
@@ -10522,9 +10740,20 @@ index 4e2e1a7..ad306ba 100644
 +            ..quad
 +        };
          let snapped_bounds = self.snap_bounds(quad.bounds);
++        let content_mask = self.snapped_content_mask();
++        if snapped_bounds.intersect(&content_mask.bounds).is_empty() {
++            return;
++        }
          let snapped_border_widths = self.snap_border_widths(quad.border_widths);
          let quad = Quad {
-@@ -5009,6 +6132,11 @@ impl Window {
+             order: 0,
+             bounds: snapped_bounds,
+-            content_mask: self.snapped_content_mask(),
++            content_mask,
+             background: quad.background.opacity(opacity),
+             border_color: quad.border_color.opacity(opacity),
+             corner_radii: quad.corner_radii.scale(self.scale_factor()),
+@@ -5009,6 +6207,11 @@ impl Window {
          let content_mask = self.content_mask();
          let opacity = self.element_opacity();
          path.content_mask = content_mask;
@@ -10536,7 +10765,7 @@ index 4e2e1a7..ad306ba 100644
          let color: Background = color.into();
          path.color = color.opacity(opacity);
          self.next_frame
-@@ -5042,7 +6170,10 @@ impl Window {
+@@ -5042,7 +6245,10 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -10548,7 +10777,7 @@ index 4e2e1a7..ad306ba 100644
          let bounds = Bounds {
              origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
              size: size(self.snap_stroke(width), self.snap_stroke(height)),
-@@ -5054,7 +6185,7 @@ impl Window {
+@@ -5054,7 +6260,7 @@ impl Window {
              pad: 0,
              bounds,
              content_mask: self.snapped_content_mask(),
@@ -10557,7 +10786,7 @@ index 4e2e1a7..ad306ba 100644
              color: style.color.unwrap_or_default().opacity(opacity),
              wavy: false.into(),
          });
-@@ -5080,6 +6211,9 @@ impl Window {
+@@ -5080,7 +6286,19 @@ impl Window {
  
          let element_opacity = self.element_opacity();
          let scale_factor = self.scale_factor();
@@ -10565,9 +10794,19 @@ index 4e2e1a7..ad306ba 100644
 +        // The glyph is rasterized at the scaled size: the scale, rounded, goes into the raster's scale factor.
 +        let raster_scale_factor = self.glyph_raster_scale_factor();
          let glyph_origin = origin.scale(scale_factor);
++        let content_mask = self.snapped_content_mask();
++        let cull_margin = ScaledPixels((font_size.0 * scale_factor * 3.0).max(16.0));
++        if glyph_origin.x + cull_margin < content_mask.bounds.left()
++            || glyph_origin.x - cull_margin > content_mask.bounds.right()
++            || glyph_origin.y + cull_margin < content_mask.bounds.top()
++            || glyph_origin.y - cull_margin > content_mask.bounds.bottom()
++        {
++            return Ok(());
++        }
  
          let quantized_origin = Point::new(
-@@ -5100,7 +6234,7 @@ impl Window {
+             round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+@@ -5100,7 +6318,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant,
@@ -10576,16 +10815,33 @@ index 4e2e1a7..ad306ba 100644
              is_emoji: false,
              subpixel_rendering,
              dilation,
-@@ -5183,6 +6317,8 @@ impl Window {
+@@ -5119,7 +6337,6 @@ impl Window {
+                 origin: integer_origin + raster_bounds.origin.map(Into::into),
+                 size: tile.bounds.size.map(Into::into),
+             };
+-            let content_mask = self.snapped_content_mask();
+ 
+             if subpixel_rendering {
+                 self.next_frame.scene.insert_primitive(SubpixelSprite {
+@@ -5183,14 +6400,25 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
 +        let origin = self.paint_scale_point(origin);
 +        let raster_scale_factor = self.glyph_raster_scale_factor();
          let glyph_origin = origin.scale(scale_factor);
++        let content_mask = self.snapped_content_mask();
++        let cull_margin = ScaledPixels((font_size.0 * scale_factor * 3.0).max(16.0));
++        if glyph_origin.x + cull_margin < content_mask.bounds.left()
++            || glyph_origin.x - cull_margin > content_mask.bounds.right()
++            || glyph_origin.y + cull_margin < content_mask.bounds.top()
++            || glyph_origin.y - cull_margin > content_mask.bounds.bottom()
++        {
++            return Ok(());
++        }
          let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
          let params = RenderGlyphParams {
-@@ -5190,7 +6326,7 @@ impl Window {
+             font_id,
              glyph_id,
              font_size,
              subpixel_variant: Default::default(),
@@ -10594,16 +10850,38 @@ index 4e2e1a7..ad306ba 100644
              is_emoji: true,
              subpixel_rendering: false,
              dilation: 0,
-@@ -5242,7 +6378,7 @@ impl Window {
+@@ -5210,7 +6438,6 @@ impl Window {
+                 origin: integer_origin + raster_bounds.origin.map(Into::into),
+                 size: tile.bounds.size.map(Into::into),
+             };
+-            let content_mask = self.snapped_content_mask();
+             let opacity = self.element_opacity();
+ 
+             self.next_frame.scene.insert_primitive(PolychromeSprite {
+@@ -5242,7 +6469,13 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let element_opacity = self.element_opacity();
 -        let bounds = self.snap_bounds(bounds);
 +        let bounds = self.snap_bounds(self.paint_scale_bounds(bounds));
++        let content_mask = self.snapped_content_mask();
++        if transformation == TransformationMatrix::unit()
++            && bounds.intersect(&content_mask.bounds).is_empty()
++        {
++            return Ok(());
++        }
  
          let params = RenderSvgParams {
              path,
-@@ -5311,6 +6447,9 @@ impl Window {
+@@ -5263,7 +6496,6 @@ impl Window {
+         else {
+             return Ok(());
+         };
+-        let content_mask = self.snapped_content_mask();
+         let svg_bounds = Bounds {
+             origin: bounds.center()
+                 - Point::new(
+@@ -5311,6 +6543,9 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -10613,9 +10891,18 @@ index 4e2e1a7..ad306ba 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6458,82 @@ impl Window {
+@@ -5318,26 +6553,92 @@ impl Window {
+         if image_bounds.size.width <= Pixels::ZERO || image_bounds.size.height <= Pixels::ZERO {
              return Ok(());
          }
++        let visible_bounds_snapped = self.snap_bounds(visible_bounds);
++        let content_mask = self.snapped_content_mask();
++        if visible_bounds_snapped
++            .intersect(&content_mask.bounds)
++            .is_empty()
++        {
++            return Ok(());
++        }
  
 +        // A picture drawn smaller than it is gets a copy scaled down once with a Catmull-Rom filter, as a browser
 +        // scales an image down. The sampler has no mip levels: a picture shown much smaller skips source pixels and
@@ -10650,6 +10937,8 @@ index 4e2e1a7..ad306ba 100644
 -                )))
 -            })?
 -            .expect("Callback above only returns Some");
+-
+-        let visible_bounds_snapped = self.snap_bounds(visible_bounds);
 +                // A picture without its pixels (or a frame index past its frames) builds no tile.
 +                let Some(bytes) = data.as_bytes(frame_index) else {
 +                    return Ok(None);
@@ -10664,13 +10953,14 @@ index 4e2e1a7..ad306ba 100644
 +                    )
 +                {
 +                    // The bytes are premultiplied, which is the form a filter must work on; the channel order does
-+                    // not matter to it.
-+                    let scaled = image::imageops::resize(
-+                        &buffer,
-+                        width,
-+                        height,
-+                        image::imageops::FilterType::CatmullRom,
-+                    );
++                    // not matter to it. Use Triangle for larger source images to avoid slow UI-thread Catmull-Rom
++                    // downscales while keeping Catmull-Rom crispness on small avatars and icons.
++                    let filter = if source.width.0 > 256 || source.height.0 > 256 {
++                        image::imageops::FilterType::Triangle
++                    } else {
++                        image::imageops::FilterType::CatmullRom
++                    };
++                    let scaled = image::imageops::resize(&buffer, width, height, filter);
 +                    return Ok(Some((
 +                        size(DevicePixels(width as i32), DevicePixels(height as i32)),
 +                        Cow::Owned(scaled.into_raw()),
@@ -10703,9 +10993,9 @@ index 4e2e1a7..ad306ba 100644
 +            }
 +        };
  
-         let visible_bounds_snapped = self.snap_bounds(visible_bounds);
- 
-@@ -5379,62 +6577,388 @@ impl Window {
+         let sub_tile = if visible_bounds == image_bounds {
+             tile
+@@ -5379,62 +6680,396 @@ impl Window {
              }
          };
  
@@ -10714,7 +11004,6 @@ index 4e2e1a7..ad306ba 100644
 -            .clamp_radii_for_quad_size(visible_bounds.size)
 -            .scale(self.scale_factor());
 -        let opacity = self.element_opacity();
-+        let content_mask = self.snapped_content_mask();
 +        let corner_radii = corner_radii
 +            .clamp_radii_for_quad_size(visible_bounds.size)
 +            .scale(self.scale_factor());
@@ -10867,6 +11156,15 @@ index 4e2e1a7..ad306ba 100644
 +        let height = shown.height.0.round();
 +        // Within a pixel of its size a picture is drawn as it is.
 +        if width < 1. || height < 1. || width >= source_width - 1. || height >= source_height - 1. {
++            return None;
++        }
++        // Large pre-fitted artwork (e.g. Shop cards/banners pre-scaled to power-of-two sizes)
++        // within ~2x of its drawn size can be sampled directly by the GPU bilinear filter without
++        // aliasing, avoiding synchronous UI-thread CPU resizes while scrolling.
++        if (source_width > 256. || source_height > 256.)
++            && source_width <= width * 2.1
++            && source_height <= height * 2.1
++        {
 +            return None;
 +        }
 +        // A size inside a scale transition passes in a frame: it uses a copy made before, but makes none, so the
@@ -11131,7 +11429,7 @@ index 4e2e1a7..ad306ba 100644
      /// Returns whether every frame of an image is present in the sprite atlas.
      #[cfg(any(test, feature = "test-support"))]
      pub fn has_image_atlas_entry(&self, data: &RenderImage) -> bool {
-@@ -5444,6 +6968,7 @@ impl Window {
+@@ -5444,6 +7079,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -11139,7 +11437,7 @@ index 4e2e1a7..ad306ba 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +7050,7 @@ impl Window {
+@@ -5525,6 +7161,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -11147,7 +11445,7 @@ index 4e2e1a7..ad306ba 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5566,6 +7092,41 @@ impl Window {
+@@ -5566,6 +7203,41 @@ impl Window {
          self.next_frame.window_control_hitboxes.push((area, hitbox));
      }
  
@@ -11189,7 +11487,7 @@ index 4e2e1a7..ad306ba 100644
      /// Sets the key context for the current element. This context will be used to translate
      /// keybindings into actions.
      ///
-@@ -5665,6 +7226,11 @@ impl Window {
+@@ -5665,6 +7337,11 @@ impl Window {
          }
      }
  
@@ -11201,7 +11499,7 @@ index 4e2e1a7..ad306ba 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +7430,7 @@ impl Window {
+@@ -5864,6 +7541,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -11209,7 +11507,7 @@ index 4e2e1a7..ad306ba 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -5874,7 +7441,10 @@ impl Window {
+@@ -5874,7 +7552,10 @@ impl Window {
          self.last_input_modality = match &event {
              PlatformInput::KeyDown(_) => InputModality::Keyboard,
              PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
@@ -11221,7 +11519,7 @@ index 4e2e1a7..ad306ba 100644
              _ => self.last_input_modality,
          };
          if self.last_input_modality != old_modality {
-@@ -6918,6 +8488,13 @@ impl Window {
+@@ -6918,6 +8599,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -11235,7 +11533,7 @@ index 4e2e1a7..ad306ba 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +8502,40 @@ impl Window {
+@@ -6925,14 +8613,40 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -11276,7 +11574,7 @@ index 4e2e1a7..ad306ba 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8760,21 @@ impl Window {
+@@ -7157,6 +8871,21 @@ impl Window {
          }
      }
  
@@ -11298,7 +11596,7 @@ index 4e2e1a7..ad306ba 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -8979,6 +10597,30 @@ mod tests {
+@@ -8979,6 +10708,30 @@ mod tests {
          );
      }
  
@@ -11329,7 +11627,7 @@ index 4e2e1a7..ad306ba 100644
      /// A frame request that arrives while next-frame callbacks are pending
      /// must never strand them: either the frame runs them, or (when the
      /// inactive-window frame-rate throttle defers the frame) the waker fires
-@@ -10517,6 +12159,265 @@ mod tests {
+@@ -10517,6 +12270,265 @@ mod tests {
      }
  }
  
@@ -11595,7 +11893,7 @@ index 4e2e1a7..ad306ba 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +12578,121 @@ mod inspector_tests {
+@@ -10677,4 +12689,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -13039,7 +13337,7 @@ index 600d008..56d0ef6 100644
  wgpu = { workspace = true, features = ["std", "metal", "gles", "vulkan", "wgsl", "webgpu"] }
  
 diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
-index 7750675..4dc6481 100644
+index 7750675..0ccae2a 100644
 --- a/crates/gpui_wgpu/src/cosmic_text_system.rs
 +++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
 @@ -59,6 +59,9 @@ struct CosmicTextSystemState {
@@ -13205,7 +13503,19 @@ index 7750675..4dc6481 100644
          let missing_glyphs = self.missing_glyph_sink.as_ref().map(|_| {
              self.missing_glyphs(
                  text,
-@@ -821,15 +902,17 @@ impl CosmicTextSystemState {
+@@ -814,22 +895,28 @@ impl CosmicTextSystemState {
+                 continue;
+             }
+ 
++            // `LayoutGlyph::{x, y}` omit GPOS mark/cursive offsets (in em-units); apply them so
++            // Arabic ijam dots, harakat, and combining marks anchor on their base glyphs.
++            let x = glyph.x + glyph.font_size * glyph.x_offset;
++            let y = glyph.y - glyph.font_size * glyph.y_offset;
+             let shaped_glyph = ShapedGlyph {
+                 id: GlyphId(glyph.glyph_id as u32),
+-                position: point(glyph.x.into(), glyph.y.into()),
++                position: point(x.into(), y.into()),
+                 index: glyph.start,
                  is_emoji,
              };
  
@@ -13224,7 +13534,7 @@ index 7750675..4dc6481 100644
                  });
              }
          }
-@@ -923,6 +1006,26 @@ impl CosmicTextSystemState {
+@@ -923,6 +1010,26 @@ impl CosmicTextSystemState {
      }
  }
  
@@ -13251,7 +13561,7 @@ index 7750675..4dc6481 100644
  #[inline(always)]
  fn is_paragraph_separator(character: char) -> bool {
      unicode_bidi::bidi_class(character) == unicode_bidi::BidiClass::B
-@@ -1236,6 +1339,107 @@ mod tests {
+@@ -1236,6 +1343,107 @@ mod tests {
          Ok(())
      }
  
@@ -13359,7 +13669,7 @@ index 7750675..4dc6481 100644
      fn fid(i: usize) -> FontId {
          FontId(i)
      }
-@@ -1369,6 +1573,61 @@ mod tests {
+@@ -1369,6 +1577,61 @@ mod tests {
          Ok(text_system.layout_line(text, gpui::px(14.0), &runs))
      }
  
@@ -13422,10 +13732,18 @@ index 7750675..4dc6481 100644
      /// through `shape_text`, which only splits lines on `\n`.
      #[test]
 diff --git a/crates/gpui_wgpu/src/shaders.wgsl b/crates/gpui_wgpu/src/shaders.wgsl
-index 9be210b..82376d8 100644
+index 9be210b..e0dc1e5 100644
 --- a/crates/gpui_wgpu/src/shaders.wgsl
 +++ b/crates/gpui_wgpu/src/shaders.wgsl
-@@ -408,20 +408,16 @@ fn prepare_gradient_color(tag: u32, color_space: u32,
+@@ -95,6 +95,7 @@ struct GammaParams {
+ @group(0) @binding(1) var<uniform> gamma_params: GammaParams;
+ @group(2) @binding(0) var t_sprite: texture_2d<f32>;
+ @group(2) @binding(1) var s_sprite: sampler;
++@group(2) @binding(2) var t_backdrop_orig: texture_2d<f32>;
+ 
+ const M_PI_F: f32 = 3.1415926;
+ const GRAYSCALE_FACTORS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+@@ -408,20 +409,16 @@ fn prepare_gradient_color(tag: u32, color_space: u32,
      if (tag == 0u || tag == 2u || tag == 3u) {
          result.solid = hsla_to_rgba(solid);
      } else if (tag == 1u) {
@@ -13450,7 +13768,7 @@ index 9be210b..82376d8 100644
          }
      }
  
-@@ -470,11 +466,11 @@ fn gradient_color(background: Background, position: vec2<f32>, bounds: Bounds,
+@@ -470,11 +467,11 @@ fn gradient_color(background: Background, position: vec2<f32>, bounds: Bounds,
  
              switch (background.color_space) {
                  default: {
@@ -13464,6 +13782,201 @@ index 9be210b..82376d8 100644
                  }
              }
          }
+@@ -1360,3 +1357,150 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
+ 
+     return ycbcr_to_RGB * y_cb_cr;
+ }
++
++// --- backdrop blur --- //
++
++struct BackdropBlurInstance {
++    draw_bounds: Bounds,
++    element_bounds: Bounds,
++    corner_radii: Corners,
++    content_mask: Bounds,
++    uv_min: vec2<f32>,
++    uv_max: vec2<f32>,
++    sigma: f32,
++    opacity: f32,
++    fade_top: f32,
++    direction: u32,
++}
++
++struct BackdropBlurVarying {
++    @builtin(position) position: vec4<f32>,
++    @location(0) @interpolate(flat) instance_id: u32,
++    @location(1) clip_distances: vec4<f32>,
++}
++
++@vertex
++fn vs_backdrop_blur(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) instance_id: u32) -> BackdropBlurVarying {
++    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
++    let blur = load_backdrop_blur(instance_id);
++    let is_ds = blur.direction <= 2u;
++    let ds_size = vec2<f32>(
++        f32((u32(globals.viewport_size.x) + 3u) / 4u),
++        f32((u32(globals.viewport_size.y) + 3u) / 4u),
++    );
++    let target_size = select(globals.viewport_size, ds_size, is_ds);
++    let device_position = unit_vertex * blur.draw_bounds.size + blur.draw_bounds.origin;
++    let ndc = device_position / target_size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
++
++    var out = BackdropBlurVarying();
++    out.position = vec4<f32>(ndc, 0.0, 1.0);
++    out.instance_id = instance_id;
++    out.clip_distances = distance_from_clip_rect(unit_vertex, blur.draw_bounds, blur.content_mask);
++    return out;
++}
++
++@fragment
++fn fs_backdrop_blur(input: BackdropBlurVarying) -> @location(0) vec4<f32> {
++    if (any(input.clip_distances < vec4<f32>(0.0))) {
++        discard;
++    }
++
++    let blur = load_backdrop_blur(input.instance_id);
++    let inv_viewport = 1.0 / globals.viewport_size;
++    let ds_size = vec2<f32>(
++        f32((u32(globals.viewport_size.x) + 3u) / 4u),
++        f32((u32(globals.viewport_size.y) + 3u) / 4u),
++    );
++    let inv_ds = 1.0 / ds_size;
++
++    // Stage 0: 4-tap bilinear downsample (exact 4x4 box average of full-res `orig_texture`).
++    if (blur.direction == 0u) {
++        let base = input.position.xy * 4.0;
++        let p0 = clamp(base + vec2<f32>(-1.0, -1.0), blur.uv_min, blur.uv_max) * inv_viewport;
++        let p1 = clamp(base + vec2<f32>(1.0, -1.0), blur.uv_min, blur.uv_max) * inv_viewport;
++        let p2 = clamp(base + vec2<f32>(-1.0, 1.0), blur.uv_min, blur.uv_max) * inv_viewport;
++        let p3 = clamp(base + vec2<f32>(1.0, 1.0), blur.uv_min, blur.uv_max) * inv_viewport;
++        return (
++            textureSampleLevel(t_sprite, s_sprite, p0, 0.0) +
++            textureSampleLevel(t_sprite, s_sprite, p1, 0.0) +
++            textureSampleLevel(t_sprite, s_sprite, p2, 0.0) +
++            textureSampleLevel(t_sprite, s_sprite, p3, 0.0)
++        ) * 0.25;
++    }
++
++    // Stage 1 (horizontal) & Stage 2 (vertical): separable Gaussian at 1/4 resolution.
++    if (blur.direction == 1u || blur.direction == 2u) {
++        let axis = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), blur.direction == 1u);
++        let sigma = max(blur.sigma * 0.25, 0.001);
++        let inv_two_sigma_sq = 0.5 / (sigma * sigma);
++        let radius = min(i32(ceil(sigma * 3.0)), 48);
++
++        let center_px = clamp(input.position.xy, blur.uv_min, blur.uv_max);
++        var acc = textureSampleLevel(t_sprite, s_sprite, center_px * inv_ds, 0.0);
++        var weight_sum = 1.0;
++
++        for (var k = 1; k <= radius; k += 2) {
++            let k0 = f32(k);
++            let w0 = exp(-(k0 * k0) * inv_two_sigma_sq);
++            let k1 = f32(k + 1);
++            let w1 = select(0.0, exp(-(k1 * k1) * inv_two_sigma_sq), k + 1 <= radius);
++            let w = w0 + w1;
++            let offset = k0 + (w1 / max(w, 1e-6));
++
++            let pos_px = clamp(input.position.xy + axis * offset, blur.uv_min, blur.uv_max);
++            let neg_px = clamp(input.position.xy - axis * offset, blur.uv_min, blur.uv_max);
++
++            acc += (
++                textureSampleLevel(t_sprite, s_sprite, pos_px * inv_ds, 0.0) +
++                textureSampleLevel(t_sprite, s_sprite, neg_px * inv_ds, 0.0)
++            ) * w;
++            weight_sum += 2.0 * w;
++        }
++        return acc / weight_sum;
++    }
++
++    var color: vec4<f32>;
++    if (blur.direction == 3u) {
++        // Stage 3: bilinear upsample from 1/4-res blurred texture.
++        let ds_px = clamp(input.position.xy * 0.25, blur.uv_min, blur.uv_max);
++        color = textureSampleLevel(t_sprite, s_sprite, ds_px * inv_ds, 0.0);
++    } else {
++        // Stage 4: direct small-radius 5x5 Gaussian for rare 0.5 < sigma < 4.0 blurs.
++        let sigma = max(blur.sigma, 0.001);
++        let step = max(sigma * 0.75, 0.5);
++        let inv_two_sigma_sq = 0.5 / (sigma * sigma);
++        var acc = vec4<f32>(0.0);
++        var weight_sum = 0.0;
++        for (var dy = -2; dy <= 2; dy++) {
++            for (var dx = -2; dx <= 2; dx++) {
++                let offset = vec2<f32>(f32(dx), f32(dy)) * step;
++                let w = exp(-dot(offset, offset) * inv_two_sigma_sq);
++                let px = clamp(input.position.xy + offset, blur.uv_min, blur.uv_max);
++                acc += textureSampleLevel(t_sprite, s_sprite, px * inv_viewport, 0.0) * w;
++                weight_sum += w;
++            }
++        }
++        color = acc / max(weight_sum, 1e-6);
++    }
++
++    let distance = quad_sdf(input.position.xy, blur.element_bounds, blur.corner_radii);
++    var alpha = blur.opacity * saturate(0.5 - distance);
++    if (blur.fade_top > 0.0) {
++        let t = saturate((input.position.y - blur.element_bounds.origin.y) / blur.fade_top);
++        let inv_t = max(1.0 - t, 0.0);
++        alpha *= select(1.0 - pow(inv_t, 2.2), 1.0, inv_t == 0.0);
++    }
++    let unblurred = textureLoad(t_backdrop_orig, vec2<i32>(input.position.xy), 0);
++    return mix(unblurred, color, alpha);
++}
++
++@vertex
++fn vs_backdrop_blit(@builtin(vertex_index) vertex_id: u32) -> @builtin(position) vec4<f32> {
++    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
++    return vec4<f32>(unit_vertex * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
++}
++
++@fragment
++fn fs_backdrop_blit(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
++    return textureLoad(t_sprite, vec2<i32>(position.xy), 0);
++}
+diff --git a/crates/gpui_wgpu/src/shaders_storage.wgsl b/crates/gpui_wgpu/src/shaders_storage.wgsl
+index 55b8080..94cc1e0 100644
+--- a/crates/gpui_wgpu/src/shaders_storage.wgsl
++++ b/crates/gpui_wgpu/src/shaders_storage.wgsl
+@@ -12,6 +12,7 @@
+ @group(1) @binding(0) var<storage, read> b_underlines: array<Underline>;
+ @group(1) @binding(0) var<storage, read> b_mono_sprites: array<MonochromeSprite>;
+ @group(1) @binding(0) var<storage, read> b_poly_sprites: array<PolychromeSprite>;
++@group(1) @binding(0) var<storage, read> b_backdrop_blurs: array<BackdropBlurInstance>;
+ 
+ fn load_quad(instance_id: u32) -> Quad {
+     return b_quads[instance_id];
+@@ -40,3 +41,7 @@ fn load_mono_sprite(instance_id: u32) -> MonochromeSprite {
+ fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
+     return b_poly_sprites[instance_id];
+ }
++
++fn load_backdrop_blur(instance_id: u32) -> BackdropBlurInstance {
++    return b_backdrop_blurs[instance_id];
++}
+diff --git a/crates/gpui_wgpu/src/shaders_webgl.wgsl b/crates/gpui_wgpu/src/shaders_webgl.wgsl
+index e28a565..5914d2d 100644
+--- a/crates/gpui_wgpu/src/shaders_webgl.wgsl
++++ b/crates/gpui_wgpu/src/shaders_webgl.wgsl
+@@ -260,3 +260,19 @@ fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
+         read_corners(&cursor),
+     );
+ }
++
++fn load_backdrop_blur(instance_id: u32) -> BackdropBlurInstance {
++    var cursor = instance_cursor(instance_id * 24u);
++    return BackdropBlurInstance(
++        read_bounds(&cursor),
++        read_bounds(&cursor),
++        read_corners(&cursor),
++        read_bounds(&cursor),
++        read_vec2_f32(&cursor),
++        read_vec2_f32(&cursor),
++        read_f32(&cursor),
++        read_f32(&cursor),
++        read_f32(&cursor),
++        read_word(&cursor),
++    );
++}
 diff --git a/crates/gpui_wgpu/src/wgpu_atlas.rs b/crates/gpui_wgpu/src/wgpu_atlas.rs
 index b2a7bfe..3a6b844 100644
 --- a/crates/gpui_wgpu/src/wgpu_atlas.rs
@@ -14187,10 +14700,163 @@ index 5563a76..6eb7ec0 100644
      #[test]
      fn device_errors_are_observed_independently() {
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index 46f9ffd..1df18f8 100644
+index 46f9ffd..26b73d1 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
-@@ -298,47 +298,35 @@ impl WgpuRenderer {
+@@ -3,8 +3,8 @@ use anyhow::{Context as _, Result};
+ use bytemuck::{Pod, Zeroable};
+ use collections::FxHashMap;
+ use gpui::{
+-    AtlasTextureId, Background, Bounds, DevicePixels, GpuSpecs, Path, Point, PrimitiveBatch,
+-    ScaledPixels, Scene, Size, get_gamma_correction_ratios,
++    AtlasTextureId, BackdropBlur, Background, Bounds, DevicePixels, GpuSpecs, Path, Point,
++    PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios,
+ };
+ use log::warn;
+ #[cfg(not(target_family = "wasm"))]
+@@ -111,6 +111,98 @@ struct PathRasterizationVertex {
+     bounds: Bounds<ScaledPixels>,
+ }
+ 
++#[repr(C)]
++#[derive(Clone, Copy, Pod, Zeroable)]
++struct BackdropBlurInstance {
++    draw_bounds: PodBounds,
++    element_bounds: PodBounds,
++    corner_radii: [f32; 4],
++    content_mask: PodBounds,
++    uv_min: [f32; 2],
++    uv_max: [f32; 2],
++    sigma: f32,
++    opacity: f32,
++    fade_top: f32,
++    direction: u32,
++}
++
++const _: () = assert!(std::mem::size_of::<BackdropBlurInstance>() == 96);
++
++struct BlurCopy {
++    origin: wgpu::Origin3d,
++    size: wgpu::Extent3d,
++}
++
++struct BlurTargets {
++    width: u32,
++    height: u32,
++    ds_width: u32,
++    ds_height: u32,
++    orig_texture: wgpu::Texture,
++    ds_a_texture: wgpu::Texture,
++    ds_a_view: wgpu::TextureView,
++    ds_b_texture: wgpu::Texture,
++    ds_b_view: wgpu::TextureView,
++    downsample_bind_group: wgpu::BindGroup,
++    h_bind_group: wgpu::BindGroup,
++    v_bind_group: wgpu::BindGroup,
++    composite_bind_group: wgpu::BindGroup,
++}
++
++struct PreparedBackdropBlur {
++    copy: BlurCopy,
++    src_rect: [i32; 4],
++    dst_rect: [i32; 4],
++    ds_rect: Option<[i32; 4]>,
++    downsample: Option<BackdropBlurInstance>,
++    h: Option<BackdropBlurInstance>,
++    v: Option<BackdropBlurInstance>,
++    composite: BackdropBlurInstance,
++}
++
++fn rects_overlap(a: [i32; 4], b: [i32; 4]) -> bool {
++    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
++}
++
++struct BlurFrameTarget {
++    width: u32,
++    height: u32,
++    texture: wgpu::Texture,
++    view: wgpu::TextureView,
++    blit_bind_group: wgpu::BindGroup,
++}
++
++fn has_active_backdrop_blur(blurs: &[BackdropBlur], size: Size<DevicePixels>) -> bool {
++    let vp_w = size.width.0;
++    let vp_h = size.height.0;
++    if vp_w <= 0 || vp_h <= 0 {
++        return false;
++    }
++    blurs.iter().any(|blur| {
++        let sigma = blur.blur_radius.0.clamp(0.0, 64.0);
++        if sigma <= 0.5 || blur.opacity <= 0.0 {
++            return false;
++        }
++        let clipped = blur.bounds.intersect(&blur.content_mask.bounds);
++        if clipped.is_empty() {
++            return false;
++        }
++        let mask = blur.content_mask.bounds;
++        let mask_x0 = (mask.origin.x.0.floor() as i32).clamp(0, vp_w);
++        let mask_y0 = (mask.origin.y.0.floor() as i32).clamp(0, vp_h);
++        let mask_x1 = (mask.bottom_right().x.0.ceil() as i32).clamp(0, vp_w);
++        let mask_y1 = (mask.bottom_right().y.0.ceil() as i32).clamp(0, vp_h);
++        if mask_x1 <= mask_x0 || mask_y1 <= mask_y0 {
++            return false;
++        }
++        let dst_x0 = (clipped.origin.x.0.floor() as i32).clamp(mask_x0, mask_x1);
++        let dst_y0 = (clipped.origin.y.0.floor() as i32).clamp(mask_y0, mask_y1);
++        let dst_x1 = (clipped.bottom_right().x.0.ceil() as i32).clamp(mask_x0, mask_x1);
++        let dst_y1 = (clipped.bottom_right().y.0.ceil() as i32).clamp(mask_y0, mask_y1);
++        dst_x1 > dst_x0 && dst_y1 > dst_y0
++    })
++}
++
+ pub struct WgpuSurfaceConfig {
+     pub size: Size<DevicePixels>,
+     pub transparent: bool,
+@@ -126,6 +218,8 @@ pub struct WgpuSurfaceConfig {
+ struct WgpuPipelines {
+     quads: wgpu::RenderPipeline,
+     shadows: wgpu::RenderPipeline,
++    backdrop_blurs: wgpu::RenderPipeline,
++    backdrop_blit: wgpu::RenderPipeline,
+     path_rasterization: wgpu::RenderPipeline,
+     paths: wgpu::RenderPipeline,
+     underlines: wgpu::RenderPipeline,
+@@ -160,6 +254,7 @@ struct WgpuBindGroupLayouts {
+     globals: wgpu::BindGroupLayout,
+     instances: wgpu::BindGroupLayout,
+     texture: wgpu::BindGroupLayout,
++    backdrop_blur_texture: wgpu::BindGroupLayout,
+     surfaces: wgpu::BindGroupLayout,
+ }
+ 
+@@ -185,6 +280,7 @@ struct WgpuResources {
+     pipelines: WgpuPipelines,
+     bind_group_layouts: WgpuBindGroupLayouts,
+     atlas_sampler: wgpu::Sampler,
++    blur_clamp_sampler: wgpu::Sampler,
+     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
+     globals_buffer: wgpu::Buffer,
+     globals_bind_group: wgpu::BindGroup,
+@@ -194,6 +290,8 @@ struct WgpuResources {
+     path_intermediate_view: Option<wgpu::TextureView>,
+     path_msaa_texture: Option<wgpu::Texture>,
+     path_msaa_view: Option<wgpu::TextureView>,
++    blur_targets: Option<BlurTargets>,
++    blur_frame_target: Option<BlurFrameTarget>,
+ }
+ 
+ struct CachedTextureBindGroup {
+@@ -207,6 +305,8 @@ impl WgpuResources {
+         self.path_intermediate_view = None;
+         self.path_msaa_texture = None;
+         self.path_msaa_view = None;
++        self.blur_targets = None;
++        self.blur_frame_target = None;
+     }
+ }
+ 
+@@ -298,47 +398,35 @@ impl WgpuRenderer {
      where
          W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
      {
@@ -14259,7 +14925,162 @@ index 46f9ffd..1df18f8 100644
          };
  
          let atlas = Arc::new(WgpuAtlas::from_context(context));
-@@ -1144,6 +1132,15 @@ impl WgpuRenderer {
+@@ -460,8 +548,16 @@ impl WgpuRenderer {
+             );
+         }
+ 
++        let usage = if surface_caps
++            .usages
++            .contains(wgpu::TextureUsages::COPY_SRC)
++        {
++            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
++        } else {
++            wgpu::TextureUsages::RENDER_ATTACHMENT
++        };
+         let surface_config = wgpu::SurfaceConfiguration {
+-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
++            usage,
+             format: surface_format,
+             color_space: wgpu::SurfaceColorSpace::Auto,
+             width: clamped_width.max(1),
+@@ -645,10 +741,44 @@ impl WgpuRendererCore {
+             ],
+         });
+ 
++        let backdrop_blur_texture =
++            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
++                label: Some("backdrop_blur_texture_layout"),
++                entries: &[
++                    wgpu::BindGroupLayoutEntry {
++                        binding: 0,
++                        visibility: wgpu::ShaderStages::FRAGMENT,
++                        ty: wgpu::BindingType::Texture {
++                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
++                            view_dimension: wgpu::TextureViewDimension::D2,
++                            multisampled: false,
++                        },
++                        count: None,
++                    },
++                    wgpu::BindGroupLayoutEntry {
++                        binding: 1,
++                        visibility: wgpu::ShaderStages::FRAGMENT,
++                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
++                        count: None,
++                    },
++                    wgpu::BindGroupLayoutEntry {
++                        binding: 2,
++                        visibility: wgpu::ShaderStages::FRAGMENT,
++                        ty: wgpu::BindingType::Texture {
++                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
++                            view_dimension: wgpu::TextureViewDimension::D2,
++                            multisampled: false,
++                        },
++                        count: None,
++                    },
++                ],
++            });
++
+         WgpuBindGroupLayouts {
+             globals,
+             instances,
+             texture,
++            backdrop_blur_texture,
+             surfaces,
+         }
+     }
+@@ -834,6 +964,67 @@ impl WgpuRendererCore {
+             &shader_module,
+         );
+ 
++        let backdrop_blurs = create_pipeline(
++            "backdrop_blurs",
++            "vs_backdrop_blur",
++            "fs_backdrop_blur",
++            &layouts.globals,
++            &layouts.instances,
++            Some(&layouts.backdrop_blur_texture),
++            wgpu::PrimitiveTopology::TriangleStrip,
++            &[Some(wgpu::ColorTargetState {
++                format: surface_format,
++                blend: Some(wgpu::BlendState::REPLACE),
++                write_mask: wgpu::ColorWrites::ALL,
++            })],
++            1,
++            &shader_module,
++        );
++
++        let backdrop_blit_layout =
++            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
++                label: Some("backdrop_blit_layout"),
++                bind_group_layouts: &[None, None, Some(&layouts.texture)],
++                immediate_size: 0,
++            });
++        let backdrop_blit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++            label: Some("backdrop_blit"),
++            layout: Some(&backdrop_blit_layout),
++            vertex: wgpu::VertexState {
++                module: &shader_module,
++                entry_point: Some("vs_backdrop_blit"),
++                buffers: &[],
++                compilation_options: wgpu::PipelineCompilationOptions::default(),
++            },
++            fragment: Some(wgpu::FragmentState {
++                module: &shader_module,
++                entry_point: Some("fs_backdrop_blit"),
++                targets: &[Some(wgpu::ColorTargetState {
++                    format: surface_format,
++                    blend: Some(wgpu::BlendState::REPLACE),
++                    write_mask: wgpu::ColorWrites::ALL,
++                })],
++                compilation_options: wgpu::PipelineCompilationOptions::default(),
++            }),
++            primitive: wgpu::PrimitiveState {
++                topology: wgpu::PrimitiveTopology::TriangleStrip,
++                strip_index_format: None,
++                front_face: wgpu::FrontFace::Ccw,
++                cull_mode: None,
++                polygon_mode: wgpu::PolygonMode::Fill,
++                unclipped_depth: false,
++                conservative: false,
++            },
++            depth_stencil: None,
++            multisample: wgpu::MultisampleState {
++                count: 1,
++                mask: !0,
++                alpha_to_coverage_enabled: false,
++            },
++            multiview_mask: None,
++            cache: None,
++        });
++
+         let path_rasterization = create_pipeline(
+             "path_rasterization",
+             "vs_path_rasterization",
+@@ -957,6 +1148,8 @@ impl WgpuRendererCore {
+         WgpuPipelines {
+             quads,
+             shadows,
++            backdrop_blurs,
++            backdrop_blit,
+             path_rasterization,
+             paths,
+             underlines,
+@@ -1063,6 +1256,14 @@ impl WgpuRenderer {
+         if let Some(ref texture) = resources.path_msaa_texture {
+             texture.destroy();
+         }
++        if let Some(ref blur) = resources.blur_targets {
++            blur.orig_texture.destroy();
++            blur.ds_a_texture.destroy();
++            blur.ds_b_texture.destroy();
++        }
++        if let Some(ref frame) = resources.blur_frame_target {
++            frame.texture.destroy();
++        }
+ 
+         // Invalidate intermediate textures - they will be lazily recreated
+         // in draw() after we confirm the surface is healthy. This avoids
+@@ -1144,6 +1345,15 @@ impl WgpuRenderer {
          self.max_texture_size
      }
  
@@ -14275,7 +15096,48 @@ index 46f9ffd..1df18f8 100644
      pub fn draw(&mut self, scene: &Scene) -> bool {
          #[cfg(target_family = "wasm")]
          if self.device_lost() {
-@@ -1404,6 +1401,7 @@ impl WgpuRendererCore {
+@@ -1222,6 +1432,7 @@ impl WgpuRenderer {
+             self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
+         if let Err(error) = core.render_frame(
+             scene,
++            Some(&frame.texture),
+             &frame_view,
+             size,
+             premultiplied_alpha,
+@@ -1265,6 +1476,15 @@ impl WgpuRendererCore {
+             min_filter: wgpu::FilterMode::Linear,
+             ..Default::default()
+         });
++        let blur_clamp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
++            label: Some("blur_clamp_sampler"),
++            address_mode_u: wgpu::AddressMode::ClampToEdge,
++            address_mode_v: wgpu::AddressMode::ClampToEdge,
++            address_mode_w: wgpu::AddressMode::ClampToEdge,
++            mag_filter: wgpu::FilterMode::Linear,
++            min_filter: wgpu::FilterMode::Linear,
++            ..Default::default()
++        });
+         let uniform_alignment = device.limits().min_uniform_buffer_offset_alignment as u64;
+         let globals_size = std::mem::size_of::<GlobalParams>() as u64;
+         let gamma_size = std::mem::size_of::<GammaParams>() as u64;
+@@ -1368,6 +1588,7 @@ impl WgpuRendererCore {
+                 pipelines,
+                 bind_group_layouts,
+                 atlas_sampler,
++                blur_clamp_sampler,
+                 atlas_texture_bind_groups: FxHashMap::default(),
+                 globals_buffer,
+                 globals_bind_group,
+@@ -1377,6 +1598,8 @@ impl WgpuRendererCore {
+                 path_intermediate_view: None,
+                 path_msaa_texture: None,
+                 path_msaa_view: None,
++                blur_targets: None,
++                blur_frame_target: None,
+             },
+             atlas,
+             path_globals_offset,
+@@ -1404,6 +1627,7 @@ impl WgpuRendererCore {
  
      /// Path rendering goes through an intermediate texture that must match the frame
      /// target's dimensions, so the textures are keyed by size and rebuilt on mismatch.
@@ -14283,7 +15145,7 @@ index 46f9ffd..1df18f8 100644
      fn ensure_intermediate_textures(&mut self, size: Size<DevicePixels>) {
          let width = size.width.0 as u32;
          let height = size.height.0 as u32;
-@@ -1438,6 +1436,23 @@ impl WgpuRendererCore {
+@@ -1438,9 +1662,194 @@ impl WgpuRendererCore {
          resources.path_msaa_view = path_msaa_view;
      }
  
@@ -14304,10 +15166,181 @@ index 46f9ffd..1df18f8 100644
 +        }
 +    }
 +
++    fn ensure_blur_targets(&mut self, size: Size<DevicePixels>) {
++        let width = size.width.0 as u32;
++        let height = size.height.0 as u32;
++        let ds_width = width.max(1).div_ceil(4);
++        let ds_height = height.max(1).div_ceil(4);
++        if self
++            .resources
++            .blur_targets
++            .as_ref()
++            .is_some_and(|targets| {
++                targets.width == width
++                    && targets.height == height
++                    && targets.ds_width == ds_width
++                    && targets.ds_height == ds_height
++            })
++        {
++            return;
++        }
++
++        if let Some(old) = self.resources.blur_targets.take() {
++            old.orig_texture.destroy();
++            old.ds_a_texture.destroy();
++            old.ds_b_texture.destroy();
++        }
++
++        let format = self.target_format;
++        let resources = &mut self.resources;
++        let orig_texture = resources.device.create_texture(&wgpu::TextureDescriptor {
++            label: Some("backdrop_blur_orig"),
++            size: wgpu::Extent3d {
++                width: width.max(1),
++                height: height.max(1),
++                depth_or_array_layers: 1,
++            },
++            mip_level_count: 1,
++            sample_count: 1,
++            dimension: wgpu::TextureDimension::D2,
++            format,
++            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
++            view_formats: &[],
++        });
++        let orig_view = orig_texture.create_view(&wgpu::TextureViewDescriptor::default());
++        let create_ds = |label| {
++            let tex = resources.device.create_texture(&wgpu::TextureDescriptor {
++                label: Some(label),
++                size: wgpu::Extent3d {
++                    width: ds_width,
++                    height: ds_height,
++                    depth_or_array_layers: 1,
++                },
++                mip_level_count: 1,
++                sample_count: 1,
++                dimension: wgpu::TextureDimension::D2,
++                format,
++                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
++                    | wgpu::TextureUsages::TEXTURE_BINDING,
++                view_formats: &[],
++            });
++            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
++            (tex, view)
++        };
++        let (ds_a_texture, ds_a_view) = create_ds("backdrop_blur_ds_a");
++        let (ds_b_texture, ds_b_view) = create_ds("backdrop_blur_ds_b");
++        let make_bg = |label, sample_view| {
++            resources
++                .device
++                .create_bind_group(&wgpu::BindGroupDescriptor {
++                    label: Some(label),
++                    layout: &resources.bind_group_layouts.backdrop_blur_texture,
++                    entries: &[
++                        wgpu::BindGroupEntry {
++                            binding: 0,
++                            resource: wgpu::BindingResource::TextureView(sample_view),
++                        },
++                        wgpu::BindGroupEntry {
++                            binding: 1,
++                            resource: wgpu::BindingResource::Sampler(&resources.blur_clamp_sampler),
++                        },
++                        wgpu::BindGroupEntry {
++                            binding: 2,
++                            resource: wgpu::BindingResource::TextureView(&orig_view),
++                        },
++                    ],
++                })
++        };
++        let downsample_bind_group = make_bg("backdrop_blur_downsample_bind_group", &orig_view);
++        let h_bind_group = make_bg("backdrop_blur_h_bind_group", &ds_a_view);
++        let v_bind_group = make_bg("backdrop_blur_v_bind_group", &ds_b_view);
++        let composite_bind_group = make_bg("backdrop_blur_composite_bind_group", &ds_a_view);
++
++        resources.blur_targets = Some(BlurTargets {
++            width,
++            height,
++            ds_width,
++            ds_height,
++            orig_texture,
++            ds_a_texture,
++            ds_a_view,
++            ds_b_texture,
++            ds_b_view,
++            downsample_bind_group,
++            h_bind_group,
++            v_bind_group,
++            composite_bind_group,
++        });
++    }
++
++    fn ensure_blur_frame_target(&mut self, size: Size<DevicePixels>) {
++        let width = size.width.0 as u32;
++        let height = size.height.0 as u32;
++        if self
++            .resources
++            .blur_frame_target
++            .as_ref()
++            .is_some_and(|target| target.width == width && target.height == height)
++        {
++            return;
++        }
++
++        if let Some(old) = self.resources.blur_frame_target.take() {
++            old.texture.destroy();
++        }
++
++        let format = self.target_format;
++        let resources = &mut self.resources;
++        let texture = resources.device.create_texture(&wgpu::TextureDescriptor {
++            label: Some("backdrop_blur_frame"),
++            size: wgpu::Extent3d {
++                width: width.max(1),
++                height: height.max(1),
++                depth_or_array_layers: 1,
++            },
++            mip_level_count: 1,
++            sample_count: 1,
++            dimension: wgpu::TextureDimension::D2,
++            format,
++            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
++                | wgpu::TextureUsages::COPY_SRC
++                | wgpu::TextureUsages::TEXTURE_BINDING,
++            view_formats: &[],
++        });
++        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
++        let blit_bind_group = resources
++            .device
++            .create_bind_group(&wgpu::BindGroupDescriptor {
++                label: Some("backdrop_blur_frame_blit_bind_group"),
++                layout: &resources.bind_group_layouts.texture,
++                entries: &[
++                    wgpu::BindGroupEntry {
++                        binding: 0,
++                        resource: wgpu::BindingResource::TextureView(&view),
++                    },
++                    wgpu::BindGroupEntry {
++                        binding: 1,
++                        resource: wgpu::BindingResource::Sampler(&resources.blur_clamp_sampler),
++                    },
++                ],
++            });
++        resources.blur_frame_target = Some(BlurFrameTarget {
++            width,
++            height,
++            texture,
++            view,
++            blit_bind_group,
++        });
++    }
++
      fn render_frame(
          &mut self,
          scene: &Scene,
-@@ -1458,7 +1473,9 @@ impl WgpuRendererCore {
++        target_texture: Option<&wgpu::Texture>,
+         target_view: &wgpu::TextureView,
+         size: Size<DevicePixels>,
+         premultiplied_alpha: bool,
+@@ -1458,7 +1867,19 @@ impl WgpuRendererCore {
          );
  
          self.atlas.before_frame();
@@ -14315,18 +15348,551 @@ index 46f9ffd..1df18f8 100644
 +        if !scene.paths.is_empty() {
 +            self.ensure_intermediate_textures(size);
 +        }
++        let active_blur = has_active_backdrop_blur(&scene.backdrop_blurs, size);
++        let use_blur_frame = active_blur
++            && !target_texture
++                .is_some_and(|texture| texture.usage().contains(wgpu::TextureUsages::COPY_SRC));
++        if active_blur {
++            self.ensure_blur_targets(size);
++            if use_blur_frame {
++                self.ensure_blur_frame_target(size);
++            }
++        }
  
          let gamma_params = GammaParams {
              gamma_ratios: self.rendering_params.gamma_ratios,
-@@ -1559,6 +1576,7 @@ impl WgpuRendererCore {
+@@ -1492,17 +1913,27 @@ impl WgpuRendererCore {
+             bytemuck::bytes_of(&gamma_params),
+         );
+ 
+-        self.record_frame(scene, target_view, clear_color)
+-            .inspect_err(|_| {
+-                // Queue writes are staged before encoding; flush them even if the frame fails.
+-                self.resources.queue.submit(std::iter::empty());
+-            })
++        self.record_frame(
++            scene,
++            target_texture,
++            target_view,
++            size,
++            use_blur_frame,
++            clear_color,
++        )
++        .inspect_err(|_| {
++            // Queue writes are staged before encoding; flush them even if the frame fails.
++            self.resources.queue.submit(std::iter::empty());
++        })
+     }
+ 
+     fn record_frame(
+         &mut self,
+         scene: &Scene,
++        target_texture: Option<&wgpu::Texture>,
+         frame_view: &wgpu::TextureView,
++        size: Size<DevicePixels>,
++        use_blur_frame: bool,
+         clear_color: wgpu::Color,
+     ) -> Result<wgpu::SubmissionIndex> {
+         let mut instance_offset = 0;
+@@ -1510,9 +1941,10 @@ impl WgpuRendererCore {
+             .write_instances(scene, &mut instance_offset)
+             .with_context(|| {
+                 format!(
+-                    "scene too large: {} paths, {} shadows, {} quads, {} underlines, {} monochrome sprites, {} subpixel sprites, {} polychrome sprites",
++                    "scene too large: {} paths, {} shadows, {} backdrop blurs, {} quads, {} underlines, {} monochrome sprites, {} subpixel sprites, {} polychrome sprites",
+                     scene.paths.len(),
+                     scene.shadows.len(),
++                    scene.backdrop_blurs.len(),
+                     scene.quads.len(),
+                     scene.underlines.len(),
+                     scene.monochrome_sprites.len(),
+@@ -1522,6 +1954,17 @@ impl WgpuRendererCore {
+             })?;
+         self.prepare_texture_bind_groups(scene);
+ 
++        let active_target_view = if use_blur_frame {
++            self.resources
++                .blur_frame_target
++                .as_ref()
++                .expect("blur frame target initialized")
++                .view
++                .clone()
++        } else {
++            frame_view.clone()
++        };
++
+         let mut encoder =
+             self.resources()
+                 .device
+@@ -1533,7 +1976,7 @@ impl WgpuRendererCore {
+             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                 label: Some("main_pass"),
+                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+-                    view: frame_view,
++                    view: &active_target_view,
+                     resolve_target: None,
+                     ops: wgpu::Operations {
+                         load: wgpu::LoadOp::Clear(clear_color),
+@@ -1559,6 +2002,38 @@ impl WgpuRendererCore {
                          instance_range(range),
                          &mut pass,
                      ),
-+                    PrimitiveBatch::BackdropBlurs(_) => {}
++                    PrimitiveBatch::BackdropBlurs(range) => {
++                        let blurs = &scene.backdrop_blurs[range];
++                        if blurs.is_empty() {
++                            continue;
++                        }
++
++                        drop(pass);
++                        self.draw_backdrop_blurs(
++                            &mut encoder,
++                            blurs,
++                            size,
++                            target_texture,
++                            use_blur_frame,
++                            &active_target_view,
++                            &mut instance_offset,
++                        )?;
++
++                        pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                            label: Some("main_pass_continued"),
++                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                                view: &active_target_view,
++                                resolve_target: None,
++                                ops: wgpu::Operations {
++                                    load: wgpu::LoadOp::Load,
++                                    store: wgpu::StoreOp::Store,
++                                },
++                                depth_slice: None,
++                            })],
++                            depth_stencil_attachment: None,
++                            ..Default::default()
++                        });
++                    }
                      PrimitiveBatch::Paths(range) => {
                          let paths = &scene.paths[range];
                          if paths.is_empty() {
-@@ -2129,14 +2147,29 @@ impl WgpuRendererCore {
+@@ -1575,7 +2050,7 @@ impl WgpuRendererCore {
+                         pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                             label: Some("main_pass_continued"),
+                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+-                                view: frame_view,
++                                view: &active_target_view,
+                                 resolve_target: None,
+                                 ops: wgpu::Operations {
+                                     load: wgpu::LoadOp::Load,
+@@ -1640,6 +2115,32 @@ impl WgpuRendererCore {
+             }
+         }
+ 
++        if use_blur_frame {
++            let resources = self.resources();
++            let blit_bind_group = &resources
++                .blur_frame_target
++                .as_ref()
++                .expect("blur frame target initialized")
++                .blit_bind_group;
++            let mut blit_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                label: Some("backdrop_blur_blit_pass"),
++                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                    view: frame_view,
++                    resolve_target: None,
++                    ops: wgpu::Operations {
++                        load: wgpu::LoadOp::Clear(clear_color),
++                        store: wgpu::StoreOp::Store,
++                    },
++                    depth_slice: None,
++                })],
++                depth_stencil_attachment: None,
++                ..Default::default()
++            });
++            blit_pass.set_pipeline(&resources.pipelines.backdrop_blit);
++            blit_pass.set_bind_group(2, blit_bind_group, &[]);
++            blit_pass.draw(0..4, 0..1);
++        }
++
+         let submission = self
+             .resources()
+             .queue
+@@ -1647,6 +2148,377 @@ impl WgpuRendererCore {
+         Ok(submission)
+     }
+ 
++    #[allow(clippy::too_many_arguments)]
++    fn draw_backdrop_blurs(
++        &mut self,
++        encoder: &mut wgpu::CommandEncoder,
++        blurs: &[BackdropBlur],
++        size: Size<DevicePixels>,
++        target_texture: Option<&wgpu::Texture>,
++        use_blur_frame: bool,
++        active_target_view: &wgpu::TextureView,
++        instance_offset: &mut u64,
++    ) -> Result<()> {
++        let vp_w = size.width.0;
++        let vp_h = size.height.0;
++        if vp_w <= 0 || vp_h <= 0 {
++            return Ok(());
++        }
++        let ds_w = (vp_w + 3) / 4;
++        let ds_h = (vp_h + 3) / 4;
++
++        let mut prepared = Vec::with_capacity(blurs.len());
++        let mut instances = Vec::with_capacity(blurs.len() * 4);
++
++        for blur in blurs {
++            let sigma = blur.blur_radius.0.clamp(0.0, 64.0);
++            if sigma <= 0.5 || blur.opacity <= 0.0 {
++                continue;
++            }
++
++            let clipped = blur.bounds.intersect(&blur.content_mask.bounds);
++            if clipped.is_empty() {
++                continue;
++            }
++
++            let mask = blur.content_mask.bounds;
++            let mask_x0 = (mask.origin.x.0.floor() as i32).clamp(0, vp_w);
++            let mask_y0 = (mask.origin.y.0.floor() as i32).clamp(0, vp_h);
++            let mask_x1 = (mask.bottom_right().x.0.ceil() as i32).clamp(0, vp_w);
++            let mask_y1 = (mask.bottom_right().y.0.ceil() as i32).clamp(0, vp_h);
++            if mask_x1 <= mask_x0 || mask_y1 <= mask_y0 {
++                continue;
++            }
++
++            let dst_x0 = (clipped.origin.x.0.floor() as i32).clamp(mask_x0, mask_x1);
++            let dst_y0 = (clipped.origin.y.0.floor() as i32).clamp(mask_y0, mask_y1);
++            let dst_x1 = (clipped.bottom_right().x.0.ceil() as i32).clamp(mask_x0, mask_x1);
++            let dst_y1 = (clipped.bottom_right().y.0.ceil() as i32).clamp(mask_y0, mask_y1);
++            if dst_x1 <= dst_x0 || dst_y1 <= dst_y0 {
++                continue;
++            }
++
++            let pad = (sigma * 3.0).ceil() as i32;
++            let src_x0 = (dst_x0 - pad).max(mask_x0);
++            let src_y0 = (dst_y0 - pad).max(mask_y0);
++            let src_x1 = (dst_x1 + pad).min(mask_x1);
++            let src_y1 = (dst_y1 + pad).min(mask_y1);
++            if src_x1 <= src_x0 || src_y1 <= src_y0 {
++                continue;
++            }
++
++            let copy = BlurCopy {
++                origin: wgpu::Origin3d {
++                    x: src_x0 as u32,
++                    y: src_y0 as u32,
++                    z: 0,
++                },
++                size: wgpu::Extent3d {
++                    width: (src_x1 - src_x0) as u32,
++                    height: (src_y1 - src_y0) as u32,
++                    depth_or_array_layers: 1,
++                },
++            };
++            let corner_radii = [
++                blur.corner_radii.top_left.0,
++                blur.corner_radii.top_right.0,
++                blur.corner_radii.bottom_right.0,
++                blur.corner_radii.bottom_left.0,
++            ];
++            let v_draw_bounds = PodBounds {
++                origin: [dst_x0 as f32, dst_y0 as f32],
++                size: [(dst_x1 - dst_x0) as f32, (dst_y1 - dst_y0) as f32],
++            };
++
++            if sigma >= 4.0 {
++                let ds_x0 = (src_x0 / 4).clamp(0, ds_w);
++                let ds_y0 = (src_y0 / 4).clamp(0, ds_h);
++                let ds_x1 = ((src_x1 + 3) / 4).clamp(ds_x0 + 1, ds_w);
++                let ds_y1 = ((src_y1 + 3) / 4).clamp(ds_y0 + 1, ds_h);
++                let ds_bounds = PodBounds {
++                    origin: [ds_x0 as f32, ds_y0 as f32],
++                    size: [(ds_x1 - ds_x0) as f32, (ds_y1 - ds_y0) as f32],
++                };
++                let ds_uv_min = [ds_x0 as f32 + 0.5, ds_y0 as f32 + 0.5];
++                let ds_uv_max = [ds_x1 as f32 - 0.5, ds_y1 as f32 - 0.5];
++                let src_uv_min = [src_x0 as f32 + 0.5, src_y0 as f32 + 0.5];
++                let src_uv_max = [src_x1 as f32 - 0.5, src_y1 as f32 - 0.5];
++
++                let downsample = BackdropBlurInstance {
++                    draw_bounds: ds_bounds,
++                    element_bounds: blur.bounds.into(),
++                    corner_radii,
++                    content_mask: ds_bounds,
++                    uv_min: src_uv_min,
++                    uv_max: src_uv_max,
++                    sigma,
++                    opacity: blur.opacity,
++                    fade_top: blur.fade_top.0,
++                    direction: 0,
++                };
++                let h = BackdropBlurInstance {
++                    draw_bounds: ds_bounds,
++                    element_bounds: blur.bounds.into(),
++                    corner_radii,
++                    content_mask: ds_bounds,
++                    uv_min: ds_uv_min,
++                    uv_max: ds_uv_max,
++                    sigma,
++                    opacity: blur.opacity,
++                    fade_top: blur.fade_top.0,
++                    direction: 1,
++                };
++                let v = BackdropBlurInstance {
++                    draw_bounds: ds_bounds,
++                    element_bounds: blur.bounds.into(),
++                    corner_radii,
++                    content_mask: ds_bounds,
++                    uv_min: ds_uv_min,
++                    uv_max: ds_uv_max,
++                    sigma,
++                    opacity: blur.opacity,
++                    fade_top: blur.fade_top.0,
++                    direction: 2,
++                };
++                let composite = BackdropBlurInstance {
++                    draw_bounds: v_draw_bounds,
++                    element_bounds: blur.bounds.into(),
++                    corner_radii,
++                    content_mask: blur.content_mask.bounds.into(),
++                    uv_min: ds_uv_min,
++                    uv_max: ds_uv_max,
++                    sigma,
++                    opacity: blur.opacity,
++                    fade_top: blur.fade_top.0,
++                    direction: 3,
++                };
++                prepared.push(PreparedBackdropBlur {
++                    copy,
++                    src_rect: [src_x0, src_y0, src_x1, src_y1],
++                    dst_rect: [dst_x0, dst_y0, dst_x1, dst_y1],
++                    ds_rect: Some([ds_x0, ds_y0, ds_x1, ds_y1]),
++                    downsample: Some(downsample),
++                    h: Some(h),
++                    v: Some(v),
++                    composite,
++                });
++            } else {
++                let composite = BackdropBlurInstance {
++                    draw_bounds: v_draw_bounds,
++                    element_bounds: blur.bounds.into(),
++                    corner_radii,
++                    content_mask: blur.content_mask.bounds.into(),
++                    uv_min: [src_x0 as f32 + 0.5, src_y0 as f32 + 0.5],
++                    uv_max: [src_x1 as f32 - 0.5, src_y1 as f32 - 0.5],
++                    sigma,
++                    opacity: blur.opacity,
++                    fade_top: blur.fade_top.0,
++                    direction: 4,
++                };
++                prepared.push(PreparedBackdropBlur {
++                    copy,
++                    src_rect: [src_x0, src_y0, src_x1, src_y1],
++                    dst_rect: [dst_x0, dst_y0, dst_x1, dst_y1],
++                    ds_rect: None,
++                    downsample: None,
++                    h: None,
++                    v: None,
++                    composite,
++                });
++            }
++        }
++
++        if prepared.is_empty() {
++            return Ok(());
++        }
++
++        // Group consecutive non-overlapping blurs so multiple card blurs share one set of passes.
++        let mut batches: Vec<std::ops::Range<usize>> = Vec::new();
++        let mut batch_start = 0;
++        for i in 1..prepared.len() {
++            let conflicts = prepared[batch_start..i].iter().any(|prev| {
++                rects_overlap(prepared[i].src_rect, prev.dst_rect)
++                    || matches!(
++                        (prepared[i].ds_rect, prev.ds_rect),
++                        (Some(a), Some(b)) if rects_overlap(a, b)
++                    )
++            });
++            if conflicts {
++                batches.push(batch_start..i);
++                batch_start = i;
++            }
++        }
++        batches.push(batch_start..prepared.len());
++
++        struct BatchRanges {
++            copies: std::ops::Range<usize>,
++            downsample: std::ops::Range<u32>,
++            h: std::ops::Range<u32>,
++            v: std::ops::Range<u32>,
++            composite: std::ops::Range<u32>,
++        }
++        let mut batch_ranges = Vec::with_capacity(batches.len());
++        for range in batches {
++            let d_start = instances.len() as u32;
++            for item in &prepared[range.clone()] {
++                if let Some(inst) = item.downsample {
++                    instances.push(inst);
++                }
++            }
++            let d_end = instances.len() as u32;
++            let h_start = instances.len() as u32;
++            for item in &prepared[range.clone()] {
++                if let Some(inst) = item.h {
++                    instances.push(inst);
++                }
++            }
++            let h_end = instances.len() as u32;
++            let v_start = instances.len() as u32;
++            for item in &prepared[range.clone()] {
++                if let Some(inst) = item.v {
++                    instances.push(inst);
++                }
++            }
++            let v_end = instances.len() as u32;
++            let c_start = instances.len() as u32;
++            for item in &prepared[range.clone()] {
++                instances.push(item.composite);
++            }
++            let c_end = instances.len() as u32;
++            batch_ranges.push(BatchRanges {
++                copies: range,
++                downsample: d_start..d_end,
++                h: h_start..h_end,
++                v: v_start..v_end,
++                composite: c_start..c_end,
++            });
++        }
++
++        let binding =
++            self.write_instance_binding("backdrop_blurs_bind_group", instance_offset, &instances)?;
++        let resources = self.resources();
++        let Some(blur_targets) = resources.blur_targets.as_ref() else {
++            return Ok(());
++        };
++        let src_texture = if use_blur_frame {
++            &resources
++                .blur_frame_target
++                .as_ref()
++                .expect("blur frame target initialized")
++                .texture
++        } else {
++            target_texture.context("backdrop blur target texture missing")?
++        };
++        let base = binding.first_instance;
++
++        for batch in batch_ranges {
++            for item in &prepared[batch.copies] {
++                encoder.copy_texture_to_texture(
++                    wgpu::TexelCopyTextureInfo {
++                        texture: src_texture,
++                        mip_level: 0,
++                        origin: item.copy.origin,
++                        aspect: wgpu::TextureAspect::All,
++                    },
++                    wgpu::TexelCopyTextureInfo {
++                        texture: &blur_targets.orig_texture,
++                        mip_level: 0,
++                        origin: item.copy.origin,
++                        aspect: wgpu::TextureAspect::All,
++                    },
++                    item.copy.size,
++                );
++            }
++
++            if !batch.downsample.is_empty() {
++                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                    label: Some("backdrop_blur_downsample_pass"),
++                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                        view: &blur_targets.ds_a_view,
++                        resolve_target: None,
++                        ops: wgpu::Operations {
++                            load: wgpu::LoadOp::Load,
++                            store: wgpu::StoreOp::Store,
++                        },
++                        depth_slice: None,
++                    })],
++                    depth_stencil_attachment: None,
++                    ..Default::default()
++                });
++                pass.set_pipeline(&resources.pipelines.backdrop_blurs);
++                pass.set_bind_group(0, &resources.globals_bind_group, &[]);
++                pass.set_bind_group(1, &binding.bind_group, &[]);
++                pass.set_bind_group(2, &blur_targets.downsample_bind_group, &[]);
++                pass.draw(0..4, (base + batch.downsample.start)..(base + batch.downsample.end));
++            }
++            if !batch.h.is_empty() {
++                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                    label: Some("backdrop_blur_h_pass"),
++                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                        view: &blur_targets.ds_b_view,
++                        resolve_target: None,
++                        ops: wgpu::Operations {
++                            load: wgpu::LoadOp::Load,
++                            store: wgpu::StoreOp::Store,
++                        },
++                        depth_slice: None,
++                    })],
++                    depth_stencil_attachment: None,
++                    ..Default::default()
++                });
++                pass.set_pipeline(&resources.pipelines.backdrop_blurs);
++                pass.set_bind_group(0, &resources.globals_bind_group, &[]);
++                pass.set_bind_group(1, &binding.bind_group, &[]);
++                pass.set_bind_group(2, &blur_targets.h_bind_group, &[]);
++                pass.draw(0..4, (base + batch.h.start)..(base + batch.h.end));
++            }
++            if !batch.v.is_empty() {
++                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                    label: Some("backdrop_blur_v_pass"),
++                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                        view: &blur_targets.ds_a_view,
++                        resolve_target: None,
++                        ops: wgpu::Operations {
++                            load: wgpu::LoadOp::Load,
++                            store: wgpu::StoreOp::Store,
++                        },
++                        depth_slice: None,
++                    })],
++                    depth_stencil_attachment: None,
++                    ..Default::default()
++                });
++                pass.set_pipeline(&resources.pipelines.backdrop_blurs);
++                pass.set_bind_group(0, &resources.globals_bind_group, &[]);
++                pass.set_bind_group(1, &binding.bind_group, &[]);
++                pass.set_bind_group(2, &blur_targets.v_bind_group, &[]);
++                pass.draw(0..4, (base + batch.v.start)..(base + batch.v.end));
++            }
++            {
++                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                    label: Some("backdrop_blur_composite_pass"),
++                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                        view: active_target_view,
++                        resolve_target: None,
++                        ops: wgpu::Operations {
++                            load: wgpu::LoadOp::Load,
++                            store: wgpu::StoreOp::Store,
++                        },
++                        depth_slice: None,
++                    })],
++                    depth_stencil_attachment: None,
++                    ..Default::default()
++                });
++                pass.set_pipeline(&resources.pipelines.backdrop_blurs);
++                pass.set_bind_group(0, &resources.globals_bind_group, &[]);
++                pass.set_bind_group(1, &binding.bind_group, &[]);
++                pass.set_bind_group(2, &blur_targets.composite_bind_group, &[]);
++                pass.draw(0..4, (base + batch.composite.start)..(base + batch.composite.end));
++            }
++        }
++
++        Ok(())
++    }
++
+     fn write_instances(
+         &mut self,
+         scene: &Scene,
+@@ -2129,14 +3001,29 @@ impl WgpuRendererCore {
  }
  
  impl WgpuRenderer {
@@ -14359,7 +15925,7 @@ index 46f9ffd..1df18f8 100644
          self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
              RendererState::Ready { core, surface } => {
                  drop(surface);
-@@ -2150,6 +2183,79 @@ impl WgpuRenderer {
+@@ -2150,6 +3037,79 @@ impl WgpuRenderer {
          }
      }
  
@@ -14439,7 +16005,7 @@ index 46f9ffd..1df18f8 100644
      /// Replace the wgpu surface with a new one (e.g. after Android destroys
      /// and recreates the native window).  Keeps the device, queue, atlas, and
      /// all pipelines intact so cached `AtlasTextureId`s remain valid.
-@@ -2270,13 +2376,12 @@ impl WgpuRenderer {
+@@ -2270,13 +3230,12 @@ impl WgpuRenderer {
              // may need more time to come back (e.g. after suspend/resume).
              std::thread::sleep(std::time::Duration::from_millis(350));
  
@@ -14457,7 +16023,27 @@ index 46f9ffd..1df18f8 100644
              )?;
              *gpu_context.borrow_mut() = Some(new_context);
              surface
-@@ -2591,7 +2696,7 @@ fn create_surface(
+@@ -2429,14 +3388,14 @@ impl WgpuHeadlessRenderer {
+     fn render(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
+         self.check_gpu_errors()?;
+         self.ensure_render_target(size)?;
+-        let view = self
++        let target = self
+             .render_target
+             .as_ref()
+-            .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?
+-            .view
+-            .clone();
++            .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
++        let texture = target.texture.clone();
++        let view = target.view.clone();
+         self.core
+-            .render_frame(scene, &view, size, false, wgpu::Color::BLACK)?;
++            .render_frame(scene, Some(&texture), &view, size, false, wgpu::Color::BLACK)?;
+         Ok(())
+     }
+ 
+@@ -2591,7 +3550,7 @@ fn create_surface(
                  raw_display_handle: None,
                  raw_window_handle,
              })
@@ -14466,7 +16052,7 @@ index 46f9ffd..1df18f8 100644
      }
  }
  
-@@ -2649,7 +2754,7 @@ mod tests {
+@@ -2649,7 +3608,7 @@ mod tests {
          linear_gradient,
      };
      #[cfg(target_os = "linux")]
@@ -14475,7 +16061,7 @@ index 46f9ffd..1df18f8 100644
  
      #[cfg(target_os = "linux")]
      fn device_size(width: i32, height: i32) -> Size<DevicePixels> {
-@@ -2771,6 +2876,100 @@ mod tests {
+@@ -2771,6 +3730,100 @@ mod tests {
          Ok(())
      }
  
@@ -14576,6 +16162,180 @@ index 46f9ffd..1df18f8 100644
      #[cfg(target_os = "linux")]
      #[test]
      fn headless_renderer_rejects_invalid_sizes() -> anyhow::Result<()> {
+@@ -2837,6 +3890,173 @@ mod tests {
+         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 28 * 4);
+         assert_eq!(std::mem::size_of::<SubpixelSprite>(), 28 * 4);
+         assert_eq!(std::mem::size_of::<PolychromeSprite>(), 24 * 4);
++        assert_eq!(std::mem::size_of::<BackdropBlurInstance>(), 24 * 4);
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn backdrop_blur_gaussian_edge_clamping_and_blit() -> anyhow::Result<()> {
++        let mut renderer = WgpuHeadlessRenderer::new()?;
++        let size = device_size(200, 100);
++        let full_mask = ContentMask {
++            bounds: Bounds {
++                origin: Point {
++                    x: 0.0.into(),
++                    y: 0.0.into(),
++                },
++                size: Size {
++                    width: 200.0.into(),
++                    height: 100.0.into(),
++                },
++            },
++        };
++        let mut scene = Scene::default();
++        scene.insert_primitive(solid_quad(0.0, 0.0, 100.0, 100.0, gpui::black()));
++        scene.insert_primitive(solid_quad(100.0, 0.0, 100.0, 100.0, gpui::white()));
++        scene.insert_primitive(solid_quad(196.0, 0.0, 4.0, 100.0, gpui::red()));
++        scene.insert_primitive(BackdropBlur {
++            order: 0,
++            blur_radius: ScaledPixels(10.0),
++            bounds: Bounds {
++                origin: Point {
++                    x: 0.0.into(),
++                    y: 10.0.into(),
++                },
++                size: Size {
++                    width: 150.0.into(),
++                    height: 80.0.into(),
++                },
++            },
++            corner_radii: Corners::default(),
++            content_mask: full_mask,
++            opacity: 1.0,
++            fade_top: ScaledPixels(0.0),
++        });
++        scene.insert_primitive(solid_quad(0.0, 88.0, 150.0, 2.0, gpui::blue()));
++        scene.finish();
++
++        for use_blit_fallback in [false, true] {
++            let img = if use_blit_fallback {
++                renderer.check_gpu_errors()?;
++                renderer.ensure_render_target(size)?;
++                let view = renderer
++                    .render_target
++                    .as_ref()
++                    .expect("render target initialized")
++                    .view
++                    .clone();
++                // Passing `None` forces the windowed offscreen frame + blit path.
++                renderer
++                    .core
++                    .render_frame(&scene, None, &view, size, false, wgpu::Color::BLACK)?;
++                renderer.read_image()?
++            } else {
++                renderer.render_scene_to_image(&scene, size)?
++            };
++
++            let left_edge = img.get_pixel(1, 50).0;
++            assert!(
++                left_edge[0] <= 2 && left_edge[1] <= 2 && left_edge[2] <= 2,
++                "left edge wrapped red (blit={use_blit_fallback}): {left_edge:?}"
++            );
++
++            let l85 = img.get_pixel(85, 50).0[1];
++            let l95 = img.get_pixel(95, 50).0[1];
++            let l100 = img.get_pixel(100, 50).0[1];
++            let l105 = img.get_pixel(105, 50).0[1];
++            let l115 = img.get_pixel(115, 50).0[1];
++            assert!(
++                l85 > 0 && l85 < 40,
++                "expected Gaussian tail at x=85 (blit={use_blit_fallback}), got {l85}"
++            );
++            assert!(
++                l85 < l95 && l95 < l100 && l100 < l105 && l105 < l115,
++                "expected monotonic Gaussian ramp (blit={use_blit_fallback}): {l85}, {l95}, {l100}, {l105}, {l115}"
++            );
++            assert!(
++                (110..=146).contains(&l100),
++                "expected ~50% midpoint at x=100 (blit={use_blit_fallback}), got {l100}"
++            );
++            assert!(
++                l115 > 215 && l115 < 255,
++                "expected upper Gaussian shoulder at x=115 (blit={use_blit_fallback}), got {l115}"
++            );
++
++            assert_pixel(&img, 99, 2, BLACK);
++            assert_pixel(&img, 100, 2, [255, 255, 255, 255]);
++            assert_pixel(&img, 100, 89, BLUE);
++        }
++
++        renderer.core.trim_gpu_memory();
++        assert!(renderer.core.resources.blur_targets.is_none());
++        assert!(renderer.core.resources.blur_frame_target.is_none());
++        Ok(())
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn backdrop_blur_mask_clamping_and_top_fade() -> anyhow::Result<()> {
++        let mut renderer = WgpuHeadlessRenderer::new()?;
++        let size = device_size(200, 160);
++        let mut scene = Scene::default();
++        // Poison green sidebar [0..40] and red titlebar [0..30].
++        scene.insert_primitive(solid_quad(0.0, 0.0, 40.0, 160.0, gpui::green()));
++        scene.insert_primitive(solid_quad(40.0, 0.0, 160.0, 30.0, gpui::red()));
++        // Page area [40..200, 30..160]: left half black, right half white.
++        scene.insert_primitive(solid_quad(40.0, 30.0, 80.0, 130.0, gpui::black()));
++        scene.insert_primitive(solid_quad(120.0, 30.0, 80.0, 130.0, gpui::white()));
++
++        let page_mask = ContentMask {
++            bounds: Bounds {
++                origin: Point {
++                    x: 40.0.into(),
++                    y: 30.0.into(),
++                },
++                size: Size {
++                    width: 160.0.into(),
++                    height: 130.0.into(),
++                },
++            },
++        };
++        scene.insert_primitive(BackdropBlur {
++            order: 0,
++            blur_radius: ScaledPixels(12.0),
++            bounds: Bounds {
++                origin: Point {
++                    x: 40.0.into(),
++                    y: 30.0.into(),
++                },
++                size: Size {
++                    width: 160.0.into(),
++                    height: 100.0.into(),
++                },
++            },
++            corner_radii: Corners::default(),
++            content_mask: page_mask,
++            opacity: 1.0,
++            fade_top: ScaledPixels(60.0),
++        });
++        scene.finish();
++
++        let img = renderer.render_scene_to_image(&scene, size)?;
++        let top_left_page = img.get_pixel(41, 100).0;
++        assert!(
++            top_left_page[0] <= 2 && top_left_page[1] <= 2,
++            "poison colors bled across content_mask: {top_left_page:?}"
++        );
++
++        let top_val = img.get_pixel(115, 31).0[2];
++        let mid_val = img.get_pixel(115, 60).0[2];
++        let full_val = img.get_pixel(115, 100).0[2];
++        assert!(
++            top_val < 15,
++            "expected near-zero blur at start of fade_top, got {top_val}"
++        );
++        assert!(
++            top_val < mid_val && mid_val < full_val && full_val > 60,
++            "expected smooth vertical fade_top progression: top={top_val}, mid={mid_val}, full={full_val}"
++        );
++        Ok(())
+     }
+ 
+     #[test]
 diff --git a/crates/gpui_windows/Cargo.toml b/crates/gpui_windows/Cargo.toml
 index 37e4a2f..864b4bf 100644
 --- a/crates/gpui_windows/Cargo.toml

@@ -131,6 +131,7 @@ pub(super) fn page_aria_label(page: u64) -> String {
 pub(super) enum Pages {
     Search,
     ModView,
+    ShopBrowse,
 }
 
 pub(super) struct Jump {
@@ -170,6 +171,7 @@ impl Root {
         match pages {
             Pages::Search => self.search_page(page, cx),
             Pages::ModView => self.mod_view_page(page, cx),
+            Pages::ShopBrowse => self.shop_browse_set_page(page, cx),
         }
     }
 
@@ -178,6 +180,7 @@ impl Root {
         match pages {
             Pages::Search => self.search.as_mut().map(|search| &mut search.jump),
             Pages::ModView => self.mod_view.as_mut().map(|open| &mut open.jump),
+            Pages::ShopBrowse => Some(&mut self.shop.browse_jump),
         }
     }
 
@@ -185,6 +188,7 @@ impl Root {
         match pages {
             Pages::Search => self.search.as_ref()?.jump.as_ref(),
             Pages::ModView => self.mod_view.as_ref()?.jump.as_ref(),
+            Pages::ShopBrowse => self.shop.browse_jump.as_ref(),
         }
     }
 
@@ -250,6 +254,9 @@ impl Root {
     }
 
     fn total_pages(&self, pages: Pages) -> u64 {
+        if pages == Pages::ShopBrowse {
+            return self.shop_browse_total_pages();
+        }
         let total = match pages {
             Pages::Search => {
                 let answered = self
@@ -259,8 +266,176 @@ impl Root {
                 self.search_pager_total(answered)
             }
             Pages::ModView => self.mod_view_history_total(),
+            Pages::ShopBrowse => unreachable!(),
         };
         limits(total, 0).total_count.div_ceil(PAGE_SIZE)
+    }
+
+    /// Paginator under the Shop Browse search/filter results (`design/dom/home/shop-browse-darker-cozy.json`).
+    pub(super) fn shop_browse_pager(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let results = self.shop.results.as_ref()?;
+        let selected = u64::from(self.shop.browse_page.max(1));
+        let (pages, hide_max_page) = match results.total {
+            Some(total) => (
+                total.div_ceil(u64::from(super::shop::browse::SEARCH_PAGE_SIZE)),
+                false,
+            ),
+            None => (
+                selected.max(u64::from(self.shop.browse_max_page)) + u64::from(results.has_more),
+                results.has_more,
+            ),
+        };
+        if pages <= 1 {
+            return None;
+        }
+        let jump = self.page_jump(Pages::ShopBrowse);
+        let end = |id: &'static str, label: &'static str, back: bool, disabled: bool| {
+            let chevron = || {
+                icon(
+                    if back {
+                        "chevron_small_left"
+                    } else {
+                        "overlay_chevron_small_right"
+                    },
+                    16.,
+                    "--text-strong",
+                )
+            };
+            div()
+                .id(id)
+                .h(px(40.))
+                .m(px(4.))
+                .pl(px(if back { 8. } else { 12. }))
+                .pr(px(if back { 12. } else { 8. }))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .text_size(px(16.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(600.))
+                .text_color(color("--text-strong"))
+                .when(disabled, |this| this.opacity(0.5))
+                .when(!disabled, |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.bg(color("--background-mod-normal")))
+                })
+                .when(back, |this| this.child(div().mr(px(4.)).child(chevron())))
+                .child(dc_intl::t(label))
+                .when(!back, |this| this.child(div().ml(px(4.)).child(chevron())))
+        };
+        let mut nav = div().mx_auto().py(px(8.)).flex().items_center();
+        for item in page_list_opts(pages, selected, MAX_VISIBLE_PAGES, hide_max_page) {
+            nav = match item {
+                Item::Back { disabled } => nav.child(
+                    end("shop-page-back", "vgfxaA", true, disabled).when(!disabled, |this| {
+                        this.on_click(cx.listener(move |this, _, _, cx| {
+                            this.shop_browse_set_page(selected - 1, cx);
+                        }))
+                    }),
+                ),
+                Item::Next { disabled } => nav.child(
+                    end("shop-page-next", "XiOHRX", false, disabled).when(!disabled, |this| {
+                        this.on_click(cx.listener(move |this, _, _, cx| {
+                            this.shop_browse_set_page(selected + 1, cx);
+                        }))
+                    }),
+                ),
+                Item::Page { page, selected } => nav.child(
+                    div()
+                        .id(gpui::ElementId::Name(format!("shop-page-{page}").into()))
+                        .h(px(ROUND))
+                        .min_w(px(ROUND))
+                        .m(px(4.))
+                        .p(px(6.))
+                        .rounded(px(14.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(16.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight(600.))
+                        .map(|this| {
+                            if selected {
+                                this.bg(color("--brand-500")).text_color(color("--white"))
+                            } else {
+                                this.text_color(color("--text-strong"))
+                                    .cursor_pointer()
+                                    .hover(|style| {
+                                        style
+                                            .bg(color("--background-mod-normal"))
+                                            .text_color(color("--interactive-text-hover"))
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.shop_browse_set_page(page, cx);
+                                    }))
+                            }
+                        })
+                        .child(page.to_string()),
+                ),
+                Item::Gap { left } => match jump.filter(|jump| jump.left == left) {
+                    Some(jump) => nav.child(
+                        div()
+                            .w(px(50.))
+                            .h(px(36.))
+                            .ml(px(6.))
+                            .mr(px(10.))
+                            .px(px(10.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(color("--input-border-default"))
+                            .bg(color("--input-background-default"))
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .child(jump.field.clone()),
+                            ),
+                    ),
+                    None => nav.child(
+                        div()
+                            .id(if left {
+                                "shop-page-gap-left"
+                            } else {
+                                "shop-page-gap-right"
+                            })
+                            .w(px(ROUND))
+                            .h(px(ROUND))
+                            .mx(px(4.))
+                            .my(px(4.))
+                            .rounded(px(14.))
+                            .cursor_pointer()
+                            .hover(|style| {
+                                style
+                                    .bg(color("--background-mod-normal"))
+                                    .text_color(color("--interactive-text-hover"))
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-default"))
+                            .child("\u{2026}")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_page_jump(Pages::ShopBrowse, left, window, cx);
+                            })),
+                    ),
+                },
+            };
+        }
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .text_color(color("--text-strong"))
+                .child(nav)
+                .into_any_element(),
+        )
     }
 
     /// "We can only return up to 400 pages of results." over the results (`d.w` type warning, 16px under it).

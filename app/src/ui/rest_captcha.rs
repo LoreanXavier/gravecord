@@ -137,6 +137,7 @@ pub(super) struct RestCaptchaState {
     /// The way to the browser under the slot is up.
     offered: bool,
     browser: Option<BrowserCaptcha>,
+    popup: Option<dc_webhost::browser::PopupWindow>,
     _poll: Option<gpui::Task<()>>,
     pub retry_note: Option<String>,
 }
@@ -235,6 +236,7 @@ impl RestCaptchaState {
             challenge_open: false,
             offered: false,
             browser: None,
+            popup: None,
             _poll: None,
             retry_note,
         }
@@ -604,6 +606,14 @@ impl Root {
     }
 
     fn poll_rest_captcha(&mut self, cx: &mut Context<Self>) -> bool {
+        let popup_fallback = self.rest_captcha.as_mut().and_then(|state| {
+            let failed = state.popup.as_mut()?.check_failed();
+            failed.then(|| state.browser.as_ref().map(|b| b.url().to_owned())).flatten()
+        });
+        if let Some(url) = popup_fallback {
+            tracing::warn!("rest_captcha: captcha popup exited unexpectedly; falling back to system browser");
+            cx.open_url(&url);
+        }
         for (source, event) in self.rest_captcha_answers(cx) {
             let Some(state) = self.rest_captcha.as_mut() else {
                 return false;
@@ -668,6 +678,7 @@ impl Root {
             return;
         }
         if let Some(browser) = &state.browser {
+            state.popup = None;
             cx.open_url(browser.url());
             cx.notify();
             return;
@@ -678,7 +689,11 @@ impl Root {
             state.challenge.serve_invisible,
         ) {
             Ok(served) => {
-                cx.open_url(served.url());
+                if let Some(popup) = dc_webhost::browser::PopupWindow::open(served.url()) {
+                    state.popup = Some(popup);
+                } else {
+                    cx.open_url(served.url());
+                }
                 state.browser = Some(served);
             }
             Err(error) => {

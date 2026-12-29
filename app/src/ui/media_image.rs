@@ -271,8 +271,8 @@ pub(super) fn attachment_obscure_kind(
     None
 }
 
-/// Whether the renderer blurs what is under an element: only the Windows one does. Elsewhere [`cover_color`] hides it.
-pub(super) const BLURS: bool = cfg!(target_os = "windows");
+/// Whether the renderer blurs what is under an element (Windows DirectX and Linux WGPU). Elsewhere [`cover_color`] hides it.
+pub(super) const BLURS: bool = cfg!(any(target_os = "windows", target_os = "linux"));
 
 /// The background of a cover whose blur hides what is under it: `tint`, or a solid one where nothing is blurred.
 pub(super) fn cover_color(tint: gpui::Rgba, blurs: bool) -> gpui::Rgba {
@@ -296,7 +296,7 @@ pub(super) fn spoiler_cover(id: &str, blur: bool) -> gpui::Stateful<gpui::Div> {
     let cover = div()
         .id(SharedString::from(id.to_owned()))
         .group(group.clone())
-        .occlude()
+        .block_mouse_except_scroll()
         .absolute()
         .inset_0()
         .rounded(px(crate::ui::theme_radius(8.)))
@@ -823,7 +823,7 @@ impl Root {
                 "obscure-sensitive-toggle-{attachment_id}"
             )))
             .parity("attachment-sensitive-toggle")
-            .occlude()
+            .block_mouse_except_scroll()
             .size(px(32.))
             .rounded(px(crate::ui::theme_radius(8.)))
             .bg(color("--control-overlay-secondary-background-default"))
@@ -860,7 +860,7 @@ impl Root {
                     .id(SharedString::from(format!(
                         "obscure-sensitive-info-{attachment_id}"
                     )))
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .size(px(32.))
                     .rounded(px(crate::ui::theme_radius(8.)))
                     .bg(color("--control-overlay-secondary-background-default"))
@@ -915,7 +915,7 @@ impl Root {
                         "obscure-sensitive-{attachment_id}"
                     )))
                     .parity("attachment-sensitive-cover")
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .absolute()
                     .inset_0()
                     .rounded(px(crate::ui::theme_radius(8.)))

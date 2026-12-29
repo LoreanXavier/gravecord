@@ -5913,6 +5913,18 @@ impl Stores {
     /// [`Stores::load_messages`] for a request that started at `started_ms` (Unix milliseconds): messages that
     /// arrived since stay.
     pub fn load_messages_since(&mut self, channel: Id, page: &Value, started_ms: u64) {
+        self.load_messages_since_with_server_page(channel, page, None, started_ms);
+    }
+
+    /// [`Stores::load_messages_since`] when a plugin altered `page` (for example re-adding deleted messages):
+    /// `server_page` supplies the unmodified page returned by the server so `has_more` reflects server pagination.
+    pub fn load_messages_since_with_server_page(
+        &mut self,
+        channel: Id,
+        page: &Value,
+        server_page: Option<&Value>,
+        started_ms: u64,
+    ) {
         let spec = message_window::FetchSpec {
             channel,
             limit: message_window::INITIAL_PAGE,
@@ -5920,7 +5932,7 @@ impl Stores {
             started_ms,
             ..message_window::FetchSpec::default()
         };
-        self.messages_loaded(&spec, page);
+        self.messages_loaded_with_server_page(&spec, page, server_page);
     }
 
     /// `fetchMessages` before the request: the shortcuts of `_tryFetchMessagesCached` (a jump to a message the
@@ -5963,6 +5975,17 @@ impl Stores {
 
     /// `LOAD_MESSAGES_SUCCESS`: the page is newest first, as the route returns it.
     pub fn messages_loaded(&mut self, spec: &message_window::FetchSpec, page: &Value) {
+        self.messages_loaded_with_server_page(spec, page, None);
+    }
+
+    /// [`Stores::messages_loaded`] when a plugin altered `page` (for example re-adding deleted messages):
+    /// `server_page` supplies the unmodified page returned by the server so `has_more` reflects server pagination.
+    pub fn messages_loaded_with_server_page(
+        &mut self,
+        spec: &message_window::FetchSpec,
+        page: &Value,
+        server_page: Option<&Value>,
+    ) {
         let channel = spec.channel;
         let guild = self
             .guilds
@@ -5994,7 +6017,22 @@ impl Stores {
             let latest = self.read_states.latest.entry(channel).or_insert(0);
             *latest = (*latest).max(newest);
         }
-        let (more_before, more_after) = message_window::has_more(spec, &ids);
+        let (more_before, more_after) = if let Some(raw) = server_page {
+            let raw_ids: Vec<Id> = raw
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| {
+                    value["id"]
+                        .as_str()
+                        .and_then(|s| s.parse::<Id>().ok())
+                        .or_else(|| value["id"].as_u64())
+                })
+                .collect();
+            message_window::has_more(spec, &raw_ids)
+        } else {
+            message_window::has_more(spec, &ids)
+        };
         let loaded = message_window::Loaded {
             is_before: spec.is_before(),
             is_after: spec.is_after(),
