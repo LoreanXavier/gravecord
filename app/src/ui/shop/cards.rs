@@ -260,7 +260,15 @@ impl Root {
                     let mut set = visible_set.borrow_mut();
                     if shown {
                         if set.insert(key) {
-                            crate::ui::regions::notify_root_next_frame(window);
+                            if let Some(kind) = crate::ui::regions::kind_of(window.current_view()) {
+                                window.on_next_frame(move |_, cx| {
+                                    if !crate::ui::regions::wake_kinds(cx, &[kind]) {
+                                        crate::ui::regions::notify_root(cx);
+                                    }
+                                });
+                            } else {
+                                crate::ui::regions::notify_root_next_frame(window);
+                            }
                         }
                     } else {
                         set.remove(&key);
@@ -1336,12 +1344,20 @@ impl Root {
             .overflow_hidden()
             .on_hover({
                 let sku = sku.to_owned();
+                let view_kind =
+                    crate::ui::motion::current_view().and_then(crate::ui::regions::kind_of);
                 cx.listener(move |this, inside: &bool, _, cx| {
                     let now = if *inside { Some(sku.clone()) } else { None };
                     let mine = this.shop.hover_card.as_deref() == Some(sku.as_str());
                     if (*inside || mine) && this.shop.hover_card != now {
                         this.shop.hover_card = now;
-                        cx.notify();
+                        if let Some(kind) = view_kind {
+                            if !crate::ui::regions::wake_kinds(cx, &[kind]) {
+                                cx.notify();
+                            }
+                        } else {
+                            cx.notify();
+                        }
                     }
                 })
             });
@@ -1698,10 +1714,15 @@ impl Root {
                     .items_center()
                     .justify_center()
                     .when(expanded, |d| {
+                        let view_kind = crate::ui::motion::current_view()
+                            .and_then(crate::ui::regions::kind_of);
                         d.cursor_pointer()
                             .on_hover(cx.listener(move |this, is_hover: &bool, _, cx| {
-                                if *is_hover {
-                                    this.shop.variant_hover = Some((hover_sku.clone(), i));
+                                let changed = if *is_hover {
+                                    let next = Some((hover_sku.clone(), i));
+                                    let diff = this.shop.variant_hover != next;
+                                    this.shop.variant_hover = next;
+                                    diff
                                 } else if this
                                     .shop
                                     .variant_hover
@@ -1709,13 +1730,30 @@ impl Root {
                                     .is_some_and(|(s, idx)| s == &hover_sku && *idx == i)
                                 {
                                     this.shop.variant_hover = None;
+                                    true
+                                } else {
+                                    false
+                                };
+                                if changed {
+                                    if let Some(kind) = view_kind {
+                                        if !crate::ui::regions::wake_kinds(cx, &[kind]) {
+                                            cx.notify();
+                                        }
+                                    } else {
+                                        cx.notify();
+                                    }
                                 }
-                                cx.notify();
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.shop.variant_selections.insert(click_sku.clone(), i);
-                                cx.notify();
+                                if let Some(kind) = view_kind {
+                                    if !crate::ui::regions::wake_kinds(cx, &[kind]) {
+                                        cx.notify();
+                                    }
+                                } else {
+                                    cx.notify();
+                                }
                             }))
                     })
                     .when(variant.purchased, |d| {

@@ -4,7 +4,7 @@
 //! `modal`. Official modules followed: 971458 (the header and its menus), 685491 (the search field), 253782 (the tab
 //! page), 821816 (Browse), 987421 (the card), 110676 (the blocks).
 pub(crate) mod art_cache;
-mod browse;
+pub(in crate::ui) mod browse;
 pub(in crate::ui) mod cards;
 pub(crate) mod checkout;
 pub(crate) mod checkout_review;
@@ -104,6 +104,18 @@ pub(super) struct State {
     /// The wishlist's skus in the order the server listed them.
     pub wishlist_order: Vec<String>,
     pub scroll: ScrollHandle,
+    /// Virtualized list state for Featured & Orbs Shop tabs.
+    pub featured_list: Option<gpui::ListState>,
+    pub featured_list_sig: (bool, usize),
+    /// Virtualized list state for Browse tab (catalog & search results).
+    pub browse_list: Option<gpui::ListState>,
+    pub browse_list_sig: (bool, u64, usize),
+    /// 1-indexed current page of Shop Browse search results (`offset = (page - 1) * 24`).
+    pub browse_page: u32,
+    /// Highest page known for the current Shop Browse search query when the server omits `total`.
+    pub browse_max_page: u32,
+    /// Inline page-jump input opened by clicking `…` in the Shop Browse paginator.
+    pub browse_jump: Option<super::search_pager::Jump>,
     /// The Game Shop page in view: `/shop?tab=game-shops&applicationId=..` (module 980780).
     pub game_shop: Option<game_shop::View>,
     /// The storefronts read for the Game Shop pages, by application id.
@@ -133,8 +145,8 @@ pub(super) struct State {
     pub sort_chosen: bool,
     pub filters_open: bool,
     pub sort_open: bool,
-    /// The search answer of the Browse page: sku ids and whether more pages exist.
-    pub results: Option<(Vec<String>, bool)>,
+    /// The search answer of the Browse page: sku ids, whether more pages exist, and optional total count.
+    pub results: Option<data::SearchPage>,
     pub feed: Vec<String>,
     pub modal: Option<String>,
     /// The slide of a bundle the modal previews (`selectedBundleSlide`).
@@ -267,6 +279,11 @@ impl State {
         self.collection = None;
         self.results = None;
         self.results_key = String::new();
+        self.browse_page = 1;
+        self.browse_max_page = 1;
+        self.browse_jump = None;
+        self.featured_list_sig = (false, 0);
+        self.browse_list_sig = (false, 0, 0);
         self.feed = Vec::new();
         self.storefronts = HashMap::new();
         self.game_shops = Vec::new();
@@ -452,6 +469,18 @@ impl Root {
         self.shop_entry_marketing_dismiss();
         self.shop_search_editor(cx);
         self.shop.scroll.set_offset(point(px(0.), px(0.)));
+        if let Some(list) = &self.shop.featured_list {
+            list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        }
+        if let Some(list) = &self.shop.browse_list {
+            list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        }
         self.shop.opened_at = Some(std::time::Instant::now());
         self.shop.logged_content = false;
         self.shop.logged_complete = false;
@@ -527,6 +556,18 @@ impl Root {
         self.shop.close_menu();
         self.shop.modal = None;
         self.shop.scroll.set_offset(point(px(0.), px(0.)));
+        if let Some(list) = &self.shop.featured_list {
+            list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        }
+        if let Some(list) = &self.shop.browse_list {
+            list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        }
         match tab {
             Tab::Featured => self.shop_request("shop:home", data::shop_home_route("home")),
             Tab::Orbs => self.shop_request("shop:orbs", data::shop_home_route("orbs")),
@@ -911,14 +952,27 @@ impl Root {
                 for category in &categories {
                     remember(self, &category.products);
                 }
-                self.shop.collections.extend(categories);
+                for category in categories {
+                    if !self
+                        .shop
+                        .collections
+                        .iter()
+                        .any(|existing| existing.sku_id == category.sku_id)
+                    {
+                        self.shop.collections.push(category);
+                    }
+                }
                 self.shop.collections_total = total;
             }
             _ if key.starts_with("shop:search:") => {
-                let (skus, more) = data::parse_search(&body);
-                self.shop_need_products(&skus);
+                let page = data::parse_search_page(&body);
+                self.shop_need_products(&page.skus);
                 if key == self.shop.results_key {
-                    self.shop.results = Some((skus, more));
+                    let cur = self.shop.browse_page.max(1);
+                    if cur > self.shop.browse_max_page {
+                        self.shop.browse_max_page = cur;
+                    }
+                    self.shop.results = Some(page);
                 }
             }
             _ if key.starts_with("shop:skus:") => {
@@ -1226,6 +1280,9 @@ impl Root {
     /// Runs a search on the Browse page, or clears it.
     pub(super) fn shop_search(&mut self, text: &str, cx: &mut Context<Self>) {
         self.shop.filters.search = text.chars().take(256).collect();
+        self.shop.browse_page = 1;
+        self.shop.browse_max_page = 1;
+        self.shop.browse_jump = None;
         self.shop_default_sort();
         if self.shop.tab != Tab::Browse {
             self.shop_set_tab(Tab::Browse, cx);
@@ -1481,6 +1538,16 @@ impl Root {
         let has_load_error = self.shop.load_error.is_some()
             || (self.fetch_failures.contains_key(active_key)
                 && !self.fetched.contains_key(active_key));
+        if !has_load_error && !self.shop.wishlist_open && !in_game_shop {
+            match self.shop.tab {
+                Tab::Featured => return self.shop_featured_virtual(false, window, cx),
+                Tab::Orbs => return self.shop_featured_virtual(true, window, cx),
+                Tab::Browse if self.shop.collection.is_none() => {
+                    return self.shop_browse_virtual(window, cx);
+                }
+                _ => {}
+            }
+        }
         let body = if has_load_error {
             let msg = self.shop.load_error.clone();
             self.shop_load_error_view(ShopErrorOrigin::ShopPage, msg.as_deref(), active_key, cx)
@@ -1488,10 +1555,12 @@ impl Root {
             match self.shop.tab {
                 _ if self.shop.wishlist_open => self.shop_wishlist_page(window, cx),
                 _ if in_game_shop => self.shop_game_body(window, cx),
-                Tab::Featured => self.shop_featured(false, window, cx),
-                Tab::Orbs => self.shop_featured(true, window, cx),
-                Tab::Browse => self.shop_browse(window, cx),
+                Tab::Browse => {
+                    let collection = self.shop.collection.clone().unwrap_or_default();
+                    self.shop_collection_page(&collection, window, cx)
+                }
                 Tab::GameServers => self.shop_game_servers(window, cx),
+                Tab::Featured | Tab::Orbs => unreachable!(),
             }
         };
         let scroller = div()
@@ -2677,6 +2746,13 @@ impl Root {
                 _ => None,
             };
             self.shop.filters = Filters::default();
+            self.shop.collection = None;
+            self.shop.browse_page = 1;
+            self.shop.browse_max_page = 1;
+            self.shop.browse_jump = None;
+            if label == "Shop All" {
+                self.shop.sort_chosen = false;
+            }
             if let Some(kind) = kind {
                 self.shop.filters.item_types.push(kind.to_owned());
             }

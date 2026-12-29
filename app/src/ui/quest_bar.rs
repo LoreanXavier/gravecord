@@ -302,26 +302,13 @@ impl Root {
     ) -> AnyElement {
         let quest_id = quest.id.clone();
         let cta_link = quest.config.cta_link.clone();
-        let is_static = |asset: &str| {
-            let lower = asset.to_ascii_lowercase();
-            !lower.ends_with(".mp4") && !lower.ends_with(".webm")
-        };
         let reward_img = quest
             .config
             .assets_reward_tile
             .as_deref()
-            .filter(|a| is_static(a))
-            .map(|a| super::quests::quest_asset_url(&quest.id, a))
-            .and_then(|u| self.images.get(&u).cloned())
-            .or_else(|| {
-                quest
-                    .config
-                    .assets_game_tile
-                    .as_deref()
-                    .filter(|a| is_static(a))
-                    .map(|a| super::quests::quest_asset_url(&quest.id, a))
-                    .and_then(|u| self.images.get(&u).cloned())
-            });
+            .or(quest.config.assets_game_tile.as_deref())
+            .map(|a| super::quests::quest_still_asset_url(&quest.id, a))
+            .and_then(|u| self.images.get(&u).cloned());
         let title = dc_intl::format(
             "EQa7os",
             &[(
@@ -1330,6 +1317,16 @@ impl Root {
 
 /// Circular progress ring badge shared by Quest Bar (`42px`) and Quest Home tiles (`76px`).
 pub(super) fn progress_badge(size: f32, pct_int: u64, completed: bool) -> AnyElement {
+    progress_badge_with_image(size, pct_int, completed, None, false)
+}
+
+pub(super) fn progress_badge_with_image(
+    size: f32,
+    pct_int: u64,
+    completed: bool,
+    image: Option<std::sync::Arc<gpui::Image>>,
+    is_orbs: bool,
+) -> AnyElement {
     let ring_color = if completed {
         color("--status-positive")
     } else if pct_int > 0 {
@@ -1352,6 +1349,7 @@ pub(super) fn progress_badge(size: f32, pct_int: u64, completed: bool) -> AnyEle
             div()
                 .size(px(inner))
                 .rounded_full()
+                .overflow_hidden()
                 .bg(color("--background-surface-high"))
                 .flex()
                 .items_center()
@@ -1368,8 +1366,20 @@ pub(super) fn progress_badge(size: f32, pct_int: u64, completed: bool) -> AnyEle
                     )
                     .child(format!("{pct_int}%"))
                     .into_any_element()
+                } else if let Some(im) = image {
+                    gpui::img(im)
+                        .size_full()
+                        .rounded_full()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .max_decode_side(((size * 2.).ceil() as u32).max(128))
+                        .into_any_element()
                 } else {
-                    icon("home_quests", (size * 0.42).min(24.), "--text-brand").into_any_element()
+                    icon(
+                        if is_orbs { "pm_orbs" } else { "home_quests" },
+                        (size * 0.42).min(24.),
+                        "--text-brand",
+                    )
+                    .into_any_element()
                 }),
         )
         .into_any_element()

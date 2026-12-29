@@ -94,6 +94,7 @@ impl Root {
         let group: SharedString = format!("blur-nsfw-{key}").into();
         div()
             .relative()
+            .self_start()
             .group(group.clone())
             .rounded(px(radius))
             .overflow_hidden()

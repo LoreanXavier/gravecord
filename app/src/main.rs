@@ -376,10 +376,33 @@ fn initial_start() -> shell::Start {
     }
     #[cfg(not(feature = "capture"))]
     {
-        use dc_auth::credentials::{ACTIVE, Store};
-        match Store::app().load(ACTIVE) {
-            Ok(Some(token)) => shell::Start::Token(token),
-            _ => shell::Start::Login,
+        use dc_auth::credentials::{ACTIVE, CredentialError, Store};
+        let store = Store::app();
+        // KWallet / Secret Service can take longer than 5s to start and unlock at login.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                tracing::warn!("credentials: timed out waiting for OS credential store on startup");
+                return shell::Start::Login;
+            }
+            match store.load_with_timeout(ACTIVE, remaining) {
+                Ok(Some(token)) => return shell::Start::Token(token),
+                Ok(None) => return shell::Start::Login,
+                Err(CredentialError::Unavailable) => {
+                    let wait = std::time::Duration::from_millis(500).min(remaining);
+                    if wait.is_zero() {
+                        tracing::warn!("credentials: OS credential store unavailable on startup");
+                        return shell::Start::Login;
+                    }
+                    tracing::warn!("credentials: OS credential store unavailable, retrying");
+                    std::thread::sleep(wait);
+                }
+                Err(error) => {
+                    tracing::warn!("credentials: could not load saved login: {error:?}");
+                    return shell::Start::Login;
+                }
+            }
         }
     }
 }

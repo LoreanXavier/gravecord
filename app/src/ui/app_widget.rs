@@ -918,10 +918,21 @@ impl Root {
                     &[Kind::Media],
                     &context,
                 );
-                let fade = opaque_over(
-                    palette.token("--background-base-lower"),
-                    palette.token("--user-profile-overlay-background"),
-                );
+                // On themed profiles the card sits over `overlay` on top of the `top`/`bottom`
+                // gradient rather than `--background-base-lower` (which is near-white on light themes
+                // and caused a visible vertical color cutoff next to the hero art).
+                let base = if palette.themed {
+                    let mid = Rgba {
+                        r: (palette.top.r + palette.bottom.r) * 0.5,
+                        g: (palette.top.g + palette.bottom.g) * 0.5,
+                        b: (palette.top.b + palette.bottom.b) * 0.5,
+                        a: 1.,
+                    };
+                    opaque_over(mid, palette.overlay.into())
+                } else {
+                    palette.token("--background-base-lower")
+                };
+                let fade = opaque_over(base, palette.token("--user-profile-overlay-background"));
                 let mut clear = fade;
                 clear.a = 0.;
                 let art = hero.as_ref().and_then(|hero| {
@@ -948,7 +959,7 @@ impl Root {
                             .child(div().absolute().inset_0().bg(linear_gradient(
                                 90.,
                                 linear_color_stop(fade, 0.),
-                                linear_color_stop(clear, 1.),
+                                linear_color_stop(clear, 0.35),
                             ))),
                     )
                 });

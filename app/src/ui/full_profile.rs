@@ -64,6 +64,7 @@ pub(super) fn modal_banner_backdrop(
                 .rounded_tl(px(top_left))
                 .rounded_tr(px(top_right))
                 .object_fit(gpui::ObjectFit::Cover)
+                .max_decode_side(600)
                 .opacity(if light_theme { 0.4 } else { 0.3 }),
         )
         .child(
@@ -1251,14 +1252,11 @@ impl Root {
     }
 
     /// Module 927071 `eL`: your own profile opens in editing mode (the profile editor) under the
-    /// `2026-03-wysiwyg-user-profile-editing` experiment, unless Streamer Mode hides personal information.
-    pub(super) fn own_profile_edits_in_place(&self, user: Id) -> bool {
-        self.stores
-            .current_user
-            .as_ref()
-            .is_some_and(|me| me.id == user)
-            && self.stores.experiments.variant(WYSIWYG_EDITING) == Some(1)
-            && !self.streamer_hides_personal()
+    /// `2026-03-wysiwyg-user-profile-editing` experiment. Kept `false` so your own profile matches
+    /// the standard read-only profile modal with the Edit Profile button (which opens the editor).
+    pub(super) fn own_profile_edits_in_place(&self, _user: Id) -> bool {
+        let _ = WYSIWYG_EDITING;
+        false
     }
 
     /// Module 722868 (`useViewUserProfileModalItem`): switches an open full profile modal between
@@ -3244,7 +3242,6 @@ impl Root {
         // A blocked or ignored person's profile asks first; every other one is this modal (`UserProfileModalV2`, module
         // 957383), a bot's with its own buttons and tabs.
         let open_user = self.full_profile.as_ref()?.user;
-        let resolved_user = self.full_profile_user(open_user);
         {
             let open = self.full_profile.as_ref()?;
             let revealed = open.restricted_revealed;
@@ -3255,6 +3252,25 @@ impl Root {
                 return self.restricted_profile_modal(window, cx);
             }
         }
+        Some(
+            deferred(
+                self.regions.place(
+                    super::regions::Kind::FullProfile,
+                    super::regions::style_of(super::regions::Kind::FullProfile),
+                ),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
+    pub(super) fn full_profile_modal_content(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open_user = self.full_profile.as_ref()?.user;
+        let resolved_user = self.full_profile_user(open_user);
         let (open_user, open_guild, open_tab, explicit, note_entity) = {
             let open = self.full_profile.as_ref()?;
             (
@@ -3454,6 +3470,7 @@ impl Root {
                             .size_full()
                             .rounded_t(px(banner_radius))
                             .object_fit(gpui::ObjectFit::Cover)
+                            .max_decode_side(600)
                     }))
                     .children(self.live_banner_in(id, open_guild, geo.card_width, 140., cx))
                     // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
@@ -4473,21 +4490,17 @@ impl Root {
         let pose =
             crate::ui::motion::legacy_modal_pose("full-profile", "full-profile-layer", false);
         Some(
-            deferred(
-                div()
-                    .id("full-profile-layer")
-                    .occlude()
-                    .absolute()
-                    .inset_0()
-                    .bg(pose.dim(color("--background-scrim")))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, _, cx| this.close_full_profile(cx)))
-                    .child(modal.posed(pose)),
-            )
-            .with_priority(1)
-            .into_any_element(),
+            div()
+                .id("full-profile-layer")
+                .occlude()
+                .size_full()
+                .bg(pose.dim(color("--background-scrim")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(|this, _, _, cx| this.close_full_profile(cx)))
+                .child(modal.posed(pose))
+                .into_any_element(),
         )
     }
 }

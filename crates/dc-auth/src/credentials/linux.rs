@@ -17,7 +17,13 @@ fn attributes(target: &str) -> Vec<(&str, &str)> {
 
 /// `None`: no Secret Service on this session bus (or no session bus at all).
 fn keyring() -> Option<oo7::Keyring> {
-    futures_lite::future::block_on(oo7::Keyring::new()).ok()
+    match futures_lite::future::block_on(oo7::Keyring::new()) {
+        Ok(keyring) => Some(keyring),
+        Err(error) => {
+            tracing::warn!("credentials: secret service unavailable ({error})");
+            None
+        }
+    }
 }
 
 pub fn read(target: &str) -> Result<Option<Vec<u8>>, CredentialError> {
@@ -25,24 +31,28 @@ pub fn read(target: &str) -> Result<Option<Vec<u8>>, CredentialError> {
         return file::read(&file::dir().ok_or(CredentialError::NoStore)?, target);
     };
     futures_lite::future::block_on(async {
-        keyring
-            .unlock()
-            .await
-            .map_err(|_| CredentialError::Unavailable)?;
+        keyring.unlock().await.map_err(|error| {
+            tracing::warn!("credentials: keyring unlock failed ({error})");
+            CredentialError::Unavailable
+        })?;
         let items = keyring
             .search_items(&attributes(target))
             .await
-            .map_err(|_| CredentialError::Unavailable)?;
+            .map_err(|error| {
+                tracing::warn!("credentials: keyring search failed ({error})");
+                CredentialError::Unavailable
+            })?;
         let Some(item) = items.into_iter().next() else {
             return Ok(None);
         };
-        item.unlock()
-            .await
-            .map_err(|_| CredentialError::Unavailable)?;
-        let secret = item
-            .secret()
-            .await
-            .map_err(|_| CredentialError::Unavailable)?;
+        item.unlock().await.map_err(|error| {
+            tracing::warn!("credentials: keyring item unlock failed ({error})");
+            CredentialError::Unavailable
+        })?;
+        let secret = item.secret().await.map_err(|error| {
+            tracing::warn!("credentials: keyring item read failed ({error})");
+            CredentialError::Unavailable
+        })?;
         Ok(Some(secret.to_vec()))
     })
 }

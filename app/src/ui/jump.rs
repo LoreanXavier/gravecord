@@ -980,15 +980,18 @@ impl Root {
             && page
                 .as_array()
                 .is_some_and(|list| list.len() < spec.limit as usize);
-        let page = self
-            .plugins_loaded_page(channel, newest, first, &page)
-            .unwrap_or(page);
+        let hooked = self.plugins_loaded_page(channel, newest, first, &page);
+        let (loaded_page, server_page) = match hooked.as_ref() {
+            Some(hooked) => (hooked, Some(&page)),
+            None => (&page, None),
+        };
         let anchor = self.scroll_anchor();
         if Some(channel) == self.channel {
             self.sync_window_scroll_state(channel);
             self.take_opening(channel);
         }
-        self.stores.messages_loaded(&spec, &page);
+        self.stores
+            .messages_loaded_with_server_page(&spec, loaded_page, server_page);
         self.message_logger_put_back(channel);
         // No jump sequence was counted, so the target is not scrolled to (module 730276).
         if spec.avoid_initial_scroll

@@ -35,9 +35,12 @@ pub(crate) enum Kind {
     Shop,
     UserPanel,
     ShopHeader,
+    Quests,
+    FullProfile,
+    Lightbox,
 }
 
-pub(crate) const KINDS: usize = 12;
+pub(crate) const KINDS: usize = 15;
 const ALL: [Kind; KINDS] = [
     Kind::Titlebar,
     Kind::Rail,
@@ -51,6 +54,9 @@ const ALL: [Kind; KINDS] = [
     Kind::Shop,
     Kind::UserPanel,
     Kind::ShopHeader,
+    Kind::Quests,
+    Kind::FullProfile,
+    Kind::Lightbox,
 ];
 #[cfg_attr(not(feature = "capture"), allow(dead_code))]
 pub(crate) const NAMES: [&str; KINDS] = [
@@ -66,6 +72,9 @@ pub(crate) const NAMES: [&str; KINDS] = [
     "shop",
     "user_panel_region",
     "shop_header",
+    "quests",
+    "full_profile",
+    "lightbox",
 ];
 
 static COUNT: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
@@ -190,6 +199,17 @@ pub(crate) fn reused_views_this_frame() -> HashSet<EntityId> {
 /// Whether `view` is one of the region views (as opposed to the main view or an overlay).
 pub(crate) fn is_region_view(view: EntityId) -> bool {
     IDS.with(|ids| ids.borrow().1.contains(&view))
+}
+
+/// The region [`Kind`] owned by `view`, if `view` is a region view.
+pub(crate) fn kind_of(view: EntityId) -> Option<Kind> {
+    IDS.with(|ids| {
+        ids.borrow()
+            .1
+            .iter()
+            .position(|&id| id == view)
+            .and_then(|idx| ALL.get(idx).copied())
+    })
 }
 
 /// Called by `image_cache::sweep` when `window_id` produced newly painted images. Returns `true` if every
@@ -614,6 +634,12 @@ pub(crate) fn style_of(kind: Kind) -> StyleRefinement {
             .flex_none()
             .w_full()
             .h(px(super::channel_header_height())),
+        // Quest Home's scrollable body under its header.
+        Kind::Quests => style.size_full(),
+        // Full profile modal overlay: isolated so scrolling/hovering/profile effects don't redraw background regions.
+        Kind::FullProfile => style.absolute().inset_0(),
+        // Media viewer (lightbox) overlay: isolated so open/close animation, zoom, pan, and hover never redraw chat.
+        Kind::Lightbox => style.absolute().inset_0(),
     }
 }
 
@@ -743,6 +769,13 @@ impl Root {
             Kind::Shop => self.shop_body(window, cx),
             Kind::UserPanel => self.user_panel(cx).into_any_element(),
             Kind::ShopHeader => self.shop_header_region(window, cx),
+            Kind::Quests => self.quests_region_body(window, cx),
+            Kind::FullProfile => self
+                .full_profile_modal_content(window, cx)
+                .unwrap_or_else(|| div().into_any_element()),
+            Kind::Lightbox => self
+                .lightbox_modal_content(cx)
+                .unwrap_or_else(|| div().into_any_element()),
             Kind::Messages if hidden("messages") => div().into_any_element(),
             Kind::Messages => {
                 if enabled(Kind::Messages) {
@@ -951,7 +984,7 @@ mod picture_tests {
 // Keep `Kind::Composer` (index 6) uncached so focus/caret and platform input handler registration never
 // serve stale paints after rapid DM/channel switches.
 const CACHED: [bool; KINDS] = [
-    true, true, true, true, true, true, false, true, true, true, true, true,
+    true, true, true, true, true, true, false, true, true, true, true, true, true, true, true,
 ];
 
 fn enabled(kind: Kind) -> bool {

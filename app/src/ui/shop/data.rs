@@ -1173,12 +1173,34 @@ pub fn parse_profile_effects(
     out
 }
 
+/// Parsed response page of `GET /shop/search`: SKU ids, `pagination.has_more`, and optional `pagination.total`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchPage {
+    pub skus: Vec<String>,
+    pub has_more: bool,
+    pub total: Option<u64>,
+}
+
+/// `{skus: [sku ids], pagination: {has_more, limit, offset, total}}` of the search read.
+pub fn parse_search_page(body: &serde_json::Value) -> SearchPage {
+    let skus = ids(&body["skus"]);
+    let pag = &body["pagination"];
+    let has_more = pag["has_more"].as_bool().unwrap_or(false);
+    let total = pag["total"]
+        .as_u64()
+        .or_else(|| pag["total_count"].as_u64())
+        .or_else(|| body["total"].as_u64());
+    SearchPage {
+        skus,
+        has_more,
+        total,
+    }
+}
+
 /// `{skus: [sku ids], pagination: {has_more}}` of the search read.
 pub fn parse_search(body: &serde_json::Value) -> (Vec<String>, bool) {
-    (
-        ids(&body["skus"]),
-        body["pagination"]["has_more"].as_bool().unwrap_or(false),
-    )
+    let page = parse_search_page(body);
+    (page.skus, page.has_more)
 }
 
 /// The sorts of the Browse select (the browse page's `sort_type` and `sort_direction`).

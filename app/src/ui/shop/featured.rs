@@ -8,8 +8,9 @@ use super::data::{self, Block, CARD, Filters, GAP, Hero, Sort};
 use super::{Root, color, icon, text};
 use crate::parity::Parity;
 use gpui::{
-    AnyElement, BoxShadow, Context, FontWeight, IntoElement, ObjectFit, ScrollHandle, SharedString,
-    Window, deferred, div, hsla, img, linear_color_stop, linear_gradient, point, prelude::*, px,
+    AnyElement, BoxShadow, Context, FontWeight, IntoElement, ListAlignment, ListState, ObjectFit,
+    ScrollHandle, SharedString, Window, deferred, div, hsla, img, linear_color_stop,
+    linear_gradient, list, point, prelude::*, px,
 };
 
 /// `blockContainer_XBXDcd`: `padding: 30px 32px`.
@@ -26,16 +27,14 @@ impl Root {
     pub(super) fn shop_content_width(&self, window: &Window) -> f32 {
         let viewport = f32::from(window.viewport_size().width);
         let bounds = self.shop.scroll.bounds();
-        // Left of the scroller: the server rail and the DM sidebar (375 in the 1280 capture).
-        let left = if bounds.size.width > px(0.) {
-            f32::from(bounds.left())
-        } else {
-            375.
-        };
-        (viewport - left - super::GUTTER).max(0.)
+        if bounds.size.width > px(0.) {
+            let left = f32::from(bounds.left());
+            return (viewport - left - super::GUTTER).max(0.);
+        }
+        (self.page_width_for(viewport) - super::GUTTER).max(0.)
     }
 
-    pub(super) fn shop_featured(
+    pub(super) fn shop_featured_virtual(
         &mut self,
         orbs: bool,
         window: &mut Window,
@@ -49,19 +48,31 @@ impl Root {
         let content = self.shop_content_width(window);
         let section = data::section_width(content);
         let key = if orbs { "shop:orbs" } else { "shop:home" };
-        let mut page = div()
-            .parity(if orbs { "shop-orbs" } else { "shop-featured" })
-            .w_full()
-            .flex()
-            .flex_col();
         // `isFetchingShopHome || shopBlocks.length === 0`: the loading page.
         if !self.fetched.contains_key(key) || home.blocks.is_empty() {
-            return page
-                .child(self.shop_loading_page(orbs, section, window, cx))
+            let scroll = self.shop.scroll.clone();
+            let page = div()
+                .parity(if orbs { "shop-orbs" } else { "shop-featured" })
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.shop_loading_page(orbs, section, window, cx));
+            let scroller = div()
+                .id("shop-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .pr(px(super::GUTTER))
+                .child(page);
+            return div()
+                .relative()
+                .size_full()
+                .child(scroller)
+                .child(super::gutter_scrollbar(scroll))
                 .into_any_element();
         }
-        // Every product the page draws that no answer brought yet, asked for in one batch (`requestProducts` of
-        // module 295586) before any card is laid out.
+
+        // Batch-request all products referenced by Hero, Shelves, and the visible Feed up front.
         let mut wanted: Vec<String> = Vec::new();
         for block in &home.blocks {
             match block {
@@ -70,99 +81,291 @@ impl Root {
                 _ => {}
             }
         }
-        self.shop_need_products(&wanted);
+
+        #[derive(Clone)]
+        enum FeaturedRow {
+            Block(usize),
+            FeedHeader {
+                block_ix: usize,
+                has_recommended: bool,
+                sorted: Sort,
+            },
+            FeedRow {
+                skus: Vec<String>,
+                skeleton: bool,
+                row_ix: usize,
+                is_last: bool,
+            },
+            EndOfFeed,
+        }
+
+        let (columns, column) = data::feed_columns(section);
+        let mut plan: Vec<FeaturedRow> = Vec::new();
         for (index, block) in home.blocks.iter().enumerate() {
-            let element = match block {
-                Block::Hero(hero) => self.shop_hero(orbs, hero, content, section, window, cx),
-                Block::Featured(subs) => self.shop_marketing(subs, section, cx),
-                Block::Shelf {
-                    name,
-                    category,
-                    skus,
-                    button,
-                    background,
-                    title_color,
-                } => self.shop_shelf(
-                    &Shelf {
-                        name,
-                        category,
-                        skus,
-                        button: button.as_deref(),
-                        background: background.as_deref(),
-                        title_color: title_color.as_deref(),
-                    },
-                    section,
-                    window,
-                    cx,
-                ),
+            match block {
                 Block::Feed {
                     popular,
                     recommended,
-                } => Some(self.shop_feed(orbs, popular, recommended, section, window, cx)),
-                Block::WideBanner {
-                    title,
-                    body,
-                    banner,
-                    logo,
-                } => Some(self.shop_wide_banner(
-                    title,
-                    body,
-                    banner.as_deref(),
-                    logo.as_deref(),
-                    section,
-                )),
-                Block::SocialLayerPromoBanner {
-                    application_id,
-                    header_text,
-                    subheader_text,
-                    gradient_colors,
-                    gradient_angle,
-                    sku_ids,
-                    end_time,
-                    cta_type,
-                    logo_url,
-                    terms_url,
-                    background_image_url,
-                } => self.shop_social_layer_promo_banner(
-                    application_id,
-                    header_text,
-                    subheader_text,
-                    gradient_colors,
-                    *gradient_angle,
-                    sku_ids,
-                    end_time.as_deref(),
-                    cta_type,
-                    logo_url.as_deref(),
-                    terms_url.as_deref(),
-                    background_image_url.as_deref(),
-                    section,
-                    window,
-                    cx,
-                ),
-            };
-            if let Some(element) = element {
-                // The promotion banner sits in no `blockContainer`: only its own `centeredSection_YuplL1`, 32px at the
-                // sides and nothing above or below.
-                let bare = matches!(block, Block::SocialLayerPromoBanner { .. });
-                page = page.child(block_container(index == 0 || bare, element));
+                } => {
+                    let has_recommended = !recommended.is_empty();
+                    let sorted = self.shop.feed_sort.unwrap_or(if has_recommended {
+                        Sort::Recommended
+                    } else {
+                        Sort::Popular
+                    });
+                    let count = self.shop.feed_visible.max(super::FEED_FIRST);
+                    let ordered: Vec<String> = match sorted {
+                        Sort::Recommended => recommended.to_vec(),
+                        Sort::Popular => popular.to_vec(),
+                        _ => self.shop.feed.clone(),
+                    };
+                    let mut seen = std::collections::HashSet::new();
+                    let skus: Vec<String> = ordered
+                        .into_iter()
+                        .filter(|sku| sku != data::NITRO_1_DAY && !self.shop.absent.contains(sku))
+                        .filter(|sku| seen.insert(sku.clone()))
+                        .take(count)
+                        .collect();
+                    wanted.extend(skus.iter().cloned());
+                    let waiting = popular.is_empty() && recommended.is_empty()
+                        || (!matches!(sorted, Sort::Popular | Sort::Recommended)
+                            && self.shop.feed.is_empty());
+                    plan.push(FeaturedRow::FeedHeader {
+                        block_ix: index,
+                        has_recommended,
+                        sorted,
+                    });
+                    if waiting {
+                        let rows = super::FEED_FIRST.div_ceil(columns);
+                        for row_ix in 0..rows {
+                            let start = row_ix * columns;
+                            let end = (start + columns).min(super::FEED_FIRST);
+                            plan.push(FeaturedRow::FeedRow {
+                                skus: (start..end).map(|i| i.to_string()).collect(),
+                                skeleton: true,
+                                row_ix,
+                                is_last: row_ix + 1 == rows,
+                            });
+                        }
+                    } else {
+                        let chunks: Vec<Vec<String>> =
+                            skus.chunks(columns).map(|c| c.to_vec()).collect();
+                        let total_rows = chunks.len();
+                        for (row_ix, chunk) in chunks.into_iter().enumerate() {
+                            plan.push(FeaturedRow::FeedRow {
+                                skus: chunk,
+                                skeleton: false,
+                                row_ix,
+                                is_last: row_ix + 1 == total_rows,
+                            });
+                        }
+                    }
+                }
+                _ => plan.push(FeaturedRow::Block(index)),
             }
         }
+        self.shop_need_products(&wanted);
         if self.shop.feed_visible >= super::FEED_MAX {
-            page = page.child(self.shop_end_of_feed(cx));
+            plan.push(FeaturedRow::EndOfFeed);
         }
-        self.shop_grow_feed(window);
+
+        let item_count = plan.len();
+        let list_state = self
+            .shop
+            .featured_list
+            .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, px(600.)))
+            .clone();
+        let (prev_orbs, prev_count) = self.shop.featured_list_sig;
+        if prev_orbs != orbs || item_count < prev_count {
+            list_state.reset(item_count);
+        } else if item_count > prev_count {
+            list_state.splice(prev_count..prev_count, item_count - prev_count);
+        }
+        self.shop.featured_list_sig = (orbs, item_count);
+
+        self.shop_grow_feed_list(&list_state, window);
         self.shop_log_progress(true);
-        page.into_any_element()
+
+        let plan = std::rc::Rc::new(plan);
+        let rows = list(
+            list_state.clone(),
+            cx.processor(move |this, index: usize, window, cx| {
+                let Some(row) = plan.get(index) else {
+                    return div().into_any_element();
+                };
+                match row {
+                    FeaturedRow::Block(block_ix) => {
+                        let Some(block) = home.blocks.get(*block_ix) else {
+                            return div().into_any_element();
+                        };
+                        let element = match block {
+                            Block::Hero(hero) => {
+                                this.shop_hero(orbs, hero, content, section, window, cx)
+                            }
+                            Block::Featured(subs) => this.shop_marketing(subs, section, cx),
+                            Block::Shelf {
+                                name,
+                                category,
+                                skus,
+                                button,
+                                background,
+                                title_color,
+                            } => this.shop_shelf(
+                                &Shelf {
+                                    name,
+                                    category,
+                                    skus,
+                                    button: button.as_deref(),
+                                    background: background.as_deref(),
+                                    title_color: title_color.as_deref(),
+                                },
+                                section,
+                                window,
+                                cx,
+                            ),
+                            Block::WideBanner {
+                                title,
+                                body,
+                                banner,
+                                logo,
+                            } => Some(this.shop_wide_banner(
+                                title,
+                                body,
+                                banner.as_deref(),
+                                logo.as_deref(),
+                                section,
+                            )),
+                            Block::SocialLayerPromoBanner {
+                                application_id,
+                                header_text,
+                                subheader_text,
+                                gradient_colors,
+                                gradient_angle,
+                                sku_ids,
+                                end_time,
+                                cta_type,
+                                logo_url,
+                                terms_url,
+                                background_image_url,
+                            } => this.shop_social_layer_promo_banner(
+                                application_id,
+                                header_text,
+                                subheader_text,
+                                gradient_colors,
+                                *gradient_angle,
+                                sku_ids,
+                                end_time.as_deref(),
+                                cta_type,
+                                logo_url.as_deref(),
+                                terms_url.as_deref(),
+                                background_image_url.as_deref(),
+                                section,
+                                window,
+                                cx,
+                            ),
+                            Block::Feed { .. } => None,
+                        };
+                        match element {
+                            Some(el) => {
+                                let bare =
+                                    matches!(block, Block::SocialLayerPromoBanner { .. });
+                                block_container(*block_ix == 0 || bare, el)
+                            }
+                            None => div().into_any_element(),
+                        }
+                    }
+                    FeaturedRow::FeedHeader {
+                        block_ix,
+                        has_recommended,
+                        sorted,
+                    } => {
+                        let header = this.shop_feed_header(
+                            orbs,
+                            *has_recommended,
+                            *sorted,
+                            section,
+                            cx,
+                        );
+                        div()
+                            .relative()
+                            .w_full()
+                            .px(px(data::BLOCK_SIDE))
+                            .when(*block_ix != 0, |d| d.pt(px(BLOCK_Y)))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .child(header)
+                            .into_any_element()
+                    }
+                    FeaturedRow::FeedRow {
+                        skus,
+                        skeleton,
+                        row_ix,
+                        is_last,
+                    } => {
+                        let mut grid = div().w(px(section)).flex().gap(px(GAP));
+                        if *skeleton {
+                            for (offset, _) in skus.iter().enumerate() {
+                                grid = grid.child(skeleton_card(
+                                    row_ix * columns + offset,
+                                    Some(column),
+                                    window,
+                                ));
+                            }
+                        } else {
+                            for sku in skus {
+                                grid = grid.child(this.shop_card_with(
+                                    sku,
+                                    Some(column),
+                                    true,
+                                    window,
+                                    cx,
+                                ));
+                            }
+                        }
+                        div()
+                            .w_full()
+                            .px(px(data::BLOCK_SIDE))
+                            .pt(px(if *row_ix == 0 { 24. } else { GAP }))
+                            .when(*is_last, |d| d.pb(px(BLOCK_Y)))
+                            .flex()
+                            .justify_center()
+                            .child(grid)
+                            .into_any_element()
+                    }
+                    FeaturedRow::EndOfFeed => this.shop_end_of_feed(cx),
+                }
+            }),
+        )
+        .size_full()
+        .pr(px(super::GUTTER));
+
+        div()
+            .id("shop-scroll")
+            .parity(if orbs { "shop-orbs" } else { "shop-featured" })
+            .relative()
+            .size_full()
+            .child(rows)
+            .child(crate::ui::scrollbar::list_vertical(
+                list_state,
+                crate::ui::scrollbar::GUTTER,
+                false,
+                None,
+                None,
+            ))
+            .into_any_element()
     }
 
-    /// `numVisibleItems`: twelve more feed cards each time the page is scrolled to within 200px of its end, up to 36.
-    fn shop_grow_feed(&mut self, window: &mut Window) {
-        let handle = &self.shop.scroll;
-        let max = handle.max_offset().y;
-        if max <= px(0.) || self.shop.feed_visible >= super::FEED_MAX {
+    /// `numVisibleItems`: twelve more feed cards each time the virtualized list nears its end, up to 36.
+    fn shop_grow_feed_list(&mut self, list_state: &ListState, window: &mut Window) {
+        if self.shop.feed_visible >= super::FEED_MAX {
             return;
         }
-        if max + handle.offset().y <= px(200.) {
+        let max = f32::from(list_state.max_offset_for_scrollbar().y);
+        let scrolled = -f32::from(list_state.scroll_px_offset_for_scrollbar().y);
+        let near_end =
+            (max > 0. && scrolled >= max - 250.) || list_state.is_scrolled_to_end() == Some(true);
+        if near_end {
             let next = (self.shop.feed_visible + super::FEED_FIRST).min(super::FEED_MAX);
             if next != self.shop.feed_visible {
                 self.shop.feed_visible = next;
@@ -640,7 +843,30 @@ impl Root {
             .gap(px(GAP))
             .child(skeleton_tile(tile_width, 0, window))
             .child(skeleton_tile(tile_width, 1, window));
-        let feed = self.shop_feed(orbs, &[], &[], section, window, cx);
+        let (columns, column) = data::feed_columns(section);
+        let mut skeleton_grid = div()
+            .w(px(section))
+            .grid()
+            .grid_cols(columns as u16)
+            .gap(px(GAP));
+        for index in 0..super::FEED_FIRST {
+            skeleton_grid = skeleton_grid.child(skeleton_card(index, Some(column), window));
+        }
+        let feed_header = self.shop_feed_header(
+            orbs,
+            false,
+            self.shop.feed_sort.unwrap_or(Sort::Popular),
+            section,
+            cx,
+        );
+        let feed = div()
+            .w(px(section))
+            .flex()
+            .flex_col()
+            .gap(px(24.))
+            .child(feed_header)
+            .child(skeleton_grid)
+            .into_any_element();
         div()
             .w_full()
             .flex()
@@ -1402,40 +1628,15 @@ impl Root {
         grid.into_any_element()
     }
 
-    /// "Find your style" (`popularPicksSection_XBXDcd`): the sort select, Shuffle and the feed grid.
-    fn shop_feed(
+    /// Header bar of "Find your style" (`popularPicksSection_XBXDcd`): title, sort select, and Shuffle.
+    fn shop_feed_header(
         &mut self,
         orbs: bool,
-        popular: &[String],
-        recommended: &[String],
+        has_recommended: bool,
+        sorted: Sort,
         section: f32,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // The block opens on "For You" when it carries recommendations (`showRecommendationOption` of module 253782).
-        let has_recommended = !recommended.is_empty();
-        let sorted = self.shop.feed_sort.unwrap_or(if has_recommended {
-            Sort::Recommended
-        } else {
-            Sort::Popular
-        });
-        let count = self.shop.feed_visible.max(super::FEED_FIRST);
-        let ordered: Vec<String> = match sorted {
-            Sort::Recommended => recommended.to_vec(),
-            Sort::Popular => popular.to_vec(),
-            _ => self.shop.feed.clone(),
-        };
-        // `skuIds.slice(0, numVisibleItems)` after the cards that cannot show are left out.
-        let mut seen = std::collections::HashSet::new();
-        let skus: Vec<String> = ordered
-            .into_iter()
-            .filter(|sku| sku != data::NITRO_1_DAY && !self.shop.absent.contains(sku))
-            .filter(|sku| seen.insert(sku.clone()))
-            .take(count)
-            .collect();
-        self.shop_need_products(&skus);
-        let waiting = popular.is_empty() && recommended.is_empty()
-            || (!matches!(sorted, Sort::Popular | Sort::Recommended) && self.shop.feed.is_empty());
         let label = match sorted {
             Sort::Recommended => dc_intl::tr("For You"),
             Sort::Recent => dc_intl::tr("Recently Added"),
@@ -1517,64 +1718,42 @@ impl Root {
         } else {
             dc_intl::tr("Find your style")
         };
-        let grid = if waiting {
-            let (columns, column) = data::feed_columns(section);
-            let mut grid = div()
-                .w(px(section))
-                .grid()
-                .grid_cols(columns as u16)
-                .gap(px(GAP));
-            for index in 0..super::FEED_FIRST {
-                grid = grid.child(skeleton_card(index, Some(column), window));
-            }
-            grid.into_any_element()
-        } else {
-            self.shop_feed_grid(&skus, section, true, window, cx)
-        };
         div()
             .parity("shop-popular")
             .w(px(section))
             .flex()
-            .flex_col()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
             .child(
                 div()
-                    .w_full()
-                    .mb(px(24.))
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .justify_between()
+                    .gap(px(4.))
+                    .child(text(20., 24., 600., "--text-strong").child(title))
+                    .when(has_recommended, |row| {
+                        row.child(icon("shop_info", 18., "--interactive-text-default"))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
                     .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(text(20., 24., 600., "--text-strong").child(title))
-                            .when(has_recommended, |row| {
-                                row.child(icon("shop_info", 18., "--interactive-text-default"))
-                            }),
-                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(12.))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(12.))
-                                    .child(
-                                        text(16., 20., 500., "--text-default")
-                                            .child(dc_intl::tr("Sort by")),
-                                    )
-                                    .child(select),
+                                text(16., 20., 500., "--text-default")
+                                    .child(dc_intl::tr("Sort by")),
                             )
-                            .child(shuffle),
-                    ),
+                            .child(select),
+                    )
+                    .child(shuffle),
             )
-            .child(grid)
             .into_any_element()
     }
 

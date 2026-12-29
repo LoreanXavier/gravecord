@@ -865,8 +865,19 @@ impl Root {
         } else {
             cache.hovered.remove(key)
         };
+        let target_view = cache
+            .instances
+            .get(key)
+            .and_then(|instance| instance.view)
+            .filter(|view| super::regions::is_region_view(*view));
         drop(cache);
         if changed {
+            if let Some(view) = target_view
+                && let Some(kind) = super::regions::kind_of(view)
+                && super::regions::wake_kinds(cx, &[kind])
+            {
+                return;
+            }
             cx.notify();
         }
     }

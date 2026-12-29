@@ -123,14 +123,6 @@ pub(super) fn source_key(item: &str) -> String {
     format!("lightbox-src:{item}")
 }
 
-/// Whether the viewer's item at `index` is a video.
-fn items_video(root: &Root, index: usize) -> bool {
-    root.lightbox
-        .as_ref()
-        .and_then(|open| open.items.get(index))
-        .is_some_and(|item| item.is_video)
-}
-
 /// The message's pictures in the order the viewer pages through them: attachments, then embed pictures.
 pub(super) fn items_of(message: &Message) -> Vec<Item> {
     let mut items: Vec<Item> = message
@@ -535,13 +527,26 @@ fn lightbox_fetch_target(
 }
 
 impl Root {
+    /// Redraws only the Lightbox region (plus `Root`'s shell when mounting/unmounting the overlay),
+    /// keeping all background regions cached at 0 ms.
+    fn wake_lightbox(&self, mount_changed: bool, cx: &mut Context<Self>) {
+        if super::regions::wake_kinds(cx, &[super::regions::Kind::Lightbox]) {
+            if mount_changed {
+                super::regions::wake_main(cx);
+            }
+        } else {
+            cx.notify();
+        }
+    }
+
     /// A click on a picture of `message`: opens the viewer on the one with `key`.
     pub(super) fn open_lightbox(&mut self, message: &Message, key: &str, cx: &mut Context<Self>) {
         let items = items_of(message);
         let Some(index) = items.iter().position(|item| item.key == key) else {
             return;
         };
-        if items[index].is_video {
+        let is_video = items[index].is_video;
+        if is_video {
             self.video_hub.borrow_mut().pause_all();
         }
         self.lightbox = Some(Lightbox {
@@ -558,7 +563,7 @@ impl Root {
             plain: false,
         });
         // Not in the pinned client: the viewer opens from the clicked thumbnail (`motion/media_open.rs`).
-        let source = (!items_video(self, index))
+        let source = (!is_video)
             .then(|| {
                 self.tip_anchors
                     .borrow()
@@ -568,7 +573,11 @@ impl Root {
             .flatten();
         super::motion::media_open::begin(key, source);
         self.lightbox_images();
-        cx.notify();
+        if is_video {
+            cx.notify();
+        } else {
+            self.wake_lightbox(true, cx);
+        }
     }
 
     /// Not in the pinned client: one picture shown from `url` (`width` by `height`) in the viewer with no message,
@@ -699,7 +708,7 @@ impl Root {
                 .get(source_key(&item).as_str())
                 .copied();
             if super::motion::media_open::begin_close(&item, super::motion::reduced(), now) {
-                cx.notify();
+                self.wake_lightbox(false, cx);
                 return;
             }
         }
@@ -708,11 +717,20 @@ impl Root {
 
     /// Closes the viewer at once.
     pub(super) fn close_lightbox_now(&mut self, cx: &mut Context<Self>) {
+        let was_video = self
+            .lightbox
+            .as_ref()
+            .and_then(|open| open.items.get(open.index))
+            .is_some_and(|item| item.is_video);
         self.image_zoom_clear();
         super::motion::media_open::end();
         self.lightbox = None;
         self.release_lightbox_videos(None, cx);
-        cx.notify();
+        if was_video {
+            cx.notify();
+        } else {
+            self.wake_lightbox(true, cx);
+        }
     }
 
     /// Warms up the viewer-sized (stage) asset on hover or press so clicking opens crisp immediately.
@@ -789,7 +807,7 @@ impl Root {
             open.drag = None;
         }
         self.lightbox_images();
-        cx.notify();
+        self.wake_lightbox(false, cx);
     }
 
     fn lightbox_zoom(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -801,7 +819,7 @@ impl Root {
         if on {
             self.lightbox_images();
         }
-        cx.notify();
+        self.wake_lightbox(false, cx);
     }
 
     /// The wheel over the zoomed viewer scrolls the picture (Shift+wheel sideways); unzoomed it does nothing.
@@ -836,7 +854,7 @@ impl Root {
         let offset = Point::new(px(offset_x), px(offset_y));
         if offset != open.offset {
             open.offset = offset;
-            cx.notify();
+            self.wake_lightbox(false, cx);
         }
         cx.stop_propagation();
     }
@@ -904,7 +922,21 @@ impl Root {
             .into_any_element()
     }
 
-    pub(super) fn lightbox_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn lightbox_layer(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.lightbox.as_ref()?;
+        Some(
+            deferred(
+                self.regions.place(
+                    super::regions::Kind::Lightbox,
+                    super::regions::style_of(super::regions::Kind::Lightbox),
+                ),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    pub(super) fn lightbox_modal_content(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.lightbox.as_ref()?;
         let item = &open.items[open.index];
         let many = open.items.len() > 1;
@@ -1356,7 +1388,7 @@ impl Root {
                                 && let Some((from, start)) = open.drag
                             {
                                 open.offset = start + (event.position - from);
-                                cx.notify();
+                                this.wake_lightbox(false, cx);
                             }
                         }))
                         // Not in the pinned client: ImageZoom's wheel while the lens is held.
@@ -1418,8 +1450,8 @@ impl Root {
         let pose = super::motion::legacy_modal_pose("lightbox", "lightbox", true);
         let layer = div()
             .id("lightbox")
-            .absolute()
-            .inset_0()
+            .size_full()
+            .relative()
             .bg(match shared {
                 Some((t, _, _)) => gpui::Rgba {
                     a: (0xeb as f32 / 255.) * t.clamp(0., 1.),
@@ -1489,7 +1521,7 @@ impl Root {
                     )
             })
             .children(picture_for_zoom.and_then(|picture| self.image_zoom_overlay(picture, cx)));
-        Some(deferred(layer).with_priority(2).into_any_element())
+        Some(layer.into_any_element())
     }
 
     /// The menu under More: Copy Image and Copy Media Link, as module 2323's `image-menu` lists them.

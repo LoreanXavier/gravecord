@@ -10,8 +10,10 @@ use gpui::{
     div, prelude::*, px,
 };
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
+    rc::Rc,
     sync::{
         Arc, Weak,
         mpsc::{Receiver, TryRecvError, sync_channel},
@@ -1017,22 +1019,37 @@ impl Root {
         )
     }
 
-    /// The Quest Home hero's looping video (module 886328 `s4`), decoded at the box it fills: it plays while most
-    /// of it is in view in the focused window, as a GIFV does, and shows nothing (the still under it) otherwise.
-    pub(super) fn quests_hero_video(&self, url: &str, size: (f32, f32)) -> AnyElement {
+    /// The Quest Home hero's looping video (module 886328 `s4`), isolated inside its own
+    /// [`HeroVideoView`] entity so frame ticks repaint only the hero canvas instead of rebuilding
+    /// the entire `Root` window and every quest card.
+    pub(super) fn quests_hero_video_key(url: &str) -> String {
         let mut hash = std::hash::DefaultHasher::new();
         url.hash(&mut hash);
-        let key = format!("{PREFIX}quests-hero:{:x}", hash.finish());
-        let scale = self.ui_scale.get().max(1.);
-        self.inline_videos.borrow_mut().register(
+        format!("{PREFIX}quests-hero:{:x}", hash.finish())
+    }
+
+    pub(super) fn quests_hero_video_element(
+        cache: Rc<RefCell<Cache>>,
+        url: &str,
+        size: (f32, f32),
+        scale: f32,
+        view_id: EntityId,
+    ) -> AnyElement {
+        let key = Self::quests_hero_video_key(url);
+        let prev = super::motion::current_view();
+        super::motion::enter_view(view_id);
+        cache.borrow_mut().register(
             &key,
             url,
             (
-                (size.0 * scale).round() as u32,
-                (size.1 * scale).round() as u32,
+                (size.0 * scale.max(1.)).round() as u32,
+                (size.1 * scale.max(1.)).round() as u32,
             ),
         );
-        let cache = self.inline_videos.clone();
+        match prev {
+            Some(id) => super::motion::enter_view(id),
+            None => super::motion::leave_view(),
+        }
         canvas(
             |bounds, _, _| bounds,
             move |bounds, _, window, cx| {
@@ -1043,19 +1060,40 @@ impl Root {
                 if area <= 0. || visible_area <= 0. {
                     return;
                 }
-                {
+                let next_delay = {
                     let mut cache = cache.borrow_mut();
                     cache.seen.insert(key.clone(), visible_area / area >= 0.6);
                     let epoch = cache.epoch;
+                    let now = cache.start.elapsed();
                     if let Some(entry) = cache.entries.get_mut(&key) {
                         entry.epoch = epoch;
+                        entry.view = Some(view_id);
+                        if let Some(clip) = &entry.clip {
+                            let play = visible_area / area >= 0.6 && window.is_window_active();
+                            entry.clock.tick(now, play, true, clip.duration());
+                            entry
+                                .clock
+                                .playing
+                                .then(|| clip.next_delay(entry.clock.elapsed))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
                     }
-                }
+                };
                 if let Some((image, retired)) = cache.borrow_mut().frame(&key) {
                     if let Some(retired) = retired {
                         cx.drop_image(retired, Some(window));
                     }
                     let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+                }
+                if let Some(delay) = next_delay {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(delay).await;
+                        let _ = cx.update(|cx| super::regions::wake_views(cx, &[view_id]));
+                    })
+                    .detach();
                 }
             },
         )

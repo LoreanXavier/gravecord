@@ -86,7 +86,9 @@ pub fn frame(item: &str) -> Option<(f32, Bounds<Pixels>, bool)> {
         return None;
     }
     let target = if state.closing { 0. } else { 1. };
-    let t = value_from(key(&("media-viewer-shared", state.run)), 0., target, SHARED);
+    let t = super::over_regions(|| {
+        value_from(key(&("media-viewer-shared", state.run)), 0., target, SHARED)
+    });
     Some((t, state.source, state.closing))
 }
 

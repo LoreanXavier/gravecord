@@ -145,7 +145,25 @@ panic = "unwind"
 # Keep real-time rendering, audio/DSP, Lottie, and media codecs at full speed.
 [profile.release.package.gpui]
 opt-level = 3
+[profile.release.package.gpui_wgpu]
+opt-level = 3
+[profile.release.package.gpui_linux]
+opt-level = 3
 [profile.release.package.gpui_windows]
+opt-level = 3
+[profile.release.package.taffy]
+opt-level = 3
+[profile.release.package.cosmic-text]
+opt-level = 3
+[profile.release.package.swash]
+opt-level = 3
+[profile.release.package.rustybuzz]
+opt-level = 3
+[profile.release.package.harfrust]
+opt-level = 3
+[profile.release.package.resvg]
+opt-level = 3
+[profile.release.package.usvg]
 opt-level = 3
 [profile.release.package.rasterlottie]
 opt-level = 3

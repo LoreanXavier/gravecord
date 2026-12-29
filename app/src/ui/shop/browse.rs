@@ -5,10 +5,15 @@
 use super::data::{self, Category, Filters, Sort};
 use super::{Root, color, icon, text};
 use crate::parity::Parity;
-use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, img, prelude::*, px};
+use gpui::{
+    AnyElement, Context, IntoElement, ListAlignment, ListOffset, ListState, SharedString, Window,
+    div, img, list, prelude::*, px,
+};
 
 /// How many collections one page of the catalog read asks for (module 821816's page size).
 const PAGE: u32 = 5;
+/// How many products one page of `/shop/search` asks for on the Browse tab.
+pub(in crate::ui) const SEARCH_PAGE_SIZE: u32 = 24;
 const COLUMN_GAP: f32 = 24.;
 
 const ITEM_TYPES: [(&str, &str); 5] = [
@@ -96,12 +101,55 @@ pub(super) fn catalog_limited_time_badge_label(
 }
 
 impl Root {
-    /// Starts the reads the Browse page needs: the first catalog page, or the search for the chosen filters.
+    /// Whether the Browse tab is showing paginated `/shop/search` results (filters, search query, or explicit sort)
+    /// rather than the default collections catalog.
+    fn shop_browse_uses_search(&self) -> bool {
+        !self.shop.filters.is_empty() || self.shop.sort_chosen
+    }
+
+    /// Total pages known for the current Shop Browse search results.
+    pub(in crate::ui) fn shop_browse_total_pages(&self) -> u64 {
+        let Some(results) = self.shop.results.as_ref() else {
+            return 1;
+        };
+        let selected = u64::from(self.shop.browse_page.max(1));
+        match results.total {
+            Some(total) => total.div_ceil(u64::from(SEARCH_PAGE_SIZE)).max(1),
+            None => (selected.max(u64::from(self.shop.browse_max_page))
+                + u64::from(results.has_more))
+            .max(1),
+        }
+    }
+
+    /// Turns the Shop Browse search paginator to 1-indexed `page` and scrolls back to the top.
+    pub(in crate::ui) fn shop_browse_set_page(&mut self, page: u64, cx: &mut Context<Self>) {
+        let next = page.max(1).min(u64::from(u32::MAX)) as u32;
+        self.shop.browse_jump = None;
+        if self.shop.browse_page.max(1) == next && self.shop.results.is_some() {
+            return;
+        }
+        self.shop.browse_page = next;
+        if next > self.shop.browse_max_page {
+            self.shop.browse_max_page = next;
+        }
+        if let Some(list) = &self.shop.browse_list {
+            list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        }
+        self.shop_run_search();
+        if !crate::ui::regions::wake_kinds(cx, &[crate::ui::regions::Kind::Shop]) {
+            cx.notify();
+        }
+    }
+
+    /// Starts the reads the Browse page needs: the first catalog page, or the search for the chosen filters/sort.
     pub(super) fn shop_browse_enter(&mut self) {
-        if self.shop.filters.is_empty() {
-            self.shop_catalog_page(0);
-        } else {
+        if self.shop_browse_uses_search() {
             self.shop_run_search();
+        } else {
+            self.shop_catalog_page(0);
         }
     }
 
@@ -110,24 +158,175 @@ impl Root {
         self.shop_request(&key, data::collections_route(page * PAGE, PAGE));
     }
 
-    /// The search read for the current filters and sort; its key names them so a change asks again.
+    /// The search read for the current filters, sort, and page; its key names them so cached pages flip instantly.
     fn shop_run_search(&mut self) {
-        let route = data::search_route(&self.shop.filters, self.shop.sort, 0, 24);
+        let page = self.shop.browse_page.max(1);
+        let offset = (page - 1) * SEARCH_PAGE_SIZE;
+        let route = data::search_route(&self.shop.filters, self.shop.sort, offset, SEARCH_PAGE_SIZE);
         let key = format!("shop:search:{}", route.len() as u64 * 31 + hash(&route));
-        self.shop.results = self.fetched.get(&key).map(data::parse_search);
+        if let Some(body) = self.fetched.get(&key).cloned() {
+            let parsed = data::parse_search_page(&body);
+            self.shop_need_products(&parsed.skus);
+            self.shop.results = Some(parsed);
+        } else {
+            self.shop.results = None;
+        }
         self.shop.results_key = key.clone();
         self.shop_request(&key, route);
     }
 
-    pub(super) fn shop_browse(
+    /// Virtualized Browse tab (controls + either paginated search results or infinite-scrolling collections catalog).
+    pub(super) fn shop_browse_virtual(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let _ = window;
-        if let Some(collection) = self.shop.collection.clone() {
-            return self.shop_collection_page(&collection, window, cx);
+        let filters_open = self.shop.filters_open;
+        let uses_search = self.shop_browse_uses_search();
+        // The page's 20px left and 12px right padding.
+        let width = (self.shop_content_width(window) - 32.).max(0.);
+        let (columns, column) = data::feed_columns(width);
+
+        #[derive(Clone)]
+        enum BrowseRow {
+            Controls,
+            Loading,
+            CategoryBanner(usize),
+            CardRow(Vec<String>),
+            Pager,
         }
+
+        let mut plan: Vec<BrowseRow> = vec![BrowseRow::Controls];
+        let query_sig: u64 = if uses_search {
+            hash(&self.shop.results_key) ^ (columns as u64).rotate_left(17)
+        } else {
+            (columns as u64).rotate_left(17)
+        };
+
+        if uses_search {
+            match self.shop.results.as_ref() {
+                Some(results) => {
+                    let shown: Vec<String> = results
+                        .skus
+                        .iter()
+                        .filter(|sku| !self.shop.absent.contains(*sku))
+                        .cloned()
+                        .collect();
+                    for chunk in shown.chunks(columns) {
+                        plan.push(BrowseRow::CardRow(chunk.to_vec()));
+                    }
+                    if self.shop_browse_total_pages() > 1 {
+                        plan.push(BrowseRow::Pager);
+                    }
+                }
+                None => plan.push(BrowseRow::Loading),
+            }
+        } else {
+            for (cat_ix, category) in self.shop.collections.iter().enumerate() {
+                plan.push(BrowseRow::CategoryBanner(cat_ix));
+                let shown: Vec<String> = category
+                    .products
+                    .iter()
+                    .map(|p| p.sku_id.clone())
+                    .filter(|sku| !self.shop.absent.contains(sku))
+                    .collect();
+                for chunk in shown.chunks(columns) {
+                    plan.push(BrowseRow::CardRow(chunk.to_vec()));
+                }
+            }
+        }
+
+        let item_count = plan.len();
+        let list_state = self
+            .shop
+            .browse_list
+            .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, px(600.)))
+            .clone();
+        let (prev_search, prev_sig, prev_count) = self.shop.browse_list_sig;
+        if prev_search != uses_search || prev_sig != query_sig || item_count < prev_count {
+            list_state.reset(item_count);
+        } else if item_count > prev_count {
+            list_state.splice(prev_count..prev_count, item_count - prev_count);
+        }
+        self.shop.browse_list_sig = (uses_search, query_sig, item_count);
+
+        if !uses_search {
+            let loaded = self.shop.collections.len();
+            let total = self.shop.collections_total as usize;
+            let max = f32::from(list_state.max_offset_for_scrollbar().y);
+            let scrolled = -f32::from(list_state.scroll_px_offset_for_scrollbar().y);
+            let near_end = max <= 0.
+                || scrolled + 600. >= max
+                || list_state.is_scrolled_to_end() == Some(true);
+            if near_end && loaded < total {
+                let next = (loaded as u32).div_ceil(PAGE);
+                self.shop_catalog_page(next);
+            }
+        }
+
+        let plan = std::rc::Rc::new(plan);
+        let rows = list(
+            list_state.clone(),
+            cx.processor(move |this, index: usize, window, cx| {
+                let Some(row) = plan.get(index) else {
+                    return div().into_any_element();
+                };
+                match row {
+                    BrowseRow::Controls => this.shop_browse_controls(cx),
+                    BrowseRow::Loading => div().pt(px(24.)).h(px(400.)).into_any_element(),
+                    BrowseRow::CategoryBanner(cat_ix) => {
+                        let Some(category) = this.shop.collections.get(*cat_ix).cloned() else {
+                            return div().into_any_element();
+                        };
+                        div()
+                            .pt(px(24.))
+                            .w_full()
+                            .child(this.shop_category_banner(&category, cx))
+                            .into_any_element()
+                    }
+                    BrowseRow::CardRow(skus) => {
+                        let mut grid = div().w_full().flex().gap(px(COLUMN_GAP));
+                        for sku in skus {
+                            grid = grid.child(this.shop_card(sku, Some(column), window, cx));
+                        }
+                        div()
+                            .pt(px(24.))
+                            .w_full()
+                            .child(grid)
+                            .into_any_element()
+                    }
+                    BrowseRow::Pager => div()
+                        .pt(px(24.))
+                        .w_full()
+                        .children(this.shop_browse_pager(cx))
+                        .into_any_element(),
+                }
+            }),
+        )
+        .size_full()
+        .pl(px(20.))
+        .pr(px(12. + super::GUTTER))
+        .pb(px(40.));
+
+        let panel = filters_open.then(|| self.shop_filter_panel(cx));
+        div()
+            .id("shop-scroll")
+            .parity("shop-browse")
+            .relative()
+            .size_full()
+            .child(rows)
+            .child(crate::ui::scrollbar::list_vertical(
+                list_state,
+                crate::ui::scrollbar::GUTTER,
+                false,
+                None,
+                None,
+            ))
+            .children(panel)
+            .into_any_element()
+    }
+
+    fn shop_browse_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let filters_open = self.shop.filters_open;
         let sort = self.shop.sort;
         let label = dc_intl::tr(match sort {
@@ -160,6 +359,9 @@ impl Root {
                 this.shop.sort = sort;
                 this.shop.sort_chosen = true;
                 this.shop.sort_open = false;
+                this.shop.browse_page = 1;
+                this.shop.browse_max_page = 1;
+                this.shop.browse_jump = None;
                 this.shop_browse_enter();
                 cx.notify();
             },
@@ -189,7 +391,7 @@ impl Root {
                 })),
             )
             .child(icon("shop_filters", 20., "--text-strong"));
-        let controls = div()
+        div()
             .parity("shop-controls")
             .w_full()
             .pt(px(20.))
@@ -215,82 +417,47 @@ impl Root {
                             .child(select),
                     )
                     .child(toggle),
-            );
-        let content = if self.shop.filters.is_empty() {
-            self.shop_catalog(filters_open, window, cx)
-        } else {
-            self.shop_results_grid(filters_open, window, cx)
-        };
-        let panel = filters_open.then(|| self.shop_filter_panel(cx));
-        div()
-            .parity("shop-browse")
-            .relative()
-            .w_full()
-            .pl(px(20.))
-            .pr(px(12.))
-            .pb(px(40.))
-            .flex()
-            .flex_col()
-            .gap(px(24.))
-            .child(controls)
-            .child(content)
-            .children(panel)
+            )
             .into_any_element()
     }
 
-    /// The count line at the left of the controls ("12 results for ..."), empty without filters.
+    /// The count line at the left of the controls ("12 results for ..."), empty in catalog mode.
     fn shop_results_title(&self) -> gpui::Div {
         let filters = &self.shop.filters;
-        let count = self.shop.results.as_ref().map_or(0, |(skus, _)| skus.len());
-        let title = if filters.is_empty() {
-            String::new()
-        } else if !filters.search.is_empty() {
+        if !self.shop_browse_uses_search() {
+            return div();
+        }
+        let Some(results) = self.shop.results.as_ref() else {
+            return div();
+        };
+        let count = results.total.unwrap_or_else(|| {
+            u64::from(self.shop.browse_page.max(1) - 1) * u64::from(SEARCH_PAGE_SIZE)
+                + results.skus.len() as u64
+        });
+        let title = if !filters.search.is_empty() {
             dc_intl::format(
                 "KJMJOz",
                 &[
                     ("search", filters.search.clone().into()),
-                    ("count", count.to_string().into()),
+                    (
+                        "count",
+                        if results.total.is_none() && results.has_more {
+                            format!("{count}+").into()
+                        } else {
+                            count.to_string().into()
+                        },
+                    ),
                 ],
             )
+        } else if results.total.is_none() && results.has_more {
+            format!("{count}+ results")
         } else {
             dc_intl::format("Aq+8wB", &[("count", dc_intl::Arg::Num(count as f64))])
         };
         div().child(text(20., 24., 600., "--text-strong").child(title))
     }
 
-    /// The catalog: each collection's banner over a three column grid of its cards; more pages follow the scroll.
-    fn shop_catalog(
-        &mut self,
-        filters_open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let categories = self.shop.collections.clone();
-        let loaded_pages = self.shop.catalog_pages.max(1);
-        let near_end = {
-            let max = self.shop.scroll.max_offset().y;
-            max <= px(0.) || -self.shop.scroll.offset().y + px(600.) >= max
-        };
-        let total = self.shop.collections_total as usize;
-        if near_end && categories.len() < total {
-            let next = (categories.len() as u32).div_ceil(PAGE);
-            self.shop_catalog_page(next);
-        }
-        let _ = loaded_pages;
-        let mut list = div().flex().flex_col().gap(px(24.));
-        for category in &categories {
-            list = list.child(self.shop_category(category, filters_open, window, cx));
-        }
-        list.into_any_element()
-    }
-
-    fn shop_category(
-        &mut self,
-        category: &Category,
-        filters_open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn shop_category_banner(&mut self, category: &Category, cx: &mut Context<Self>) -> AnyElement {
         let banner = self.shop_cover_left(
             category
                 .catalog_banner_url
@@ -309,8 +476,6 @@ impl Root {
         );
         let id = category.sku_id.clone();
         let arrow_id = id.clone();
-        let skus: Vec<String> = category.products.iter().map(|p| p.sku_id.clone()).collect();
-        let grid = self.shop_grid(&skus, filters_open, window, cx);
         let view_collection_btn = self.with_tip(
             format!("shop-category-view-tip-{arrow_id}"),
             crate::ui::tooltip::Tip::text(dc_intl::t("o1ol+T"), crate::ui::tooltip::Side::Top),
@@ -334,67 +499,60 @@ impl Root {
             cx,
         );
         div()
+            .id(SharedString::from(format!("shop-category-{id}")))
             .parity("shop-category")
-            .flex()
-            .flex_col()
-            .gap(px(24.))
+            .relative()
+            .w_full()
+            .h(px(180.))
+            .rounded(px(crate::ui::theme_radius(32.)))
+            .overflow_hidden()
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.shop_open_collection(&id, cx)))
+            .children(banner)
+            .children(logo.map(|logo| {
+                div()
+                    .absolute()
+                    .left(px(52.))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(175.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        img(logo)
+                            .w(px(175.))
+                            .h(px(92.))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+            }))
+            .children(limited_badge.map(|badge| {
+                div()
+                    .absolute()
+                    .top(px(12.))
+                    .right(px(16.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(crate::ui::theme_radius(999.)))
+                    .bg(gpui::rgba(0x000000b3))
+                    .border_1()
+                    .border_color(gpui::rgba(0xffffff29))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(gpui::FontWeight(600.))
+                    .text_color(color("--white"))
+                    .child(badge)
+            }))
             .child(
                 div()
-                    .id(SharedString::from(format!("shop-category-{id}")))
-                    .relative()
-                    .w_full()
-                    .h(px(180.))
-                    .rounded(px(crate::ui::theme_radius(32.)))
-                    .overflow_hidden()
-                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.shop_open_collection(&id, cx)))
-                    .children(banner)
-                    .children(logo.map(|logo| {
-                        div()
-                            .absolute()
-                            .left(px(52.))
-                            .top_0()
-                            .bottom_0()
-                            .w(px(175.))
-                            .flex()
-                            .items_center()
-                            .child(
-                                img(logo)
-                                    .w(px(175.))
-                                    .h(px(92.))
-                                    .object_fit(gpui::ObjectFit::Contain),
-                            )
-                    }))
-                    .children(limited_badge.map(|badge| {
-                        div()
-                            .absolute()
-                            .top(px(12.))
-                            .right(px(16.))
-                            .px(px(10.))
-                            .py(px(4.))
-                            .rounded(px(crate::ui::theme_radius(999.)))
-                            .bg(gpui::rgba(0x000000b3))
-                            .border_1()
-                            .border_color(gpui::rgba(0xffffff29))
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .font_weight(gpui::FontWeight(600.))
-                            .text_color(color("--white"))
-                            .child(badge)
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(16.))
-                            .top_0()
-                            .bottom_0()
-                            .flex()
-                            .items_center()
-                            .child(view_collection_btn),
-                    ),
+                    .absolute()
+                    .right(px(16.))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(view_collection_btn),
             )
-            .child(grid)
             .into_any_element()
     }
 
@@ -457,20 +615,8 @@ impl Root {
         grid.into_any_element()
     }
 
-    fn shop_results_grid(
-        &mut self,
-        filters_open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some((skus, _)) = self.shop.results.clone() else {
-            return div().h(px(400.)).into_any_element();
-        };
-        self.shop_grid(&skus, filters_open, window, cx)
-    }
-
     /// A category's own page: its banner and every product.
-    fn shop_collection_page(
+    pub(super) fn shop_collection_page(
         &mut self,
         id: &str,
         window: &mut Window,
@@ -743,6 +889,9 @@ impl Root {
 
     fn shop_filters_changed(&mut self, cx: &mut Context<Self>) {
         self.shop.collection = None;
+        self.shop.browse_page = 1;
+        self.shop.browse_max_page = 1;
+        self.shop.browse_jump = None;
         self.shop_default_sort();
         self.shop_browse_enter();
         cx.notify();

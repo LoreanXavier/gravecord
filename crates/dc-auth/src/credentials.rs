@@ -164,7 +164,17 @@ impl Store {
     }
 
     pub fn load(&self, name: &str) -> Result<Option<Token>, CredentialError> {
-        request_with(worker(), Operation::Load(self.target(name)), TIMEOUT)
+        self.load_with_timeout(name, TIMEOUT)
+    }
+
+    /// Like [`Store::load`], waiting up to `timeout` (used on startup when KWallet / Secret
+    /// Service may still be starting or unlocking at desktop login).
+    pub fn load_with_timeout(
+        &self,
+        name: &str,
+        timeout: Duration,
+    ) -> Result<Option<Token>, CredentialError> {
+        request_with(worker(), Operation::Load(self.target(name)), timeout)
     }
 
     pub fn save(&self, name: &str, token: &Token) -> Result<(), CredentialError> {

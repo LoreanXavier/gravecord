@@ -2372,7 +2372,14 @@ impl Root {
         let slot = embed_layout::media(embed, hide_media);
         let media = self
             .embed_media(message, index, embed, (slot, content_width, visible), cx)
-            .map(|media| div().mt(px(16.)).flex().child(media));
+            .map(|media| {
+                div().mt(px(16.)).flex().child(self.with_blur_nsfw(
+                    media,
+                    message.channel_id,
+                    format!("embed-media-{message_id}-{index}"),
+                    4.,
+                ))
+            });
         let thumbnail = embed_layout::shows_thumbnail(embed, hide_media)
             .then(|| embed_layout::thumbnail_size(embed))
             .flatten()
