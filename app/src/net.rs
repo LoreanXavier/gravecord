@@ -557,6 +557,13 @@ pub enum Request {
         port: u16,
         outgoing: tokio::sync::mpsc::UnboundedReceiver<String>,
     },
+    /// Not in the pinned client: opt-in local MCP server (`plugins::mcp_server`).
+    PluginMcpServer {
+        port: u16,
+        initial_config: crate::plugins::mcp_server::Config,
+        initial_accounts: crate::plugins::mcp_server::AccountsSnapshot,
+        control: tokio::sync::mpsc::UnboundedReceiver<crate::plugins::mcp_server::ServerMsg>,
+    },
     /// Not in the pinned client: XSOverlay VR notification delivery over localhost UDP (`42069`) or WebSocket.
     PluginXSOverlay {
         prefer_udp: bool,
@@ -1866,6 +1873,7 @@ impl Request {
             Request::PluginFileUpload { .. } => "PluginFileUpload",
             Request::PluginFileUploadCancel { .. } => "PluginFileUploadCancel",
             Request::PluginOrbolay { .. } => "PluginOrbolay",
+            Request::PluginMcpServer { .. } => "PluginMcpServer",
             Request::PluginXSOverlay { .. } => "PluginXSOverlay",
             Request::PluginRpcAssets { .. } => "PluginRpcAssets",
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
@@ -2008,6 +2016,7 @@ impl Request {
             | Request::PluginFileUpload { .. }
             | Request::PluginFileUploadCancel { .. }
             | Request::PluginOrbolay { .. }
+            | Request::PluginMcpServer { .. }
             | Request::PluginXSOverlay { .. }
             | Request::Edit { .. }
             | Request::Delete { .. }
@@ -5559,6 +5568,20 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             Request::PluginOrbolay { port, outgoing } => {
                 tokio::spawn(crate::plugins::orbolay_bridge::run(updates, port, outgoing));
             }
+            Request::PluginMcpServer {
+                port,
+                initial_config,
+                initial_accounts,
+                control,
+            } => {
+                tokio::spawn(crate::plugins::mcp_server::run(
+                    updates,
+                    port,
+                    initial_config,
+                    initial_accounts,
+                    control,
+                ));
+            }
             Request::PluginXSOverlay {
                 prefer_udp,
                 ws_port,
@@ -6522,6 +6545,11 @@ pub(crate) fn apply_refreshed_attachment_url(original: &str, refreshed: &str) ->
 /// The signed-in client, for the video downloads: they run on a runtime of their own.
 static SIGNED_IN: std::sync::Mutex<std::sync::Weak<Client>> =
     std::sync::Mutex::new(std::sync::Weak::new());
+
+/// Returns a clone of the currently active account's `dc_http::Client`, if connected.
+pub(crate) fn signed_in_client() -> Option<Arc<Client>> {
+    SIGNED_IN.lock().ok()?.upgrade()
+}
 
 /// A new address for a signed attachment link that expired.
 pub(crate) async fn sign_again(url: String) -> Option<String> {

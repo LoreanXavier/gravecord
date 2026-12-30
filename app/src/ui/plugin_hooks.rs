@@ -109,6 +109,7 @@ pub(in crate::ui) mod music_controls;
 pub(crate) use music_controls::tidal_active as music_controls_tidal_active;
 pub(in crate::ui) mod music_rich_presence;
 pub(in crate::ui) mod mutual_group_dms;
+pub(in crate::ui) mod mcp_server;
 pub(in crate::ui) mod new_plugins_manager;
 pub(in crate::ui) mod no_mosaic;
 pub(in crate::ui) mod no_profile_themes;
@@ -1275,6 +1276,11 @@ pub(in crate::ui) fn skip_blocked_prompt() -> bool {
     !crate::plugins::bypassed() && crate::plugin_on!("BetterBlockedUsers")
 }
 
+/// Settings persisted in `State` that are edited inside a plugin's own section rather than as generic rows.
+pub(in crate::ui) fn hides_setting(id: &str, key: &str) -> bool {
+    id == "McpServer" && matches!(key, "exposedAccounts" | "disabledTools")
+}
+
 /// Plugins whose settings page has a section of their own (the original's `OptionType.COMPONENT`).
 pub(in crate::ui) fn has_own_section(id: &str) -> bool {
     matches!(
@@ -1318,6 +1324,7 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "GifCollections"
             | "KeyboardNavigation"
             | "MessageLinkEmbeds"
+            | "McpServer"
             | "OrbolayBridge"
             | "ReviewDB"
             | "RichPresence"
@@ -1435,6 +1442,7 @@ impl super::Root {
             "GifCollections" => Some(self.gif_collections_settings(cx)),
             "KeyboardNavigation" => Some(self.keyboard_navigation_settings(cx)),
             "MessageLinkEmbeds" => Some(self.message_link_embeds_settings(cx)),
+            "McpServer" => Some(self.mcp_server_settings(cx)),
             "OrbolayBridge" => Some(self.orbolay_settings(cx)),
             "ReviewDB" => Some(self.review_db_settings(cx)),
             "RichPresence" => Some(self.rich_presence_settings(cx)),

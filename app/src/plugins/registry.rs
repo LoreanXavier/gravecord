@@ -7308,6 +7308,46 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "McpServer",
+        name: "McpServer",
+        description: "Opt-in local MCP server (127.0.0.1) exposing configurable Discord tools and guild folder organization for selected signed-in accounts. Only acts when a tool is explicitly called.",
+        origin: Origin::Gravecord,
+        source: "",
+        authors: &["gravecord"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "port",
+                label: "Listening port",
+                description: "Local TCP port on 127.0.0.1 for the MCP endpoint (/mcp).",
+                kind: Kind::Number {
+                    default: 3737.0,
+                    min: 1024.0,
+                    max: 65535.0,
+                    step: 1.0,
+                },
+            },
+            Setting {
+                key: "exposedAccounts",
+                label: "Exposed accounts",
+                description: "Comma-separated Discord user IDs of signed-in accounts exposed to MCP (empty exposes none). Manage below.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 512,
+                },
+            },
+            Setting {
+                key: "disabledTools",
+                label: "Disabled tools",
+                description: "Comma-separated MCP tool names that are turned off. Manage individual tools below.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 4000,
+                },
+            },
+        ],
+    },
+    Def {
         id: "MediaPlaybackSpeed",
         name: "MediaPlaybackSpeed",
         description: "Allows changing the (default) playback speed of media embeds",

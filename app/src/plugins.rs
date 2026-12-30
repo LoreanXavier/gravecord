@@ -107,6 +107,7 @@ pub(crate) mod keyboard_sounds;
 pub(crate) mod loading_quotes;
 pub(crate) mod login_with_qr;
 pub(crate) mod markdown_tables;
+pub(crate) mod mcp_server;
 pub(crate) mod message_burst;
 pub(crate) mod message_colors;
 pub(crate) mod message_latency;

@@ -5541,6 +5541,7 @@ impl Root {
                     || self.fake_nitro_fetched(&key, &body, cx)
                     || self.music_controls_fetched(&key, &body, cx)
                     || self.orbolay_fetched(&key, &body, cx)
+            || self.mcp_server_fetched(&key, &body, cx)
                     || self.login_with_qr_fetched(&key, &body, cx)
                     || self.sekai_stickers_fetched(&key, &body, cx)
                     || self.song_spotlight_fetched(&key, &body, cx)
@@ -22565,6 +22566,7 @@ impl Render for Root {
         self.shiki_ensure_custom_theme();
         self.rich_presence_ensure_poller(cx);
         self.orbolay_ensure();
+        self.mcp_server_ensure();
         dc_gateway::set_json_encoding(equi_tweaks_json_gateway());
         // Not in the pinned client: MuteChannelMentions keeps the read states' filter current
         // (`plugin_hooks/mute_channel_mentions.rs`).

@@ -247,6 +247,7 @@ pub(crate) fn tags_for(id: &str) -> &'static [PluginTag] {
         "MediaPlaybackSpeed" => &[Chat, Media],
         "MemberCount" => &[Servers, Utility],
         "MentionAvatars" => &[Appearance, Customisation],
+        "McpServer" => &[Developers, Utility, Servers],
         "MessageBurst" => &[Chat],
         "MessageClickActions" => &[Chat, Shortcuts],
         "MessageColors" => &[Appearance, Chat],

@@ -2417,6 +2417,9 @@ impl Root {
 
 /// A setting is listed unless the original hides it while a switch of its plugin is off.
 fn shown(def: &Def, setting: &plugins::Setting, state: &plugins::State) -> bool {
+    if super::super::plugin_hooks::hides_setting(def.id, setting.key) {
+        return false;
+    }
     plugins::SHOWN_WHEN
         .iter()
         .find(|(id, key, _)| *id == def.id && *key == setting.key)
