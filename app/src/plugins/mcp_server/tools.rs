@@ -1740,15 +1740,8 @@ fn schema_list_bans() -> Value {
 }
 
 fn normalize_invite_code(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let code = trimmed
-        .rsplit('/')
-        .next()
-        .unwrap_or(trimmed)
-        .split('?')
-        .next()
-        .unwrap_or(trimmed)
-        .trim();
+    let without_query = raw.trim().split('?').next().unwrap_or(raw).trim_end_matches('/');
+    let code = without_query.rsplit('/').next().unwrap_or(without_query).trim();
     if code.is_empty() || code.chars().any(|c| c.is_whitespace()) {
         return Err(format!("invalid invite code: {raw}"));
     }
