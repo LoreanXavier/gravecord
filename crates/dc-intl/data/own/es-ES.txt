@@ -4138,6 +4138,7 @@ plugin.edit-users.banner-url = URL del cartel (opcional)
 plugin.edit-users.picture-here = Una imagen de este ordenador
 plugin.edit-users.tag = Etiqueta de mensaje
 plugin.edit-users.tag-none = Ocultar etiqueta
+plugin.edit-users.tag-text = Texto de la etiqueta
 plugin.edit-users.saved = Cambios del usuario guardados.
 plugin.edit-users.bad-url = Las URL de imágenes deben empezar por http:// o https://.
 plugin.edit-users.bad-color = Los colores son seis dígitos hexadecimales, como #5865F2.

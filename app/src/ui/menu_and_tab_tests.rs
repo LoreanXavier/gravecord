@@ -419,6 +419,95 @@ fn edit_user_changes_how_a_person_is_shown() {
 }
 
 #[test]
+fn a_tag_of_ones_own_is_typed_and_shown_in_the_box_of_the_app_tag() {
+    // Someone no other test has, for the edits are the whole process's.
+    const PERSON: Id = 910_082;
+    run(|root, cx| {
+        crate::plugins::update_on_this_thread(|state| {
+            state.master = true;
+            state.set_enabled("EditUsers", true);
+        });
+        root.update(cx, |root, cx| {
+            root.stores.dispatch(
+                "GUILD_MEMBER_ADD",
+                &json!({"guild_id": GUILD.to_string(), "roles": [],
+                    "user": {"id": PERSON.to_string(), "username": "ann"}}),
+            );
+            let message = |id: &str, author: serde_json::Value| {
+                json!({
+                    "id": id, "channel_id": SECOND.to_string(), "type": 0, "content": "hello",
+                    "timestamp": "2026-01-01T00:00:00Z", "author": author,
+                    "attachments": [], "embeds": [], "mentions": [], "mention_roles": [],
+                })
+            };
+            let page = json!([
+                message("1021", json!({"id": PERSON.to_string(), "username": "ann"})),
+                message("1020", json!({"id": "4", "username": "robot", "bot": true})),
+            ]);
+            root.select(GUILD, Some(SECOND));
+            root.stores.load_messages(SECOND, &page);
+            root.rebuild_rows();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tag = |cx: &mut VisualTestContext, message: &'static str| {
+            root.update(cx, |root, cx| {
+                root.rebuild_rows();
+                cx.notify();
+            });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.debug_bounds(message)
+        };
+        let click = |cx: &mut VisualTestContext, id: &str| {
+            let at = middle_of(drawn(root, cx, id));
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let open = |cx: &mut VisualTestContext| {
+            let target = Target::User {
+                user: PERSON,
+                guild: Some(GUILD),
+            };
+            mute(root, cx, target, "Edit User");
+            click(cx, "edit-user-tab-profile");
+        };
+        let app = tag(cx, "message-app-tag-1020").expect("the app's tag");
+        assert!(tag(cx, "message-app-tag-1021").is_none());
+
+        // The chip opens the field and gives it the focus; the field takes no more than a tag has.
+        open(cx);
+        click(cx, "edit-user-tag-custom");
+        cx.simulate_input("Cat person with a very long tag");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let kept = crate::plugins::edit_users::edit_of(PERSON);
+        assert_eq!(kept.custom_tag, "Cat person with a ve");
+        let own = tag(cx, "message-app-tag-1021").expect("the tag");
+        assert_eq!(own.size.height, app.size.height);
+        assert!(own.size.width > app.size.width);
+
+        // An empty text is no tag, and another choice forgets the text.
+        open(cx);
+        drawn(root, cx, "edit-user-tag-text");
+        click(cx, "edit-user-tag-text");
+        cx.simulate_keystrokes("ctrl-a backspace enter");
+        cx.run_until_parked();
+        assert!(tag(cx, "message-app-tag-1021").is_none());
+        open(cx);
+        click(cx, "edit-user-tag-custom");
+        cx.simulate_input("Boss");
+        click(cx, "edit-user-tag-bot");
+        root.update(cx, |root, cx| root.edit_user_save(cx));
+        let kept = crate::plugins::edit_users::edit_of(PERSON);
+        assert_eq!((kept.tag.as_str(), kept.custom_tag.as_str()), ("BOT", ""));
+        let own = tag(cx, "message-app-tag-1021").expect("the app's tag");
+        assert_eq!(own.size, app.size);
+        crate::plugins::edit_users::save(PERSON, Default::default());
+    });
+}
+
+#[test]
 fn a_first_click_on_a_video_opens_it_in_mpv() {
     const VIDEO: &str = "https://cdn.discordapp.com/attachments/102/9/first-click.mp4";
     run(|root, cx| {

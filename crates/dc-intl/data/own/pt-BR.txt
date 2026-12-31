@@ -4137,6 +4137,7 @@ plugin.edit-users.banner-url = URL da faixa (opcional)
 plugin.edit-users.picture-here = Uma imagem deste computador
 plugin.edit-users.tag = Tag de mensagem
 plugin.edit-users.tag-none = Ocultar tag
+plugin.edit-users.tag-text = Texto da tag
 plugin.edit-users.saved = Alterações do usuário salvas.
 plugin.edit-users.bad-url = URLs de imagem devem começar com http:// ou https://.
 plugin.edit-users.bad-color = As cores são seis dígitos hexadecimais, como #5865F2.

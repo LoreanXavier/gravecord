@@ -5,6 +5,8 @@
 //! goes before what UserPFP, USRBG, IrcColors and CustomUserColors would show for them, and none of their data is
 //! touched; a friend nickname stays the name in DMs, as in the original. Not part of the pinned client.
 //!
+//! The original has no tag with a text of one's own ("Custom").
+//!
 //! GAP: the cosmetics of the Profile tab (decoration, effect, nameplate and frame, taken from the shop or from another
 //! person); an import keeps them, unread. The image backup of the plugin's card.
 
@@ -38,14 +40,15 @@ const TABS: [(Tab, &str); 4] = [
     (Tab::Profile, "edit-user-tab-profile"),
 ];
 
-/// `tagOptions`.
-const TAGS: [(&str, &str); 6] = [
+/// `tagOptions`, and Custom.
+const TAGS: [(&str, &str); 7] = [
     ("edit-user-tag-default", ""),
     ("edit-user-tag-bot", "BOT"),
     ("edit-user-tag-official", "OFFICIAL"),
     ("edit-user-tag-server", "SERVER"),
     ("edit-user-tag-poster", "ORIGINAL_POSTER"),
     ("edit-user-tag-none", "NONE"),
+    ("edit-user-tag-custom", edits::CUSTOM_TAG),
 ];
 
 fn tab_label(tab: Tab) -> &'static str {
@@ -64,6 +67,7 @@ fn tag_label(tag: &str) -> &'static str {
         "SERVER" => "Server",
         "ORIGINAL_POSTER" => "Original Poster",
         "NONE" => return dc_intl::t("plugin.edit-users.tag-none"),
+        edits::CUSTOM_TAG => "Custom",
         _ => "Default",
     })
 }
@@ -80,6 +84,7 @@ struct Dialog {
     banner: Entity<Editor>,
     banner_color: Entity<Editor>,
     pronouns: Entity<Editor>,
+    tag_text: Entity<Editor>,
     error: Option<(Tab, &'static str)>,
     /// The field takes the focus at the next frame.
     focus: bool,
@@ -157,6 +162,9 @@ pub(in crate::ui) fn message_tag(author: Id, own: Option<AppTag>) -> Option<AppT
         Some("SERVER") => Some(AppTag::Server),
         Some("ORIGINAL_POSTER") => Some(AppTag::OriginalPoster),
         Some("NONE") => None,
+        Some(edits::CUSTOM_TAG) => {
+            edits::custom_tag(author).map(|text| AppTag::Custom(text.into()))
+        }
         _ => own,
     }
 }
@@ -175,6 +183,11 @@ fn read(dialog: &Dialog, cx: &gpui::App) -> Result<Edit, (Tab, &'static str)> {
     let mut edit = dialog.edit.clone();
     edit.username = text(&dialog.name);
     edit.pronouns = text(&dialog.pronouns);
+    edit.custom_tag = if edit.tag == edits::CUSTOM_TAG {
+        edits::tag_text(&text(&dialog.tag_text))
+    } else {
+        String::new()
+    };
     for (tab, field, slot, saved) in [
         (
             Tab::Avatar,
@@ -331,6 +344,8 @@ impl Root {
         let banner = field(&banner, dc_intl::t("plugin.edit-users.banner-url"), cx);
         let banner_color = field(&hex(&saved.banner_color), "#RRGGBB", cx);
         let pronouns = field(&saved.pronouns, dc_intl::tr("Add your pronouns"), cx);
+        let tag_text = field(&saved.custom_tag, dc_intl::t("plugin.edit-users.tag-text"), cx);
+        tag_text.update(cx, |editor, _| editor.set_max_utf16(edits::MAX_TAG));
         close();
         DIALOG.set(Some(Dialog {
             user,
@@ -343,6 +358,7 @@ impl Root {
             banner,
             banner_color,
             pronouns,
+            tag_text,
             error: None,
             focus: true,
             _subs: subs,
@@ -400,6 +416,7 @@ impl Root {
                 dialog.banner.clone(),
                 dialog.banner_color.clone(),
                 dialog.pronouns.clone(),
+                dialog.tag_text.clone(),
             ])
         });
         for field in fields.into_iter().flatten() {
@@ -775,6 +792,7 @@ impl Root {
                     dialog.banner.clone(),
                     dialog.banner_color.clone(),
                     dialog.pronouns.clone(),
+                    dialog.tag_text.clone(),
                 ],
                 dialog.error,
                 std::mem::take(&mut dialog.focus),
@@ -784,7 +802,7 @@ impl Root {
             close();
             return None;
         }
-        let [name, name_color, avatar, banner, banner_color, pronouns] = fields;
+        let [name, name_color, avatar, banner, banner_color, pronouns, tag_text] = fields;
         if focus {
             let handle = name.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
@@ -877,12 +895,24 @@ impl Root {
             }
             Tab::Profile => {
                 let tags = TAGS.map(|(id, tag)| {
+                    let text = (tag == edits::CUSTOM_TAG).then(|| tag_text.clone());
                     action_chip(id, tag_label(tag), edit.tag == tag, false)
                         .parity(id)
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_click(cx.listener(move |_, _, window, cx| {
                             change(|dialog| tag.clone_into(&mut dialog.edit.tag));
+                            if let Some(text) = &text {
+                                let focus = text.read(cx).focus_handle(cx);
+                                window.focus(&focus, cx);
+                            }
                             cx.notify();
                         }))
+                });
+                let custom = (edit.tag == edits::CUSTOM_TAG).then(|| {
+                    div()
+                        .flex()
+                        .parity("edit-user-tag-text")
+                        .child(field(&tag_text, cx))
+                        .into_any_element()
                 });
                 vec![
                     section([
@@ -899,6 +929,7 @@ impl Root {
                             .children(tags)
                             .into_any_element(),
                     ])
+                    .children(custom)
                     .into_any_element(),
                 ]
             }
@@ -975,6 +1006,7 @@ pub(super) fn editors() -> Vec<Entity<Editor>> {
                 dialog.banner.clone(),
                 dialog.banner_color.clone(),
                 dialog.pronouns.clone(),
+                dialog.tag_text.clone(),
             ]
         })
     })
@@ -1058,7 +1090,7 @@ mod tests {
         };
         assert!(shown(Some(GUILD)).contains("/banners/server"));
         let app = Some(AppTag::App { verified: true });
-        assert_eq!(message_tag(BEN, app), app);
+        assert_eq!(message_tag(BEN, app.clone()), app);
 
         let url = "https://example.org/b.gif".to_owned();
         let mut edit = Edit {
@@ -1081,6 +1113,14 @@ mod tests {
         assert_eq!(shown(None), url);
         assert!(shown(Some(GUILD)).contains("/banners/server"));
         assert_eq!(message_tag(BEN, None), Some(AppTag::Server));
+
+        edit.tag = edits::CUSTOM_TAG.to_owned();
+        edits::save(BEN, edit.clone());
+        assert_eq!(message_tag(BEN, Some(AppTag::Official)), None);
+        edit.custom_tag = "Cat person".to_owned();
+        edits::save(BEN, edit.clone());
+        let custom = Some(AppTag::Custom("Cat person".into()));
+        assert_eq!(message_tag(BEN, None), custom);
 
         edit.set_flag(edits::DISABLE_SERVER_BANNERS, true);
         edits::save(BEN, edit);

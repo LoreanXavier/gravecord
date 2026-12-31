@@ -4137,6 +4137,7 @@ plugin.edit-users.banner-url = URL баннера (необязательно)
 plugin.edit-users.picture-here = Изображение с этого компьютера
 plugin.edit-users.tag = Тег в сообщениях
 plugin.edit-users.tag-none = Скрыть тег
+plugin.edit-users.tag-text = Текст тега
 plugin.edit-users.saved = Изменения пользователя сохранены.
 plugin.edit-users.bad-url = URL изображений должны начинаться с http:// или https://.
 plugin.edit-users.bad-color = Цвет состоит из шести шестнадцатеричных цифр, например #5865F2.

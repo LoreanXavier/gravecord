@@ -336,6 +336,7 @@ hidden autostart.rs *
 hidden net.rs fn variant
 hidden net/song_spotlight.rs get_json
 hidden notifications/linux.rs .emit_signal
+hidden plugins/edit_users.rs const CUSTOM_TAG
 hidden plugins/fast_delete_channels.rs const VALID_KEYCODES
 hidden plugins/font_loader.rs const FEATURED_FONTS
 hidden plugins/ingtoninator.rs fn ington_suffix

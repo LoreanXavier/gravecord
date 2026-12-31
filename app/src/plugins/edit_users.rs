@@ -21,6 +21,12 @@ pub(crate) const MAX_PICTURE: u64 = 10 * 1024 * 1024;
 /// An import takes no more people than this.
 const MAX_IMPORTED: usize = 10_000;
 
+/// Not in the original: the [`Edit::tag`] of someone whose tag is [`Edit::custom_tag`]. A version that does not know it
+/// shows the person's own tag and keeps the text with what else it does not know.
+pub(crate) const CUSTOM_TAG: &str = "CUSTOM";
+/// The most characters such a tag has.
+pub(crate) const MAX_TAG: usize = 20;
+
 /// `OverrideFlags`.
 pub(crate) const PREFER_SERVER_NICKS: u64 = 1 << 0;
 pub(crate) const DISABLE_NICKS: u64 = 1 << 1;
@@ -43,6 +49,8 @@ pub(crate) struct Edit {
     pub pronouns: String,
     /// `UserTag`.
     pub tag: String,
+    /// The text of a [`CUSTOM_TAG`].
+    pub custom_tag: String,
     pub flags: u64,
     /// What this client does not draw (`decoration`, `profileEffect`, `nameplate`, `profileFrame`), as it was given.
     pub rest: Map<String, Value>,
@@ -60,6 +68,7 @@ impl Edit {
                 "bannerColor" => &mut edit.banner_color,
                 "pronouns" => &mut edit.pronouns,
                 "tag" => &mut edit.tag,
+                "customTag" => &mut edit.custom_tag,
                 "flags" => {
                     edit.flags = value.as_u64().unwrap_or_default();
                     continue;
@@ -71,6 +80,7 @@ impl Edit {
             };
             value.as_str().unwrap_or_default().clone_into(slot);
         }
+        edit.custom_tag = tag_text(&edit.custom_tag);
         edit
     }
 
@@ -84,6 +94,7 @@ impl Edit {
             ("bannerColor", &self.banner_color),
             ("pronouns", &self.pronouns),
             ("tag", &self.tag),
+            ("customTag", &self.custom_tag),
         ] {
             if !text.is_empty() {
                 value.insert(key.to_owned(), json!(text));
@@ -140,6 +151,16 @@ impl Edit {
             (!self.avatar_url.is_empty()).then_some(false)
         }
     }
+}
+
+/// `text` as a tag has it: one short line.
+pub(crate) fn tag_text(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let short: String = line.trim().chars().take(MAX_TAG).collect();
+    short.trim_end().to_owned()
 }
 
 /// The edits while the plugin is on.
@@ -273,6 +294,11 @@ pub(crate) fn pronouns(user: Id) -> Option<String> {
 
 pub(crate) fn tag(user: Id) -> Option<String> {
     Some(of(user)?.tag.clone()).filter(|tag| !tag.is_empty())
+}
+
+/// The text of a [`CUSTOM_TAG`], `None` when it is empty.
+pub(crate) fn custom_tag(user: Id) -> Option<String> {
+    Some(of(user)?.custom_tag.clone()).filter(|text| !text.is_empty())
 }
 
 /// `getAvatarUrl`: the picture in place of the account's own, `Avatar::Default` for Discord's default one.
@@ -440,6 +466,21 @@ mod tests {
         let empty =
             json!({"username": "", "decoration": "", "nameplate": "", "tag": "", "flags": 0});
         assert!(Edit::from_value(&empty).is_empty());
+    }
+
+    #[test]
+    fn a_tag_of_ones_own_is_one_short_line() {
+        let given = json!({"tag": "CUSTOM", "customTag": "Cat person"});
+        let edit = Edit::from_value(&given);
+        assert_eq!(edit.custom_tag, "Cat person");
+        assert_eq!(edit.to_value(), given);
+        let long = json!({"tag": "CUSTOM", "customTag": format!(" a\n{}", "\u{e9}".repeat(40))});
+        let text = Edit::from_value(&long).custom_tag;
+        assert_eq!(text, format!("a {}", "\u{e9}".repeat(MAX_TAG - 2)));
+        // Without a text it is still a choice: the person has no tag.
+        let bare = Edit::from_value(&json!({"tag": "CUSTOM", "customTag": "  "}));
+        assert_eq!(bare.custom_tag, "");
+        assert!(!bare.is_empty());
     }
 
     #[test]

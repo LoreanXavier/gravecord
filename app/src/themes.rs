@@ -1498,6 +1498,15 @@ pub fn active_channel_header_height(base_theme: Theme) -> Option<f32> {
     ensure_compiled_locked(&mut rt, base_theme).channel_header_height
 }
 
+/// The member list's width the active CSS themes set with `--custom-member-list-width`.
+pub fn active_member_list_width(base_theme: Theme) -> Option<f32> {
+    if !is_active() {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).member_list_width
+}
+
 /// The space the active CSS themes keep round the settings window with `--custom-viewport-padding`.
 pub fn active_viewport_padding(base_theme: Theme) -> Option<f32> {
     if !is_active() {

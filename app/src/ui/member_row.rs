@@ -100,7 +100,7 @@ impl Root {
             "--channels-default",
             cx,
         );
-        let row_w = density.member_row_width();
+        let row_w = self.member_row_width();
         let has_nameplate = user.nameplate.is_some() && !plugin_hooks::declutter::hides_nameplate();
         let text_width = Rc::new(std::cell::Cell::new(0.));
         let measured_width = text_width.clone();
