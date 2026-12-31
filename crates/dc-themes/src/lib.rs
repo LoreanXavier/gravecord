@@ -25,8 +25,8 @@ pub(crate) const MAX_EXPANDED: usize = 8 << 20;
 
 pub use emoji::EmojiRules;
 pub use layout::{
-    ChatCard, ComposerBubbles, FrameBox, IconBox, IconTints, LabelStyle, MentionLook, MessageCard, PanelLabel, PanelLabelSlot, PanelLabels,
-    ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, UserDock,
+    ChatCard, ComposerBubbles, FrameBox, IconBox, IconTints, LabelBox, LabelStyle, MentionLook, MessageCard, PanelLabel, PanelLabelSlot,
+    PanelLabels, RowFills, ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, UserDock,
 };
 pub use loader::{LoaderArt, LoaderFont, LoaderShine, ThemeLoader};
 pub use meta::{ThemeMeta, parse_meta};
