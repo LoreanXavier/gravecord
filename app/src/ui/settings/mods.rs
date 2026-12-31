@@ -55,13 +55,13 @@ impl StatusFilter {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "Show All",
-            Self::Favorites => "Show Favorites",
-            Self::Enabled => "Show Enabled",
-            Self::Disabled => "Show Disabled",
-            Self::New => "Show New",
-            Self::Vencord => "Show Vencord",
-            Self::Equicord => "Show Equicord",
+            Self::All => plugins::localization::text("Show All"),
+            Self::Favorites => plugins::localization::text("Show Favorites"),
+            Self::Enabled => plugins::localization::text("Show Enabled"),
+            Self::Disabled => plugins::localization::text("Show Disabled"),
+            Self::New => plugins::localization::text("Show New"),
+            Self::Vencord => plugins::localization::text("Show Vencord"),
+            Self::Equicord => plugins::localization::text("Show Equicord"),
         }
     }
 }
@@ -271,14 +271,17 @@ fn matches(def: &Def, query: &str) -> bool {
         || (!compact.is_empty() && def.name.to_lowercase().contains(&compact))
         || (!compact.is_empty() && acronym.contains(&compact))
         || found(def.description)
+        || found(plugins::localization::description(def))
         || def.authors.iter().any(|author| found(author))
         || plugins::tags_for(def.id)
             .iter()
             .any(|tag| found(tag.label()))
-        || def
-            .settings
-            .iter()
-            .any(|setting| found(setting.label) || found(setting.description))
+        || def.settings.iter().any(|setting| {
+            found(setting.label)
+                || found(setting.description)
+                || found(plugins::localization::text(setting.label))
+                || found(plugins::localization::text(setting.description))
+        })
 }
 
 fn filter_plugins(
@@ -385,7 +388,7 @@ impl Root {
             let editor = cx.new(|cx| {
                 let mut editor = crate::editor::Editor::search(super::search::field_style(), cx);
                 editor.set_keeps_text(true);
-                editor.set_placeholder_message("Search plugins");
+                editor.set_placeholder_message(plugins::localization::text("Search plugins"));
                 editor
             });
             self.settings_extra.mods.search_sub = Some(
@@ -399,7 +402,7 @@ impl Root {
             let tag_editor = cx.new(|cx| {
                 let mut editor = crate::editor::Editor::search(super::search::field_style(), cx);
                 editor.set_keeps_text(true);
-                editor.set_placeholder_message("Filter by Tags");
+                editor.set_placeholder_message(plugins::localization::text("Filter by Tags"));
                 editor
             });
             self.settings_extra.mods.tag_search_sub = Some(cx.subscribe(
@@ -640,7 +643,7 @@ impl Root {
                                             .flex_wrap()
                                             .items_baseline()
                                             .gap(px(8.))
-                                            .child(label("Enable plugins"))
+                                            .child(label(plugins::localization::text("Enable plugins")))
                                             .child(
                                                 div()
                                                     .text_size(px(13.))
@@ -654,7 +657,7 @@ impl Root {
                                             ),
                                     )
                                     .child(subtle(
-                                        "Off turns every plugin off at once. Each plugin keeps its own switch for when this is on again.",
+                                        plugins::localization::text("Off turns every plugin off at once. Each plugin keeps its own switch for when this is on again."),
                                     )),
                             )
                             .child(master_switch)
@@ -693,8 +696,8 @@ impl Root {
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))
-                                .child(label("Backup & Restore"))
-                                .child(subtle("Import or export your plugin settings.")),
+                                .child(label(plugins::localization::text("Backup & Restore")))
+                                .child(subtle(plugins::localization::text("Import or export your plugin settings."))),
                         )
                         .child(mask_icon(
                             "settings_chevron",
@@ -964,7 +967,7 @@ impl Root {
                                             .text_size(px(12.))
                                             .text_color(color("--text-muted"))
                                             .hover(|s| s.text_color(color("--text-strong")))
-                                            .child("Clear")
+                                            .child(plugins::localization::text("Clear"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.settings_extra.mods.selected_tags.clear();
                                                 cx.notify();
@@ -987,7 +990,7 @@ impl Root {
                     centered(
                         div()
                             .pb(px(65.))
-                            .child(subtle("No plugins meet the search criteria."))
+                            .child(subtle(plugins::localization::text("No plugins meet the search criteria.")))
                             .into_any_element(),
                     )
                 } else if let Some(&def) = this.settings_extra.mods.cached_shown.get(index - 1) {
@@ -1100,7 +1103,7 @@ impl Root {
                         .items_center()
                         .text_size(px(14.))
                         .text_color(color("--text-muted"))
-                        .child("No tags match.")
+                        .child(plugins::localization::text("No tags match."))
                         .into_any_element()
                 } else {
                     let rows: Vec<AnyElement> = matched_tags
@@ -1363,7 +1366,9 @@ impl Root {
                                         .text_size(px(12.))
                                         .line_height(px(16.))
                                         .text_color(color("--text-feedback-warning"))
-                                        .child("Not running, all plugins are off"),
+                                        .child(plugins::localization::text(
+                                            "Not running, all plugins are off",
+                                        )),
                                 )
                             })
                             .when(is_plugin_new(id), |hdr| {
@@ -1375,18 +1380,18 @@ impl Root {
                                         .text_size(px(10.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--white"))
-                                        .child("NEW"),
+                                        .child(plugins::localization::text("NEW")),
                                 )
                             }),
                     )
-                    .child(subtle(def.description))
+                    .child(subtle(plugins::localization::description(def)))
                     .child(
                         div()
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(color("--text-muted"))
                             .child(if def.origin == Origin::Gravecord {
-                                "Made for gravecord".to_owned()
+                                plugins::localization::text("Made for gravecord").to_owned()
                             } else {
                                 format!("Based on {}'s {}", def.origin.name(), def.source)
                             }),
@@ -1452,8 +1457,8 @@ impl Root {
             });
         let control = match &setting.kind {
             Kind::Switch { .. } => row(
-                setting.label,
-                setting.description,
+                plugins::localization::text(setting.label),
+                plugins::localization::text(setting.description),
                 render::plugin_switch(
                     SharedString::from(format!("plugin-setting-{id}-{key}")),
                     value.as_bool().unwrap_or(false),
@@ -1504,8 +1509,8 @@ impl Root {
                     format!("{current}")
                 };
                 row(
-                    setting.label,
-                    setting.description,
+                    plugins::localization::text(setting.label),
+                    plugins::localization::text(setting.description),
                     div()
                         .flex()
                         .items_center()
@@ -1527,8 +1532,8 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(label(setting.label))
-                .child(subtle(setting.description))
+                .child(label(plugins::localization::text(setting.label)))
+                .child(subtle(plugins::localization::text(setting.description)))
                 .child(div().flex().flex_col().gap(px(4.)).children(
                     options.iter().enumerate().map(|(index, (name, lit))| {
                         let selected = lit.matches(&value);
@@ -1557,7 +1562,7 @@ impl Root {
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-default"))
-                                    .child(*name),
+                                    .child(plugins::localization::text(name)),
                             )
                     }),
                 ))
@@ -1568,8 +1573,8 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(label(setting.label))
-                    .child(subtle(setting.description))
+                    .child(label(plugins::localization::text(setting.label)))
+                    .child(subtle(plugins::localization::text(setting.description)))
                     .children(field.map(|editor| {
                         let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
                         div()
@@ -1596,8 +1601,8 @@ impl Root {
             } => self.list_setting_editor(
                 id,
                 key,
-                setting.label,
-                setting.description,
+                plugins::localization::text(setting.label),
+                plugins::localization::text(setting.description),
                 fields,
                 *trailing_empty,
                 *object_key,
@@ -1793,7 +1798,7 @@ impl Root {
                                             .line_height(px(16.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-default"))
-                                            .child(field.label),
+                                            .child(plugins::localization::text(field.label)),
                                     )
                                 })
                                 .child(
@@ -1830,7 +1835,7 @@ impl Root {
                                             .line_height(px(16.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-default"))
-                                            .child(field.label),
+                                            .child(plugins::localization::text(field.label)),
                                     )
                                 })
                                 .child(div().flex().flex_col().gap(px(4.)).children(
@@ -1877,7 +1882,7 @@ impl Root {
                                                     .text_size(px(14.))
                                                     .line_height(px(18.))
                                                     .text_color(color("--text-default"))
-                                                    .child(*opt_name),
+                                                    .child(plugins::localization::text(opt_name)),
                                             )
                                     }),
                                 )),
@@ -1888,8 +1893,8 @@ impl Root {
                         let stored_for_switch = stored_rows.clone();
                         let field_key = field.key;
                         card = card.child(row(
-                            field.label,
-                            field.description,
+                            plugins::localization::text(field.label),
+                            plugins::localization::text(field.description),
                             render::plugin_switch(
                                 SharedString::from(format!(
                                     "plugin-list-switch-{id}-{key}-{row_index}-{field_key}"
@@ -2003,9 +2008,9 @@ impl Root {
             });
         let failed = matches!(self.settings_extra.mods.outcome, Some(Err(_)));
         vec![
-            heading("Import"),
+            heading(plugins::localization::text("Import")),
             row(
-                "Import a backup",
+                plugins::localization::text("Import a backup"),
                 "An Equicord or Vencord backup (their Backup & Restore page, Export Settings), or a file exported here. \
                  Only plugin settings are read; plugins it does not name keep their settings.",
                 self.settings_stop(
@@ -2013,7 +2018,11 @@ impl Root {
                         .id("mods-import-press")
                         .flex_none()
                         .rounded(px(8.))
-                        .child(button("mods-import", "Import", ButtonKind::Primary)),
+                        .child(button(
+                            "mods-import",
+                            plugins::localization::text("Import"),
+                            ButtonKind::Primary,
+                        )),
                     "mods-import",
                     8.,
                     cx,
@@ -2043,16 +2052,20 @@ impl Root {
                 })
                 .into_any_element(),
             divider(),
-            heading("Export"),
+            heading(plugins::localization::text("Export")),
             row(
-                "Export plugin settings",
+                plugins::localization::text("Export plugin settings"),
                 "Saves which plugins are on and their settings to a file that can be imported here again.",
                 self.settings_stop(
                     div()
                         .id("mods-export-press")
                         .flex_none()
                         .rounded(px(8.))
-                        .child(button("mods-export", "Export", ButtonKind::Secondary)),
+                        .child(button(
+                            "mods-export",
+                            plugins::localization::text("Export"),
+                            ButtonKind::Secondary,
+                        )),
                     "mods-export",
                     8.,
                     cx,

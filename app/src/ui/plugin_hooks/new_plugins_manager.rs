@@ -203,7 +203,9 @@ impl Root {
                                     .id(SharedString::from(format!("npm-row-{id}")))
                                     .p(px(10.))
                                     .rounded(px(8.))
-                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
+                                    .bg(crate::ui::settings::client_theme::solid(
+                                        "--background-base-lower",
+                                    ))
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -226,7 +228,11 @@ impl Root {
                                                     .text_size(px(12.))
                                                     .text_color(color("--text-muted"))
                                                     .truncate()
-                                                    .child(def.description),
+                                                    .child(
+                                                        crate::plugins::localization::description(
+                                                            def,
+                                                        ),
+                                                    ),
                                             ),
                                     )
                                     .child(

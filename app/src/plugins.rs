@@ -38,6 +38,7 @@ pub(crate) mod orbolay_bridge;
 pub(crate) mod outgoing_text;
 pub(crate) mod questify;
 pub(crate) mod quoter;
+pub(crate) mod localization;
 mod registry;
 pub(crate) mod screen_recorder;
 pub(crate) mod sed_enhanced;
