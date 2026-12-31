@@ -5806,6 +5806,7 @@ plugin.zip-preview.only-first = Yalnızca ilk {count} öğe gösteriliyor.
 tray.restart = gravecord'u Yeniden Başlat
 tray.quit = gravecord'dan Çık
 tray.open = gravecord'u Aç
+tray.hide = gravecord'u Gizle
 notification.new = Yeni bildirim
 taskbar.unread = Okunmamış mesajlar
 taskbar.none = Bildirim Yok
