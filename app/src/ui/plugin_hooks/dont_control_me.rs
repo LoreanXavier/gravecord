@@ -16,8 +16,11 @@ use std::time::{Duration, Instant};
 const ID: &str = "DontControlMe";
 /// The key of the requests, before the number of the call.
 const KEY: &str = "dont-control-me:";
-/// So many are taken back in [`WINDOW`] in one server; the next one stays.
-const LIMIT: usize = 3;
+/// So many are taken back in [`WINDOW`] in one server when nothing else is set (`timesPerMinute`); the next one stays.
+const LIMIT: f64 = 3.;
+/// The highest number that can be set. Two clients that undo each other, or a moderator who goes on, stop after it, and
+/// the requests of a minute stay few.
+const MOST: f64 = 10.;
 const WINDOW: Duration = Duration::from_secs(60);
 /// How long the state of a mute asked for here may take: the longest a rate limit is waited out.
 const ASKED_FOR: Duration = Duration::from_secs(60);
@@ -79,6 +82,7 @@ fn take_asked(guild: Id, user: Id, field: &str) -> bool {
 struct Settings {
     mute: bool,
     deafen: bool,
+    limit: usize,
 }
 
 fn read_in(state: &State) -> Option<Settings> {
@@ -89,6 +93,12 @@ fn read_in(state: &State) -> Option<Settings> {
     Some(Settings {
         mute: flag("undoMute"),
         deafen: flag("undoDeafen"),
+        limit: state
+            .value(ID, "timesPerMinute")
+            .as_f64()
+            .unwrap_or(LIMIT)
+            .round()
+            .clamp(1., MOST) as usize,
     })
 }
 
@@ -115,7 +125,10 @@ enum Next {
 pub(in crate::ui) struct Watch {
     /// The number of the call, so that an answer ends the plugin only in the call its request was sent in.
     call: u64,
-    stopped: bool,
+    /// A request was refused: nothing more in this call.
+    refused: bool,
+    /// The limit that was reached: nothing more in this call, unless a higher one is set.
+    reached: Option<usize>,
     /// The server and time of each.
     taken_back: Vec<(Id, Instant)>,
 }
@@ -124,18 +137,20 @@ impl Watch {
     /// The account came into a call or left one.
     fn new_call(&mut self) {
         self.call += 1;
-        self.stopped = false;
+        self.refused = false;
+        self.reached = None;
     }
 
-    /// Somebody muted or deafened the account in `guild`.
-    fn muted(&mut self, guild: Id, now: Instant) -> Next {
-        if self.stopped {
+    /// Somebody muted or deafened the account in `guild`, where `limit` are taken back in a [`WINDOW`].
+    fn muted(&mut self, guild: Id, limit: usize, now: Instant) -> Next {
+        if self.refused || self.reached.is_some_and(|reached| limit <= reached) {
             return Next::Nothing;
         }
+        self.reached = None;
         self.taken_back
             .retain(|(_, at)| now.saturating_duration_since(*at) < WINDOW);
-        if self.taken_back.iter().filter(|(at, _)| *at == guild).count() >= LIMIT {
-            self.stopped = true;
+        if self.taken_back.iter().filter(|(at, _)| *at == guild).count() >= limit {
+            self.reached = Some(limit);
             return Next::GiveUp;
         }
         self.taken_back.push((guild, now));
@@ -213,7 +228,7 @@ impl Root {
         if fields.is_empty() {
             return;
         }
-        match self.dont_control_me.muted(guild, Instant::now()) {
+        match self.dont_control_me.muted(guild, settings.limit, Instant::now()) {
             Next::Nothing => {}
             Next::GiveUp => {
                 self.put_app_toast(
@@ -245,7 +260,7 @@ impl Root {
         };
         let watch = &mut self.dont_control_me;
         if body["ok"] != Value::Bool(true) && call.parse::<u64>() == Ok(watch.call) {
-            watch.stopped = true;
+            watch.refused = true;
         }
         true
     }
@@ -256,7 +271,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn off_at_first_and_both_switches_on() {
+    fn off_at_first_both_switches_on_and_three_a_minute() {
         assert_eq!(read_in(&State::default()), None);
         let mut state = State::default();
         state.set_enabled(ID, true);
@@ -265,8 +280,40 @@ mod tests {
             Some(Settings {
                 mute: true,
                 deafen: true,
+                limit: 3,
             })
         );
+        let mut limit = |value: Value| {
+            state.set_value(ID, "timesPerMinute", &value);
+            read_in(&state).map(|settings| settings.limit)
+        };
+        assert_eq!(limit(json!(1)), Some(1));
+        assert_eq!(limit(json!(7)), Some(7));
+        assert_eq!(limit(json!(0)), Some(1));
+        assert_eq!(limit(json!(500)), Some(10));
+    }
+
+    #[test]
+    fn a_changed_limit_counts_at_once() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut watch = Watch::default();
+        assert_eq!(watch.muted(1, 1, at(0)), Next::TakeBack);
+        assert_eq!(watch.muted(1, 1, at(1)), Next::GiveUp);
+        assert_eq!(watch.muted(1, 1, at(2)), Next::Nothing);
+        // A higher one goes on in the same call, with what was taken back before it counted in.
+        assert_eq!(watch.muted(1, 3, at(3)), Next::TakeBack);
+        assert_eq!(watch.muted(1, 3, at(4)), Next::TakeBack);
+        assert_eq!(watch.muted(1, 3, at(5)), Next::GiveUp);
+        assert_eq!(watch.muted(1, 2, at(6)), Next::Nothing);
+        // A lower one stops it earlier.
+        watch.new_call();
+        assert_eq!(watch.muted(1, 5, at(7)), Next::TakeBack);
+        assert_eq!(watch.muted(1, 2, at(8)), Next::GiveUp);
+        // After a refusal no limit starts it again.
+        watch.new_call();
+        watch.refused = true;
+        assert_eq!(watch.muted(1, 10, at(300)), Next::Nothing);
     }
 
     #[test]
@@ -275,28 +322,28 @@ mod tests {
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut watch = Watch::default();
         for seconds in [0, 10, 20] {
-            assert_eq!(watch.muted(1, at(seconds)), Next::TakeBack);
+            assert_eq!(watch.muted(1, 3, at(seconds)), Next::TakeBack);
         }
         // Another server has its own count.
-        assert_eq!(watch.muted(2, at(21)), Next::TakeBack);
-        assert_eq!(watch.muted(1, at(30)), Next::GiveUp);
-        assert_eq!(watch.muted(1, at(31)), Next::Nothing, "said once");
-        assert_eq!(watch.muted(1, at(300)), Next::Nothing, "the call goes on");
+        assert_eq!(watch.muted(2, 3, at(21)), Next::TakeBack);
+        assert_eq!(watch.muted(1, 3, at(30)), Next::GiveUp);
+        assert_eq!(watch.muted(1, 3, at(31)), Next::Nothing, "said once");
+        assert_eq!(watch.muted(1, 3, at(300)), Next::Nothing, "the call goes on");
         watch.new_call();
-        assert_eq!(watch.muted(1, at(301)), Next::TakeBack);
+        assert_eq!(watch.muted(1, 3, at(301)), Next::TakeBack);
 
         // Spread out, it never ends.
         let mut slow = Watch::default();
         for turn in 0..8 {
-            assert_eq!(slow.muted(1, at(turn * 21)), Next::TakeBack, "{turn}");
+            assert_eq!(slow.muted(1, 3, at(turn * 21)), Next::TakeBack, "{turn}");
         }
         // Leaving and coming back does not start the minute again.
         let mut back = Watch::default();
         for seconds in [0, 1, 2] {
-            assert_eq!(back.muted(1, at(seconds)), Next::TakeBack);
+            assert_eq!(back.muted(1, 3, at(seconds)), Next::TakeBack);
         }
         back.new_call();
-        assert_eq!(back.muted(1, at(3)), Next::GiveUp);
+        assert_eq!(back.muted(1, 3, at(3)), Next::GiveUp);
     }
 }
 
@@ -492,6 +539,33 @@ mod root_tests {
             state(root, Some(VOICE), true, false, cx);
             assert_eq!(bodies(queue), Vec::<Value>::new());
             assert!(root.app_toast.is_none());
+        });
+    }
+
+    #[test]
+    fn the_number_of_the_settings_is_used_from_the_next_mute_on() {
+        with(ALLOWED, |root, queue, cx| {
+            let limit = |times: u32| {
+                crate::plugins::update_on_this_thread(|state| {
+                    state.set_value(ID, "timesPerMinute", &json!(times));
+                });
+            };
+            let mute = |root: &mut Root, queue: &mut RequestQueue, cx: &mut Context<Root>| {
+                state(root, Some(VOICE), false, false, cx);
+                state(root, Some(VOICE), true, false, cx);
+                bodies(queue).len()
+            };
+            limit(1);
+            join(root, VOICE, false, cx);
+            assert_eq!(mute(root, queue, cx), 1);
+            assert_eq!(mute(root, queue, cx), 0);
+            assert!(root.app_toast.take().is_some());
+            limit(4);
+            for _ in 0..3 {
+                assert_eq!(mute(root, queue, cx), 1);
+            }
+            assert_eq!(mute(root, queue, cx), 0);
+            assert!(root.app_toast.is_some());
         });
     }
 

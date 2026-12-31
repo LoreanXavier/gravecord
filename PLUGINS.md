@@ -27,8 +27,8 @@ and `app/src/ui/plugin_hooks/passcode_lock.rs`, tests in both) asks for a 6 digi
 DontControlMe (`app/src/ui/plugin_hooks/dont_control_me.rs`, tests in it) has the name of a third-party Vencord plugin and
 is written for gravecord. It lifts a server mute or a server deafen somebody else gives the account in a call here, with a
 switch for each, when the account has the permission for it in that channel. Each request is sent once. Moves and
-disconnects stay, as do mutes the account asked for in this client, had before it joined or got in a Stage. The fourth
-within a minute in one server, a refusal or a rate limit ends it for the call.
+disconnects stay, as do mutes the account asked for in this client, had before it joined or got in a Stage. One more
+than the set number within a minute in one server (3, from 1 to 10), a refusal or a rate limit ends it for the call.
 
 HideUserPresence (`app/src/ui/plugin_hooks/hide_user_presence.rs`, tests in it)
 shows selected users as offline locally and hides their activities. The user and DM menus share the Hidden Users
