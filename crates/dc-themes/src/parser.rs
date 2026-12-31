@@ -14,7 +14,7 @@ use crate::layout::{
     expand_box_shorthand, guilds_overlay_top_bar, guilds_rotated_horizontal, icon_box_of_class,
     panel_of_class, parse_css_content, parse_font_weight,
 };
-use crate::old_names::Names;
+use crate::old_names;
 use cssparser::{Parser, ParserInput, Token};
 use dc_tokens::Theme;
 use serde::{Deserialize, Serialize};
@@ -310,9 +310,9 @@ struct ContainerCond {
 }
 
 #[derive(Default)]
-struct CollectState<'a> {
-    /// The class names of the theme whose sheets are being read.
-    names: Names<'a>,
+struct CollectState {
+    /// The theme whose sheets are being read is written in the class names of an older build.
+    old_names: bool,
     imports: Vec<String>,
     font_faces: Vec<FontFaceSpec>,
     var_decls: Vec<RawDecl>,
@@ -338,6 +338,12 @@ struct CollectState<'a> {
     depth: usize,
 }
 
+impl CollectState {
+    fn in_todays_names<'a>(&self, selector: &'a str) -> Cow<'a, str> {
+        if self.old_names { old_names::current(selector) } else { Cow::Borrowed(selector) }
+    }
+}
+
 /// Extracts all `@import` URLs in source order from a CSS stylesheet.
 pub fn extract_imports(css: &str) -> Vec<String> {
     let mut state = CollectState::default();
@@ -356,7 +362,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
 pub fn compile_themes(themes: &[&[&str]], base_theme: Theme) -> ResolvedTheme {
     let mut state = CollectState::default();
     for sheets in themes {
-        state.names = Names::of(sheets);
+        state.old_names = old_names::are_in(sheets);
         for css in *sheets {
             parse_sheet(css, base_theme, &mut state, false);
         }
@@ -692,7 +698,7 @@ fn parse_rule_list(
                 let bare = without_comments(written);
                 let emoji = crate::emoji::Collector::names_emoji(&bare);
                 // An emoji goes by its file, and a theme of them has megabytes of selectors.
-                let selector = if emoji { Cow::Borrowed(written) } else { state.names.current(written) };
+                let selector = if emoji { Cow::Borrowed(written) } else { state.in_todays_names(written) };
                 if emoji || crate::emoji::Collector::names_button(&without_comments(&selector)) {
                     state.matched_rules += 1;
                     let _ = parser.parse_nested_block(|nested| {
@@ -817,7 +823,7 @@ fn parse_rule_list(
                         note_wallpaper_reads(&selector, &decls, state);
                         push_panel_decls(&panels, decls, state, &mut active_container);
                         for (nested_sel, nested_decls) in nested_rules {
-                            let nested_sel = state.names.current(&nested_sel);
+                            let nested_sel = state.in_todays_names(&nested_sel);
                             if let Some(hover) = match_nested_label_pseudo(&nested_sel) {
                                 push_label_decls(
                                     &panels
@@ -857,7 +863,7 @@ fn parse_rule_list(
                             push_body_before_decls(decls, specificity, state, &mut active_container);
                         }
                         for (nested_sel, nested_decls) in nested_rules {
-                            let nested_sel = state.names.current(&nested_sel);
+                            let nested_sel = state.in_todays_names(&nested_sel);
                             let composed = compose_nested_selector(&selector, &nested_sel);
                             let sub_panels = match_panel_selectors(&composed, base_theme);
                             if !sub_panels.is_empty() {

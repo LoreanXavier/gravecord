@@ -4,7 +4,6 @@
 //! in a theme written for the pinned build, where it is a leftover that styles nothing.
 
 use std::borrow::Cow;
-use std::cell::OnceCell;
 
 /// The separator and the hash, as long in every form: `-2ZfjoI`, `__52833`, `_f75fb0`, `_z_gUBg`.
 const HASH: usize = 7;
@@ -124,54 +123,33 @@ const NAME: [bool; 256] = {
     name
 };
 
-/// The class names of one theme, given as all its sheets.
-#[derive(Default)]
-pub(crate) struct Names<'a> {
-    sheets: &'a [&'a str],
-    leftovers: OnceCell<bool>,
-}
+/// How many more names of one kind than of the other settle which build a theme is for.
+const LEAD: usize = 64;
 
-impl<'a> Names<'a> {
-    pub(crate) fn of(sheets: &'a [&'a str]) -> Self {
-        Self { sheets, leftovers: OnceCell::new() }
-    }
-
-    /// `selector` in the names of the pinned build. The sheets are counted once, at the first old name found.
-    pub(crate) fn current<'s>(&self, selector: &'s str) -> Cow<'s, str> {
-        match current(selector) {
-            Cow::Owned(_) if *self.leftovers.get_or_init(|| is_for_the_pinned_build(self.sheets)) => {
-                Cow::Borrowed(selector)
-            }
-            named => named,
+/// Whether the theme with these sheets is written in the names of an older build: it has such classes, and no fewer
+/// than ones of the pinned build.
+pub(crate) fn are_in(sheets: &[&str]) -> bool {
+    let (mut old, mut today) = (0usize, 0usize);
+    for name in sheets.iter().flat_map(|sheet| sheet.split('.').skip(1)) {
+        let end = name.bytes().position(|b| !NAME[usize::from(b)]).unwrap_or(name.len());
+        if end <= HASH || !matches!(name.as_bytes()[end - HASH], b'_' | b'-') {
+            continue;
+        }
+        let hash = &name[end - HASH..end];
+        // A word such as `-narrow` is no hash.
+        if is_word(hash) {
+            continue;
+        }
+        if is_old_hash(hash) {
+            old += 1;
+        } else {
+            today += 1;
+        }
+        if old.abs_diff(today) == LEAD {
+            break;
         }
     }
-}
-
-/// Whether more of the classes the sheets name have a hash of today's form than one of an older form.
-fn is_for_the_pinned_build(sheets: &[&str]) -> bool {
-    let (mut today, mut old) = (0usize, 0usize);
-    for sheet in sheets {
-        let bytes = sheet.as_bytes();
-        let mut start = 0;
-        for end in 0..=bytes.len() {
-            if bytes.get(end).is_some_and(|b| NAME[usize::from(*b)]) {
-                continue;
-            }
-            let from = start;
-            start = end + 1;
-            if end - from <= HASH || from == 0 || bytes[from - 1] != b'.' || !matches!(bytes[end - HASH], b'_' | b'-') {
-                continue;
-            }
-            let hash = &sheet[end - HASH..end];
-            if is_old_hash(hash) {
-                // A word such as `-narrow` is no hash.
-                old += usize::from(!is_word(hash));
-            } else {
-                today += usize::from(!is_word(hash));
-            }
-        }
-    }
-    today > old
+    old > 0 && old >= today
 }
 
 fn is_word(hash: &str) -> bool {
@@ -180,7 +158,7 @@ fn is_word(hash: &str) -> bool {
 
 /// `selector` with the old names in it, as classes or in quotes in an attribute, replaced by the ones of the pinned
 /// build.
-fn current(selector: &str) -> Cow<'_, str> {
+pub(crate) fn current(selector: &str) -> Cow<'_, str> {
     let bytes = selector.as_bytes();
     let mut out = String::new();
     let (mut copied, mut start) = (0, 0);
@@ -243,7 +221,7 @@ fn is_old_hash(hash: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{CLASSES, HASH, Names, class_of, current, is_old_hash, stem_of};
+    use super::{CLASSES, HASH, LEAD, are_in, class_of, current, is_old_hash, stem_of};
     use std::borrow::Cow;
     use std::collections::HashSet;
 
@@ -312,17 +290,19 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_for_the_pinned_build_keeps_its_old_names() {
+    fn a_theme_is_in_old_names_when_most_of_its_classes_are() {
         let old = ".chat_f75fb0 {} .bg__960e4 {} .container-2o3qEW {}";
         let today = ".chat_z_gUBg, .bg_Fd0FEH, .item__o8_Xq, .guilds_pog62O {}";
-        let read = |sheets: &[&str]| Names::of(sheets).current(".chat_f75fb0").into_owned();
-        assert_eq!(read(&[old]), ".chat_z_gUBg");
-        assert_eq!(read(&[today]), ".chat_f75fb0");
-        assert_eq!(read(&[today, old]), ".chat_f75fb0");
-        assert_eq!(read(&[old, old, today]), ".chat_z_gUBg");
+        assert!(are_in(&[old]));
+        assert!(!are_in(&[today]));
+        assert!(!are_in(&[old, today]));
+        assert!(are_in(&[today, old, old]));
+        assert!(!are_in(&["", ".chat, [class*=\"chat_\"] { color: red; }"]));
         // Words, files and values are no classes.
         let words = ".my_button, .bd_switch, .card-narrow { background: url(a_z_gUBg.png); --x: b_z_gUBg; }";
-        assert_eq!(read(&[words, words, ".chat_f75fb0 {}"]), ".chat_z_gUBg");
+        assert!(are_in(&[words, words, ".chat_f75fb0 {}"]));
+        // A clear lead settles it, wherever the rest of the sheets goes.
+        assert!(are_in(&[&".chat_f75fb0 {}".repeat(LEAD), &today.repeat(LEAD)]));
     }
 
     #[test]
