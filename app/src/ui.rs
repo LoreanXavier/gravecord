@@ -24597,6 +24597,12 @@ impl Render for Root {
                                         .flex_1()
                                         .min_w(px(0.))
                                         .h_full()
+                                        // `.chat_z_gUBg` holds the header, the messages and the member list, so a
+                                        // theme's fill for it lies behind all three. A chat card has it itself.
+                                        .when_some(
+                                            theme_chat_bg().filter(|_| theme_chat_card().is_none()),
+                                            |chat, fill| chat.bg(fill),
+                                        )
                                         .when(plugin_hooks::dragify::allow_chat_body_drop(), |chat| {
                                             plugin_hooks::dragify::attach_drop_handlers(self, chat, cx)
                                         })
@@ -27004,11 +27010,12 @@ mod tests {
 
     #[test]
     fn a_channel_row_shows_the_links_fill_over_the_rows() {
+        use gpui::rgba;
         let fills = |hover| dc_themes::RowFills { hover, ..Default::default() };
         let hovered = |link, row| {
             let surfaces =
                 dc_themes::ThemeSurfaces { channel_link: fills(link), channel_row: fills(row), ..Default::default() };
-            channel_fill(&surfaces, |fills| fills.hover, None)
+            super::channel_fill(&surfaces, |fills| fills.hover, None)
         };
         assert_eq!(hovered(None, None), None);
         assert_eq!(hovered(Some(0), Some(0x3232_3280)), Some(rgba(0x3232_3280)));
