@@ -102,6 +102,8 @@ struct CtState {
     preset_tabs: Vec<PersistedTab>,
     last_nav_ms: u64,
     last_observed_channel: Option<(Option<Id>, Id)>,
+    /// The next channel comes from the switcher of the plus button: it gets a tab of its own.
+    next_in_new_tab: bool,
     scroll_cache: HashMap<Id, f32>,
 }
 
@@ -196,6 +198,7 @@ impl CtState {
             return false;
         }
         self.last_observed_channel = Some((guild, channel));
+        let asked = std::mem::take(&mut self.next_in_new_tab);
         if self.tabs.is_empty() {
             let id = self.add(guild, channel, cfg);
             self.active_tab_id = Some(id);
@@ -218,13 +221,14 @@ impl CtState {
         let on_pinned = active.is_some_and(|index| self.tabs[index].pinned);
         // A channel with a pinned tab goes to that tab, so that no second tab shows it.
         let known = self.tabs.iter().find(|tab| {
-            tab.channel_id == channel && (tab.pinned || on_pinned || cfg.switch_to_existing_tab)
+            tab.channel_id == channel && (tab.pinned || on_pinned || asked || cfg.switch_to_existing_tab)
         });
         if let Some(id) = known.map(|tab| tab.id) {
             self.active_tab_id = Some(id);
             return true;
         }
         if cfg.one_tab_per_server
+            && !asked
             && guild.is_some()
             && let Some(tab) = self
                 .tabs
@@ -235,7 +239,7 @@ impl CtState {
             self.active_tab_id = Some(tab.id);
             return true;
         }
-        if on_pinned || (cfg.create_new_tab_if_not_exists && !rapid) {
+        if on_pinned || asked || (cfg.create_new_tab_if_not_exists && !rapid) {
             self.make_room(cfg, true);
             let id = self.add(guild, channel, cfg);
             self.active_tab_id = Some(id);
@@ -511,6 +515,13 @@ pub(in crate::ui) fn open_channel_in_new_tab(
     let switched = STATE.with(|c| c.borrow_mut().open(guild_id, channel_id, &cfg, select));
     save_to_storage(account_id);
     switched
+}
+
+/// The channel the window goes to next gets a tab of its own, or the one it has.
+pub(in crate::ui) fn next_channel_in_new_tab() {
+    if config().is_some() {
+        STATE.with(|c| c.borrow_mut().next_in_new_tab = true);
+    }
 }
 
 /// Whether the bar shows the channel, in a tab or a bookmark, and with it whether the channel has unread messages.
@@ -1414,14 +1425,9 @@ impl Root {
                 .cursor_pointer()
                 .hover(|s| s.bg(color("--background-mod-subtle")))
                 .child(icon("plus_small", 14., "--interactive-icon-default"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let (Some(acc), Some(ch)) = (acc_id, cur_ch) {
-                        open_channel_in_new_tab(acc, cur_guild, ch, true);
-                        cx.notify();
-                    } else {
-                        this.open_quick_switcher(window, cx);
-                    }
-                })),
+                .debug_selector(|| "channel-tabs-new".to_owned())
+                // As the built-in bar's own picker (module 716099): what is chosen gets a tab of its own.
+                .on_click(cx.listener(|this, _, window, cx| this.open_quick_switcher_for_new_tab(window, cx))),
         );
 
         let resize_controls = cfg.show_resize_handle.then(|| {
@@ -1832,6 +1838,27 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_picked_for_a_new_tab_leaves_the_selected_one() {
+        for change in [(|_| {}) as fn(&mut Cfg), |cfg| cfg.one_tab_per_server = true] {
+            let cfg = cfg(change);
+            let mut st = tabs(0, 2);
+            st.next_in_new_tab = true;
+            assert!(!st.follow(Some(1), 11, &cfg, 1), "the window is still where it was");
+            assert!(st.follow(Some(1), 30, &cfg, 1));
+            assert_eq!(channels(&st), [11, 12, 30]);
+            assert_eq!(active(&st), Some(30));
+            // Once: the next one goes into the selected tab again.
+            assert!(st.follow(None, 31, &cfg, 1));
+            assert_eq!(channels(&st).len(), 3);
+            // One that has a tab gets no second one.
+            st.next_in_new_tab = true;
+            assert!(st.follow(Some(1), 12, &cfg, 1));
+            assert_eq!(channels(&st).len(), 3);
+            assert_eq!(active(&st), Some(12));
+        }
+    }
+
+    #[test]
     fn the_limit_of_open_tabs_never_costs_a_pinned_one() {
         let cfg = cfg(|cfg| cfg.max_open_tabs = 2);
         let mut st = tabs(2, 2);
@@ -2228,6 +2255,38 @@ mod window_tests {
             let personal = "streamer_mode_hide_personal_information";
             crate::notifications::set_switch(personal, false, Some(ME));
             assert!(hover(cx).is_some());
+        });
+    }
+
+    #[test]
+    fn the_plus_button_opens_what_is_picked_in_a_new_tab() {
+        run(&[], |root, cx| {
+            let pick = |cx: &mut VisualTestContext, name: &str| {
+                let plus = drawn(cx, "channel-tabs-new".to_owned()).expect("the plus button");
+                press(cx, plus.center(), MouseButton::Left);
+                root.read_with(cx, |root, _| assert!(root.quick_switcher.is_some()));
+                cx.simulate_input(name);
+                cx.run_until_parked();
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                root.read_with(cx, |root, _| assert!(root.quick_switcher.is_none()));
+            };
+            pick(cx, "#second");
+            assert_eq!(tabs(), [(GENERAL, false), (SECOND, false)]);
+            assert_eq!(selected(), Some(SECOND));
+            // From the Friends page too.
+            root.update(cx, |root, cx| {
+                root.select_home(None);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            pick(cx, "#elsewhere");
+            assert_eq!(tabs(), [(GENERAL, false), (SECOND, false), (ELSEWHERE, false)]);
+            assert_eq!(selected(), Some(ELSEWHERE));
+            // The channel that already shows: nothing is left over for the next one.
+            pick(cx, "#elsewhere");
+            go(root, cx, None, DM);
+            assert_eq!(tabs(), [(GENERAL, false), (SECOND, false), (DM, false)]);
         });
     }
 

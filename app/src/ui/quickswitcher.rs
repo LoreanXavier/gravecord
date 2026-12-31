@@ -138,6 +138,8 @@ pub(crate) struct QuickSwitcher {
     selected: Option<usize>,
     seen_tutorial: bool,
     member_search_task: Option<Task<()>>,
+    /// Opened by the plus button of ChannelTabs: what is chosen gets a tab of its own.
+    for_new_tab: bool,
     /// The rows worked out last, and from what (`Root::switcher_rows`).
     rows: RefCell<Option<(RowsOf, Rc<Vec<SwitcherRow>>)>>,
 }
@@ -1787,9 +1789,21 @@ impl Root {
             selected: initial_selected,
             seen_tutorial,
             member_search_task: None,
+            for_new_tab: false,
             rows: RefCell::default(),
         });
         cx.notify();
+    }
+
+    pub(super) fn open_quick_switcher_for_new_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_quick_switcher(window, cx);
+        if let Some(switcher) = self.quick_switcher.as_mut() {
+            switcher.for_new_tab = true;
+        }
     }
 
     /// Up and Down (plus `Ctrl+P` / `Ctrl+N`) move the highlight, wrapping around and skipping `HEADER` rows;
@@ -1863,7 +1877,22 @@ impl Root {
 
         // Module `174768:286` (`QUICKSWITCHER_SWITCH_TO`): persist `seenQSTutorial` once a result is activated.
         crate::storage::set(TUTORIAL_STORAGE_KEY, serde_json::Value::Bool(true));
-        self.quick_switcher = None;
+        if self.quick_switcher.take().is_some_and(|switcher| switcher.for_new_tab) {
+            let channel = match destination {
+                Destination::User(user) => Some(self.dm_channel_of(user)),
+                Destination::Guild(guild) => {
+                    (self.guild != Some(guild)).then(|| self.guild_open_target(guild))
+                }
+                Destination::GroupDm(id) | Destination::TextChannel { id, .. } => Some(Some(id)),
+                Destination::VoiceChannel { id, .. } => {
+                    (mode == Some(QueryMode::TextChannel)).then_some(Some(id))
+                }
+                Destination::GameProfile(_) | Destination::InAppNavigation(_) => None,
+            };
+            if channel.is_some_and(|channel| channel.is_none() || channel != self.channel) {
+                super::plugin_hooks::channel_tabs::next_channel_in_new_tab();
+            }
+        }
 
         match destination {
             Destination::User(uid) => {
