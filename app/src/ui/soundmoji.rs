@@ -173,6 +173,14 @@ pub(super) fn can_render(
     sound_guild.is_some_and(own) || (everywhere && (channel_guild.is_none() || external))
 }
 
+/// The soundmoji kept decoded, for the memory report.
+pub(super) fn decoded_held() -> crate::mem_size::Size {
+    decoded()
+        .lock()
+        .map(|sounds| crate::sounds::decoded_size(sounds.values()))
+        .unwrap_or_default()
+}
+
 /// The decoded sounds, by id.
 fn decoded() -> &'static DecodedSounds {
     static DECODED: OnceLock<DecodedSounds> = OnceLock::new();

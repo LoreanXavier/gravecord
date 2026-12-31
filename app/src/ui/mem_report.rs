@@ -176,6 +176,17 @@ impl Root {
             embedded.add(1, clip.meta.thumbnail.capacity());
         }
         rows.push(row("clips.embedded_thumbnails", embedded, Accuracy::Exact));
+        let mut sounds = crate::sounds::held();
+        let soundboard = self.soundboard.decoded.lock();
+        for size in [
+            soundboard
+                .map(|held| crate::sounds::decoded_size(held.values()))
+                .unwrap_or_default(),
+            super::soundmoji::decoded_held(),
+        ] {
+            sounds.add(size.items, size.bytes);
+        }
+        rows.push(row("sounds.decoded", sounds, Accuracy::Exact));
         let (bytes, application, voice) = dc_clips::recorder().held();
         rows.push(row(
             "clips.video_in_memory",

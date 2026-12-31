@@ -2403,6 +2403,7 @@ mod root_tests {
             assert!(counts.plugins > 0 && !counts.plugins_held_off);
             let log = held.rows.iter().find(|row| row.name == "plugins.message_log").unwrap();
             assert!(log.size.items == 1 && log.size.bytes > 0);
+            assert!(held.rows.iter().any(|row| row.name == "sounds.decoded"));
         });
     }
 

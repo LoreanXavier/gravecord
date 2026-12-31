@@ -428,6 +428,30 @@ fn external_cache() -> &'static Mutex<HashMap<String, Arc<Decoded>>> {
     EXT_CACHE.get_or_init(Mutex::default)
 }
 
+/// The sounds kept decoded and the bytes of their samples.
+pub(crate) fn decoded_size<'a>(
+    sounds: impl IntoIterator<Item = &'a Arc<Decoded>>,
+) -> crate::mem_size::Size {
+    let mut size = crate::mem_size::Size::default();
+    for sound in sounds {
+        size.add(1, sound.samples.capacity() * size_of::<f32>());
+    }
+    size
+}
+
+/// The app's own sounds and the plugins' (`external_cache`) that are kept decoded.
+pub(crate) fn held() -> crate::mem_size::Size {
+    let mut size = cache()
+        .lock()
+        .map(|files| decoded_size(files.values()))
+        .unwrap_or_default();
+    if let Ok(files) = external_cache().lock() {
+        let external = decoded_size(files.values());
+        size.add(external.items, external.bytes);
+    }
+    size
+}
+
 /// Eviction generation of the external cache, and the generation at which each prefix was last evicted.
 /// Both change only while the cache lock is held.
 static EVICT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1130,6 +1154,8 @@ mod tests {
         assert!(!cached("evtest-a-bgm"));
         assert!(cache_unless_evicted("evtest-b-bgm", &decoded, before));
         assert!(cached("evtest-b-bgm"));
+        let size = super::held();
+        assert!(size.items >= 1 && size.bytes >= 4 * size_of::<f32>());
         let after = eviction_generation();
         assert!(cache_unless_evicted("evtest-a-bgm", &decoded, after));
         assert!(cached("evtest-a-bgm"));
