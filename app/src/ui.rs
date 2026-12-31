@@ -458,6 +458,7 @@ mod soundboard_echo;
 mod soundmoji;
 mod splash;
 pub(crate) mod start_cache;
+mod status_bubble;
 mod status_menu;
 mod status_ring;
 mod stream_failed;
@@ -2304,6 +2305,8 @@ pub struct Root {
     too_long: Option<String>,
     /// Small chat dialogs and chained thread requests (`chat_notices`).
     chat_extra: chat_notices::State,
+    /// The custom status bubble the pointer is on (`status_bubble`).
+    status_bubbles: RefCell<status_bubble::Pointed>,
     /// The channel the pointer rests on, before it opens (`open_intent`).
     open_intent: open_intent::OpenIntent,
     /// What the gateway brought the channels with a kept page since READY (`page_tail`).
@@ -3345,6 +3348,7 @@ impl Root {
             voice_drag: voice_drag::State::default(),
             too_long: None,
             chat_extra: chat_notices::State::default(),
+            status_bubbles: RefCell::default(),
             open_intent: open_intent::OpenIntent::default(),
             page_tails: page_tail::PageTails::default(),
             focus: cx.focus_handle(),

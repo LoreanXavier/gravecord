@@ -594,17 +594,16 @@ impl Root {
                                 cx,
                             )),
                     ),
-            )
-            .child({
-                let prompt = popout.prompt;
-                self.status_bubble(
-                    self.resolve_custom_status(user.id),
-                    prompt,
-                    &palette,
-                    Some((user.id, crate::inline::PROFILE_POPOUT)),
-                    cx,
-                )
-            });
+            );
+        // After the names, which an open bubble lies on.
+        let bubble = self.status_bubble(
+            self.resolve_custom_status(user.id),
+            popout.prompt,
+            &palette,
+            (("popout", user.id), Some(crate::inline::PROFILE_POPOUT)),
+            window,
+            cx,
+        );
         // The button on the banner is on the top layer, above the profile effect, so it is drawn after it.
         let more = div()
             .map(super::plugin_hooks::over_banner)
@@ -964,6 +963,7 @@ impl Root {
                             .child(super::scrollbar::thin_vertical_fade(popout.scroll.clone())),
                     )
                     .child(footer)
+                    .child(bubble)
                     .children(effect)
                     .child(more),
             )

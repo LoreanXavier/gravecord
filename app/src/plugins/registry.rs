@@ -4618,6 +4618,17 @@ pub(crate) const DEFS: &[Def] = &[
                 description: "Needs the Deafen Members permission in the channel.",
                 kind: Kind::Switch { default: true },
             },
+            Setting {
+                key: "timesPerMinute",
+                label: "Times Per Minute",
+                description: "How often it undoes this in one server within a minute. After that it stops for the call.",
+                kind: Kind::Number {
+                    default: 3.0,
+                    min: 1.0,
+                    max: 10.0,
+                    step: 1.0,
+                },
+            },
         ],
     },
     Def {

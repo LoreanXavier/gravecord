@@ -248,7 +248,7 @@ fn focus_detail(until: Option<u64>, now: u64) -> String {
     }
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
@@ -931,8 +931,16 @@ impl Root {
                                 cx,
                             )),
                     ),
-            )
-            .child(self.status_bubble(custom_status, popout.prompt, &palette, None, cx));
+            );
+        // After the names, which an open bubble lies on.
+        let bubble = self.status_bubble(
+            custom_status,
+            popout.prompt,
+            &palette,
+            (("status-popout", user.id), None),
+            window,
+            cx,
+        );
 
         let display_name = user.display_name().to_owned();
         let pronouns = body
@@ -1376,6 +1384,7 @@ impl Root {
                     .child(div().mt(px(12.)).child(first))
                     .child(div().mt(px(12.)).child(second)),
             )
+            .child(bubble)
             .children(effect);
 
         let card = div()
@@ -1461,135 +1470,40 @@ impl Root {
         Some(deferred(layer).with_priority(1).into_any_element())
     }
 
-    pub(super) fn custom_status_actions(
-        &self,
-        group: &'static str,
-        palette: &super::dm_profile::Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let surface = palette.token("--background-surface-highest");
-        let hover = palette.token("--background-mod-strong");
-        div()
-            .absolute()
-            .right_0()
-            .top(px(-18.))
-            .flex()
-            .rounded_full()
-            .px(px(3.))
-            .bg(surface)
-            .opacity(0.)
-            .group_hover(group, |style| style.opacity(1.))
-            .hover(|style| style.opacity(1.))
-            .children(
-                [
-                    ("edit-custom-status", "msg_edit", dc_intl::tr("Edit Status")),
-                    ("clear-custom-status", "msg_trash", dc_intl::tr("Clear Status")),
-                ]
-                .map(|(id, glyph, label)| {
-                    self.with_tip(
-                        id,
-                        super::tooltip::Tip::text(dc_intl::tr(label), super::tooltip::Side::Top),
-                        div()
-                            .id(id)
-                            .size(px(20.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(hover))
-                            .child(icon(glyph, 12., "--interactive-icon-default"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if id == "clear-custom-status" {
-                                    let patch = this.stores.set_custom_status(None, now_ms());
-                                    this.patch_settings(patch);
-                                    this.refresh_own_presence();
-                                    cx.notify();
-                                } else {
-                                    this.profile = None;
-                                    this.status_popout = None;
-                                    this.open_custom_status(window, cx);
-                                }
-                                cx.stop_propagation();
-                            })),
-                        cx,
-                    )
-                }),
-            )
-    }
-
-    /// The custom status bubble beside the avatar: the status as set, or the prompt that opens the modal.
+    /// The custom status bubble beside the avatar: the status as set, or the prompt that opens the modal. `key` names it
+    /// and `select` the profile surface whose selection takes its text.
     pub(super) fn status_bubble(
         &self,
         custom: Option<ResolvedCustomStatus>,
         prompt: &'static str,
         palette: &super::dm_profile::Palette,
-        select: Option<(dc_state::Id, u32)>,
+        (key, select): (super::status_bubble::Key, Option<u32>),
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let text_color = palette.token("--text-default");
-        let muted = palette.token("--text-muted");
-        let has_custom = custom.is_some();
-        let opens = (!has_custom).then_some(prompt);
-        let emoji_only = custom
-            .as_ref()
-            .is_some_and(|custom| custom.text.trim().is_empty());
-        let emoji_el = custom.as_ref().and_then(|custom| {
-            self.status_emoji(
-                custom.emoji_id.as_deref(),
-                custom.emoji_name.as_deref(),
-                custom.animated,
-                // `statusEmoji_rmCN9_`: 32px alone, 16px before the text.
-                if emoji_only { 32. } else { 16. },
+        const MAX_WIDTH: f32 = 181.;
+        let content = custom.map(|custom| {
+            self.status_content(
+                key,
+                custom,
+                (palette.token("--text-default").into(), MAX_WIDTH - 26.),
+                (select, false),
+                window,
                 cx,
             )
         });
-        let content = match custom {
-            Some(custom) => {
-                if emoji_only {
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .children(emoji_el)
-                        .into_any_element()
-                } else {
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_size(px(14.))
-                        .line_height(px(18.))
-                        .text_color(text_color)
-                        .children(emoji_el)
-                        // `statusText_rmCN9_`: selectable (`.inner_rmCN9_{user-select:text}`).
-                        .child(div().flex_1().min_w_0().cursor_text().child(
-                            self.profile_wrapped_text(
-                                select,
-                                crate::inline::PROFILE_STATUS,
-                                custom.text,
-                                text_color.into(),
-                                None,
-                                cx,
-                            ),
-                        ))
-                        .into_any_element()
-                }
-            }
-            None => div()
-                .px(px(12.))
-                .py(px(8.))
-                .child(super::profile::status_text(prompt, muted))
-                .into_any_element(),
+        let unfolds = content.as_ref().is_some_and(|content| content.unfolds);
+        let open = content.as_ref().is_some_and(|content| content.open);
+        let reacts = super::status_bubble::Reacts {
+            unfolds,
+            bar: content.is_some(),
         };
-        let actions = has_custom.then(|| {
-            self.custom_status_actions("own-custom-status", palette, cx)
-                .into_any_element()
-        });
+        let follows = self.status_bubble_follows(key, reacts, open, cx);
+        let actions = content
+            .as_ref()
+            .map(|content| (content.width + 26.).max(42.))
+            .and_then(|width| self.custom_status_actions(key, unfolds, width, palette, cx));
+        let muted = palette.token("--text-muted");
         self.status_bubble_shell(
             palette,
             super::full_profile::StatusBubbleShell {
@@ -1597,24 +1511,36 @@ impl Root {
                 probe_id: None,
                 left: 103.,
                 top: 96.,
-                max_width: 181.,
+                max_width: MAX_WIDTH,
                 editable: true,
                 group: "own-custom-status",
+                follows,
             },
             |inner_shell| {
-                inner_shell
-                    .id("status-bubble")
-                    .when(!has_custom, |bubble| bubble.cursor_pointer())
-                    .child(content)
-                    .when(!has_custom, |bubble| {
-                        bubble.on_click(cx.listener(move |this, _, window, cx| {
+                let bubble = inner_shell.id("status-bubble").px(px(12.)).py(px(8.));
+                match content {
+                    Some(content) => bubble
+                        .flex()
+                        .map(|d| {
+                            if content.emoji_only {
+                                d.items_center().justify_center()
+                            } else {
+                                d.flex_col()
+                            }
+                        })
+                        .children(content.parts)
+                        .into_any_element(),
+                    None => bubble
+                        .cursor_pointer()
+                        .child(super::profile::status_text(prompt, muted))
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.profile = None;
                             this.status_popout = None;
-                            this.open_custom_status_with(opens, window, cx);
+                            this.open_custom_status_with(Some(prompt), window, cx);
                             cx.stop_propagation();
                         }))
-                    })
-                    .into_any_element()
+                        .into_any_element(),
+                }
             },
             actions,
         )
@@ -2814,7 +2740,7 @@ mod status_bubble_tests {
             let text_bounds = root.read_with(cx, |root, _| {
                 root.selection
                     .borrow()
-                    .drawn_bounds(profile_block(ME, PROFILE_POPOUT, PROFILE_STATUS))
+                    .drawn_bounds(profile_block(ME, PROFILE_POPOUT, PROFILE_STATUS + 1))
                     .expect("self profile popout status text drawn")
             });
             let (quads, scale) =
