@@ -3185,6 +3185,7 @@ impl Root {
             this.each_chat(|this| this.flush_draft(cx));
             this.flush_audio_sync();
             crate::storage::flush();
+            crate::plugins::flush_files();
             let requests = this.requests.clone();
             let executor = cx.background_executor().clone();
             async move {
@@ -5022,7 +5023,7 @@ impl Root {
                     self.guild_subscriptions_resumed();
                 }
                 if name == "READY" {
-                    self.i_remember_you_sync_all();
+                    self.i_remember_you_sync_all(true);
                     self.new_plugins_manager_on_ready(cx);
                     // The account's saved theme is read again by the theme rules at the next frame.
                     self.reset_theme_sync();
@@ -10301,7 +10302,7 @@ impl Root {
         }
         if let Some(ch) = self.channel {
             self.ghosted_on_message(ch);
-            self.i_remember_you_record_channel(ch);
+            self.i_remember_you_record_channel(ch, &content);
         }
         // Built-in plugins that rewrite outgoing text (ClearURLs, TextReplace, WriteUpperCase, AtSomeone).
         let content = crate::plugins::outgoing_send(&content, self.channel);
@@ -22884,6 +22885,11 @@ impl Render for Root {
         // Not in the pinned client: MessageLogger lets go of what it kept once it is off
         // (`plugin_hooks/message_logger.rs`).
         self.message_logger_prepare();
+        // Not in the pinned client: MessageLoggerEnhanced's log opens and closes with it
+        // (`plugin_hooks/message_logger_enhanced.rs`).
+        self.message_logger_enhanced_prepare(cx);
+        // Not in the pinned client: IRememberYou's list opens and closes with it (`plugin_hooks/i_remember_you.rs`).
+        self.i_remember_you_prepare();
         // Not in the pinned client: MessagePeek drops cached DM previews once it is off
         // (`plugin_hooks/message_peek.rs`).
         self.message_peek_prepare();

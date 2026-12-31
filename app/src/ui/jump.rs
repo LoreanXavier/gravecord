@@ -319,7 +319,7 @@ impl JumpUi {
 }
 
 /// Where the list of a chat that shows a channel is: the chat (`None` for the main one), and the message at its top.
-struct Place {
+pub(super) struct Place {
     view: Option<SideKind>,
     anchor: Option<(Id, f32)>,
 }
@@ -1071,7 +1071,7 @@ impl Root {
     }
 
     /// Every chat that shows `channel`, the main one and the views beside it, with the place its list is at.
-    fn window_anchors(&mut self, channel: Id) -> Vec<Place> {
+    pub(super) fn window_anchors(&mut self, channel: Id) -> Vec<Place> {
         let mut anchors = Vec::new();
         let views = self.side_kinds().into_iter().map(Some);
         for view in std::iter::once(None).chain(views) {
@@ -1089,7 +1089,7 @@ impl Root {
     }
 
     /// `channel`'s window changed: every chat that shows it (`anchors`, from [`Self::window_anchors`]) follows.
-    fn after_window_change(&mut self, channel: Id, anchors: Vec<Place>) {
+    pub(super) fn after_window_change(&mut self, channel: Id, anchors: Vec<Place>) {
         if anchors.is_empty() {
             self.request_images();
             return;

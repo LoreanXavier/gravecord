@@ -877,10 +877,11 @@ impl Root {
         }
         self.settings_extra.report = Report::Saving;
         cx.notify();
+        let held = self.held_memory(cx);
         cx.spawn(async move |this, cx| {
             let saved = cx
                 .background_executor()
-                .spawn(async { crate::bug_report::save() })
+                .spawn(async move { crate::bug_report::save(&held) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.settings_extra.report = match saved {

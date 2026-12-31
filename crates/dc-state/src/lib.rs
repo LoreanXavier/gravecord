@@ -8951,6 +8951,22 @@ mod tests {
         assert_eq!(stores.members.revision(), revision);
     }
 
+    /// Reading a server's members with `known` shows nothing: a change of one does not count, unlike after `of`.
+    #[test]
+    fn members_read_with_known_do_not_count_as_asked_for() {
+        let mut stores = Stores::default();
+        let chunk = |name: &str| json!({"guild_id": "11", "members": [{"user": {"id": "9", "username": name}, "roles": []}]});
+        stores.dispatch("GUILD_MEMBERS_CHUNK", &chunk("ada"));
+        assert_eq!(stores.members.known(11).len(), 1);
+        assert!(stores.members.known(12).is_empty());
+        let revision = stores.members.revision();
+        stores.dispatch("GUILD_MEMBERS_CHUNK", &chunk("ada2"));
+        assert_eq!(stores.members.revision(), revision);
+        assert_eq!(stores.members.of(11)[0].user.username, "ada2");
+        stores.dispatch("GUILD_MEMBERS_CHUNK", &chunk("ada3"));
+        assert!(stores.members.revision() > revision);
+    }
+
     #[test]
     fn guild_server_tag_parsing_and_selectable_filter() {
         let mut stores = Stores::default();
