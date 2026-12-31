@@ -348,7 +348,7 @@ PORTED = {
     'OnePingPerDM': "notifications.rs: in the DMs it affects only the oldest unread message (the first after the channel's ack) plays the sound; ignored users, allowed mentions and @everyone still ping; the desktop notification is left alone; alwaysPlaySound plays the message sound for any message that notifies.",
     'VoiceDownload': "voice_message.rs: a download arrow after a voice message's volume that opens the file in the browser (the original's desktop behaviour).",
     'CallTimer': "plugin_hooks/call_timer.rs: your time under the connection panel's channel line (seconds always, code font); with `allCallTimers` everyone's time by their voice row, as the clock icon with a tooltip or, with `showWithoutHover`, as text under the name. Join times start when the app first sees someone in a channel. `showInHoverCard` puts \"In voice for <time>\" in the hover card of a voice row, by the server's `connected_at`.",
-    'MemberCount': "plugin_hooks/member_count.rs: online, total and in-voice counts with their tooltips at the top of the member list, online and total in the server tooltip, and under them the server's details from the stores (created, joined, channels, roles, Boosts, language), which the original does not have. Not ported: the original's gateway requests (`preload` of a server's online count, member list subscriptions while the list is hidden); plugin code sends nothing, so an unopened server shows '?' online until its count arrives.",
+    'MemberCount': "plugin_hooks/member_count.rs: online, total and in-voice counts with their tooltips at the top of the member list, online and total in the server tooltip, and under them the server's details from the stores (created, joined, channels, roles, Boosts, language), which the original does not have. Resting on a server that was not opened yet asks for its online count, as the original's `preload` does. Not ported: member list subscriptions while the list is hidden.",
     'AnonymiseFileNames': "uploads.rs: files are renamed as they are sent, by the original's four methods; a switch first in each upload card's bar turns it off for that file. A spoilered file stays one. Its /Spoiler command turns `spoilerMessages` (plugin_commands.rs).",
     'ReverseImageSearch': 'menu.rs: "Search Image" at the end of the link group when a picture is right-clicked; a '
                           'submenu of its seven engines and All, opened in the browser. The engine favicons (fetched '
@@ -720,7 +720,7 @@ TESTS = {
     'OnePingPerDM': '`one_ping_per_dm_lets_the_oldest_unread_ping`; no frame (a sound, not a picture)',
     'VoiceDownload': 'frames vd-on/vd-off/vd-pair; plugins-off chat (the voice message is in view)',
     'CallTimer': '`plugin_hooks::call_timer::tests` (5); frames ct-on/ct-all; plugins-off voice-profile',
-    'MemberCount': '`plugin_hooks::member_count::tests` (5); frames mc-on/mc-off; plugins-off member-list',
+    'MemberCount': '`plugin_hooks::member_count::tests` (6); frames mc-on/mc-off; plugins-off member-list',
     'AnonymiseFileNames': '`anonymised_names_follow_each_method`; frames anon-on/anon-off; plugins-off upload-card',
     'ReverseImageSearch': '`image_search_opens_each_engine_with_the_encoded_address`; frame ris-on; plugins-off image-menu',
     'BetterUploadButton': '`copy_user_urls_and_quick_mention_write_what_the_originals_write` (off); frame bub-on; '

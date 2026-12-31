@@ -828,6 +828,9 @@ impl Root {
                     this.tip = anchor.map(|anchor| {
                         Active::new(hovered.clone(), tip.clone(), anchor).in_window(window)
                     });
+                    if let Body::Guild(guild) = tip.body {
+                        this.member_count_hovered(guild, cx);
+                    }
                 } else {
                     if this
                         .tip_pending

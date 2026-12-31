@@ -8,9 +8,9 @@
 //!
 //! The counts are the stores' own: the member list's groups (everyone not in "offline") for the open channel, else the
 //! guild's online count (`GUILD_MEMBER_LIST_UPDATE`); the member count of the guild; the voice states in channels you
-//! may see. The original also asks the gateway for the online count of a server whose list was never opened
-//! (`ChannelActionCreators.preload`); plugin code sends nothing here, so such a server shows "?" as the original does
-//! until its count arrives.
+//! may see. A server not opened since the start has no online count yet: as the original does
+//! (`OnlineMemberCountStore.ensureCount`, a `CHANNEL_PRELOAD`), its tooltip asks for the member list the server would
+//! open with. The count reads "…" until it arrives, where the original has "?".
 
 use super::super::tooltip::{Body, Side, Tip};
 use super::super::{Root, color};
@@ -24,6 +24,12 @@ use gpui::{
 use serde_json::Value;
 
 const ID: &str = "MemberCount";
+
+/// An online count that has not arrived yet.
+const WAITING: &str = "…";
+
+/// How long the pointer rests on a server before its count is asked for: a sweep over the server list asks nothing.
+const REST: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The counts shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,7 +181,7 @@ impl Root {
             return None;
         }
         let counts = self.member_counts(guild, false, voice)?;
-        let online = counts.online.map_or_else(|| "?".to_owned(), number);
+        let online = counts.online.map_or_else(|| WAITING.to_owned(), number);
         let mut row = count_row();
         row = row.child(self.with_tip(
             "membercount-online",
@@ -219,6 +225,27 @@ impl Root {
         Some(row.into_any_element())
     }
 
+    /// The tooltip of `guild` opened: its online count is asked for when it is not known (`ensureCount`), with the
+    /// subscription the server's own opening would send.
+    pub(in crate::ui) fn member_count_hovered(&mut self, guild: Id, cx: &mut Context<Self>) {
+        let unknown = move |this: &Self| this.stores.member_counts.get_online_count(guild).is_none();
+        if !unknown(self) || !current().is_some_and(|places| places.tooltip) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let _ = this.update(cx, |this, _| {
+                if this.hovered_rail_guild() == Some(guild)
+                    && unknown(this)
+                    && let Some(channel) = this.last_channel_of(guild)
+                {
+                    this.subscribe_selected_channel(guild, channel);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The counts under a server's name in its tooltip (`vc-membercount-tooltip`), online and total, and its details.
     pub(in crate::ui) fn member_count_tooltip(&self, guild: Id) -> Option<AnyElement> {
         let Places {
@@ -228,7 +255,12 @@ impl Root {
             .then(|| self.member_counts(guild, true, false))
             .flatten()
             .map(|counts| {
-                let online = counts.online.map_or_else(|| "?".to_owned(), number);
+                // A server without a channel to open has no member list to ask for, and so no count.
+                let online = counts.online.map(number).or_else(|| {
+                    self.last_channel_of(guild)
+                        .is_some()
+                        .then(|| WAITING.to_owned())
+                });
                 div()
                     .mt(px(4.))
                     .ml(px(2.))
@@ -236,7 +268,7 @@ impl Root {
                     .gap(px(13.6))
                     .text_size(px(16.))
                     .line_height(px(20.))
-                    .child(part(dot(18., true), online, "--green-360"))
+                    .children(online.map(|online| part(dot(18., true), online, "--green-360")))
                     .child(part(dot(15., false), number(counts.total), "--primary-400"))
             });
         let lines = details
@@ -446,5 +478,95 @@ mod tests {
             ..Guild::default()
         };
         assert_eq!(details(&away), ["Created on Jun 19, 2016"]);
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::super::super::watched::{frame, in_a_guild, one_channel, settle};
+    use super::ID;
+    use dc_state::guild_subscriptions::DEFAULT_RANGES;
+    use gpui::{Modifiers, MouseButton, point, px};
+    use serde_json::json;
+
+    /// A server that was not opened.
+    const OTHER: u64 = 11;
+    const CHANNEL: u64 = 30;
+
+    #[test]
+    fn a_rest_on_a_server_asks_for_its_online_count_and_a_sweep_does_not() {
+        in_a_guild(one_channel(), |root, cx, _| {
+            crate::plugins::update_on_this_thread(|state| {
+                state.master = true;
+                state.set_enabled(ID, true);
+            });
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_CREATE",
+                    &json!({
+                        "id": OTHER.to_string(), "member_count": 3,
+                        "properties": {"name": "other", "owner_id": "2"},
+                        "roles": [{
+                            "id": OTHER.to_string(), "name": "@everyone",
+                            "permissions": dc_state::permissions::VIEW_CHANNEL.to_string(),
+                        }],
+                        "channels": [{"id": CHANNEL.to_string(), "type": 0, "name": "general", "position": 0}],
+                    }),
+                );
+                cx.notify();
+            });
+            settle(cx);
+            let tile = root.update(cx, |root, _| {
+                root.tip_anchors
+                    .borrow()
+                    .get(&gpui::SharedString::from(format!("guild-{OTHER}")))
+                    .copied()
+                    .expect("the server's tile")
+            });
+            let online = |cx: &mut gpui::VisualTestContext| {
+                root.update(cx, |root, _| {
+                    let counts = root.member_counts(OTHER, true, false).expect("the counts");
+                    assert_eq!(counts.total, 3);
+                    counts.online
+                })
+            };
+            let asked = |cx: &mut gpui::VisualTestContext| {
+                root.update(cx, |root, _| {
+                    root.guild_subscriptions
+                        .ranges(OTHER, CHANNEL)
+                        .map(<[_]>::to_vec)
+                })
+            };
+            let away = point(px(700.), px(400.));
+
+            cx.simulate_mouse_move(tile.center(), None::<MouseButton>, Modifiers::none());
+            root.update(cx, |root, _| {
+                assert_eq!(root.hovered_rail_guild(), Some(OTHER));
+            });
+            cx.simulate_mouse_move(away, None::<MouseButton>, Modifiers::none());
+            frame(cx, 150);
+            assert_eq!(asked(cx), None);
+
+            cx.simulate_mouse_move(tile.center(), None::<MouseButton>, Modifiers::none());
+            frame(cx, 150);
+            assert_eq!(asked(cx), Some(DEFAULT_RANGES.to_vec()));
+            assert_eq!(online(cx), None);
+
+            root.update(cx, |root, cx| {
+                root.update_now(
+                    crate::net::Update::Dispatch {
+                        name: "GUILD_MEMBER_LIST_UPDATE".to_owned(),
+                        data: json!({
+                            "guild_id": OTHER.to_string(), "id": "everyone",
+                            "member_count": 3, "online_count": 2,
+                            "groups": [{"id": "online", "count": 2}, {"id": "offline", "count": 1}],
+                            "ops": [],
+                        }),
+                    },
+                    cx,
+                );
+            });
+            assert_eq!(online(cx), Some(2));
+        });
     }
 }
