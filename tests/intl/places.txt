@@ -390,7 +390,9 @@ hidden updater/notes.rs const SKIPPED_STABLE_HEADINGS
 drawn updater.rs fn failure_in_words
 hidden updater.rs .error
 hidden bug_report.rs *
+hidden bug_report/memory.rs *
 hidden mem_report.rs *
+hidden plugins/message_logger_enhanced/log.rs *
 hidden date_words#1
 drawn ui/settings/actions.rs fn title
 drawn ui/settings/actions.rs fn parent_label
