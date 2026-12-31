@@ -249,6 +249,7 @@ impl Root {
                         .child(alert),
                 )
                 .with_priority(95)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -418,6 +419,7 @@ impl Root {
                             .child(reject_dialog),
                     )
                     .with_priority(95)
+                    .stacked()
                     .into_any_element(),
                 );
             }
@@ -541,7 +543,7 @@ impl Root {
                             cx.notify();
                         }))
                         .child(confirm_dialog),
-                )
+                ).stacked()
                 .into_any_element(),
             );
         }
@@ -823,7 +825,7 @@ impl Root {
                         cx.notify();
                     }))
                     .child(card),
-            )
+            ).stacked()
             .into_any_element(),
         )
     }

@@ -2775,7 +2775,8 @@ impl Root {
                         .child(menu_scrollbar(self.menu_scroll.clone())),
                 ),
         )
-        .with_priority(100);
+        .with_priority(100)
+        .stacked_as("message-menu");
         Some(
             div()
                 .child(self.menu_backdrop(cx))
@@ -2879,6 +2880,7 @@ impl Root {
                 .children(rows.into_iter().map(|(element, _)| element)),
         )
         .with_priority(101)
+        .stacked()
         .into_any_element()
     }
 

@@ -421,6 +421,7 @@ impl Root {
                     )),
             )
             .with_priority(4)
+            .stacked_as("file-menu-layer")
             .into_any_element(),
         )
     }
@@ -662,6 +663,7 @@ impl Root {
                     ),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }

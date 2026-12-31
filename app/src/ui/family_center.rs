@@ -1006,6 +1006,7 @@ impl Root {
                     .child(dialog),
             )
             .with_priority(94)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1669,6 +1670,7 @@ impl Root {
                     ),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1904,6 +1906,7 @@ impl Root {
                     ),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -2261,6 +2264,7 @@ impl Root {
                     ),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -2588,6 +2592,7 @@ impl Root {
                     ),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -2848,6 +2853,7 @@ impl Root {
                     ),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -3454,6 +3460,7 @@ impl Root {
                     ),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }

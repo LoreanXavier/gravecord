@@ -1799,6 +1799,7 @@ impl Root {
                     .child(close),
             )
             .with_priority(2)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -2417,6 +2418,7 @@ impl Root {
                         .child(confirm_card),
                 )
                 .with_priority(97)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -2657,6 +2659,7 @@ impl Root {
                         .child(card),
                 )
                 .with_priority(97)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -3235,6 +3238,7 @@ impl Root {
                     .child(split_card),
             )
             .with_priority(97)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -3507,6 +3511,7 @@ impl Root {
                         .child(level_confirm),
                 )
                 .with_priority(97)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -3813,6 +3818,7 @@ impl Root {
                     .child(card),
             )
             .with_priority(98)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -4182,6 +4188,7 @@ impl Root {
                     .child(card),
             )
             .with_priority(98)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -4861,6 +4868,7 @@ impl Root {
                     ),
             )
             .with_priority(98)
+            .stacked()
             .into_any_element(),
         )
     }

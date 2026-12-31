@@ -511,6 +511,7 @@ impl Root {
                     ),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -985,6 +986,7 @@ impl Root {
                     .child(body),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1133,6 +1135,7 @@ impl Root {
                         ),
                 )
                 .with_priority(3)
+                .stacked()
                 .into_any_element(),
             ),
             AgeVerifyAuxDialog::ResetConfirm { submitting } => Some(
@@ -1296,6 +1299,7 @@ impl Root {
                         ),
                 )
                 .with_priority(3)
+                .stacked()
                 .into_any_element(),
             ),
             AgeVerifyAuxDialog::RetryUpdateAgeGroup => {

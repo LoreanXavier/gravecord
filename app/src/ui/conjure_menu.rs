@@ -474,6 +474,7 @@ impl Root {
                 .child(card),
         )
         .with_priority(6)
+        .stacked()
         .into_any_element()
     }
 
@@ -855,6 +856,7 @@ impl Root {
                 .child(menu),
         )
         .with_priority(96)
+        .stacked()
         .into_any_element()
     }
 
@@ -1015,6 +1017,7 @@ impl Root {
                 ),
         )
         .with_priority(96)
+        .stacked()
         .into_any_element()
     }
 
@@ -1455,7 +1458,7 @@ impl Root {
                             ),
                     ),
             );
-        Some(deferred(layer).with_priority(96).into_any_element())
+        Some(deferred(layer).with_priority(96).stacked_as("conjure-secrets").into_any_element())
     }
 
     fn submit_conjure_secrets(&mut self, cx: &mut Context<Self>) {

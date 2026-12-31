@@ -1151,7 +1151,7 @@ impl Root {
                                     .on_click(close),
                             ),
                     ),
-            )
+            ).stacked()
             // Over the image cropper when its Boosting preview bar opened it (module 58767).
             .with_priority(if self.image_crop.crop.is_some() { 5 } else { 1 })
             .into_any_element(),

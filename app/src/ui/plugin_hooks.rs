@@ -1706,6 +1706,7 @@ pub(super) mod plugin_modal {
                 .child(card),
         )
         .with_priority(6)
+        .stacked()
         .into_any_element()
     }
 }

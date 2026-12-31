@@ -407,7 +407,7 @@ impl Root {
                                     .child(dc_intl::msg!("plugin.recent-dm-switcher.recent-dms-release-ctrl-to-switch", count_label = count_label)),
                             ),
                     ),
-            )
+            ).stacked()
             .into_any_element(),
         )
     }

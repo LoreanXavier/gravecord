@@ -875,6 +875,7 @@ impl Root {
                     .child(card),
             )
             .with_priority(1)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1550,6 +1551,7 @@ impl Root {
                     .child(dialog),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element();
         }
         let sku_id_for_link = match detail {
@@ -2006,6 +2008,7 @@ impl Root {
                 .child(dialog),
         )
         .with_priority(3)
+        .stacked()
         .into_any_element()
     }
 }
@@ -2496,6 +2499,7 @@ col.child(gpui::deferred(div()
                     ),
             )
             .with_priority(97)
+            .stacked()
             .into_any_element(),
         )
     }

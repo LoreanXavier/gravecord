@@ -641,6 +641,7 @@ impl Root {
                 ),
         )
         .with_priority(4)
+        .stacked_as("profile-menu")
         .into_any_element();
         Some(menu_layer)
     }

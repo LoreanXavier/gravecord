@@ -372,6 +372,7 @@ impl Root {
                             .child(card),
                     )
                     .with_priority(98)
+                    .stacked()
                     .into_any_element(),
                 );
             }
@@ -492,6 +493,7 @@ impl Root {
                         .child(card),
                 )
                 .with_priority(98)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -791,7 +793,7 @@ impl Root {
                         cx.notify();
                     }))
                     .child(card),
-            )
+            ).stacked()
             // Over the Checkpoint overlay (priority 15) when Send a Gift is opened from it.
             .with_priority(if self.checkpoint_2026.is_some() { 16 } else { 6 })
             .into_any_element(),

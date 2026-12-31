@@ -189,6 +189,7 @@ impl Root {
                     .child(content),
             )
             .with_priority(96)
+            .stacked()
             .into_any_element(),
         )
     }

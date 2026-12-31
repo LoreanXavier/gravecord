@@ -902,6 +902,7 @@ impl Root {
                     ),
             )
             .with_priority(7)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1099,6 +1100,7 @@ impl Root {
                         ),
                 )
                 .with_priority(7)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -1195,6 +1197,7 @@ impl Root {
                     ),
             )
             .with_priority(7)
+            .stacked()
             .into_any_element(),
         )
     }

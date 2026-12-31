@@ -1181,6 +1181,7 @@ impl Root {
                 .child(card),
         )
         .with_priority(4)
+        .stacked()
         .into_any_element()
     }
 

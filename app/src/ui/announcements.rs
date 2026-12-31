@@ -750,6 +750,7 @@ impl Root {
                     .child(div().absolute().left(px(left)).top(px(top)).child(list)),
             )
             .with_priority(2)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1204,6 +1205,7 @@ impl Root {
                     .child(panel),
             )
             .with_priority(1)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1647,6 +1649,7 @@ impl Root {
                     .child(panel),
             )
             .with_priority(1)
+            .stacked()
             .into_any_element(),
         )
     }

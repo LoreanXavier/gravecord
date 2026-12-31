@@ -3316,7 +3316,7 @@ impl Root {
                     cx.notify();
                 }))
                 .child(modal.posed(pose)),
-        )
+        ).stacked()
         // Above the profile editor and the settings, which plugins open it from.
         .with_priority(4)
         .into_any_element()

@@ -1327,6 +1327,7 @@ impl Root {
                     .children(age_verify_overlay),
             )
             .with_priority(2)
+            .stacked()
             .into_any_element(),
         )
     }

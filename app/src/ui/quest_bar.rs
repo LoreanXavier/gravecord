@@ -1636,6 +1636,7 @@ impl Root {
                     .children(menu),
             )
             .with_priority(95)
+            .stacked()
             .into_any_element(),
         )
     }

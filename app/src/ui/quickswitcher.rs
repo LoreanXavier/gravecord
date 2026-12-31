@@ -2674,6 +2674,7 @@ impl Root {
                     .child(modal),
             )
             .with_priority(1)
+            .stacked()
             .into_any_element(),
         )
     }

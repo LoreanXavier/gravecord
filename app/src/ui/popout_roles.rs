@@ -461,6 +461,7 @@ impl Root {
                     )),
             )
             .with_priority(2)
+            .stacked_as("role-picker")
             .into_any_element(),
         )
     }
@@ -589,6 +590,7 @@ impl Root {
                     .child(pills),
             )
             .with_priority(3)
+            .stacked_as("role-overflow")
             .into_any_element(),
         )
     }

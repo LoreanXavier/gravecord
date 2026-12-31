@@ -347,6 +347,7 @@ impl Root {
                     )),
             )
             .with_priority(1)
+            .stacked_as("emoji-popout")
             .into_any_element(),
         )
     }

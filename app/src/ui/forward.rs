@@ -2460,7 +2460,7 @@ impl Root {
                         this.close_forward(cx);
                     }))
                     .child(modal.posed(pose)),
-            )
+            ).stacked()
             // Above the media viewer (priority 2) and above Checkpoint (priority 15) when opened from it.
             .with_priority(priority)
             .into_any_element(),

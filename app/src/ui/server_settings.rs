@@ -1986,6 +1986,7 @@ impl Root {
                     .child(div().absolute().top_0().right_0().child(window_controls())),
             )
             .with_priority(1)
+            .stacked()
             .into_any_element(),
         )
     }

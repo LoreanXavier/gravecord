@@ -546,6 +546,7 @@ impl Root {
                     .children(unenrolled_modal),
             )
             .with_priority(95)
+            .stacked()
             .into_any_element(),
         )
     }

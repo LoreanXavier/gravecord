@@ -289,6 +289,7 @@ impl Root {
                         .child(dialog),
                 )
                 .with_priority(96)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -594,6 +595,7 @@ impl Root {
                     ),
             )
             .with_priority(96)
+            .stacked()
             .into_any_element(),
         )
     }

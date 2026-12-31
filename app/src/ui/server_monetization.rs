@@ -846,6 +846,7 @@ impl Root {
                     ),
             )
             .with_priority(96)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1366,6 +1367,7 @@ sel.child(gpui::deferred(div()
                     ),
             )
             .with_priority(96)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1812,6 +1814,7 @@ impl Root {
                     .child(card),
             )
             .with_priority(96)
+            .stacked()
             .into_any_element(),
         )
     }

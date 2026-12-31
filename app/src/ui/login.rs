@@ -3145,6 +3145,7 @@ impl Render for LoginView {
                         .child(div().posed(pose).child(dialog)),
                 )
                 .with_priority(1)
+                .stacked()
             }))
             .child(
                 div()

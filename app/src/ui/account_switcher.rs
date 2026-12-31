@@ -764,6 +764,7 @@ impl Root {
                         .child(login.clone()),
                 )
                 .with_priority(1)
+                .stacked()
                 .into_any_element(),
             );
         }

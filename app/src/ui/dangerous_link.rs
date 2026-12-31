@@ -596,6 +596,7 @@ impl Root {
                 .child(panel),
         )
         .with_priority(120)
+        .stacked()
         .into_any_element()
     }
 }

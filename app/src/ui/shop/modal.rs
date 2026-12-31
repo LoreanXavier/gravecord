@@ -376,6 +376,7 @@ impl Root {
                     .child(card),
             )
             .with_priority(96)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -571,7 +572,7 @@ impl Root {
         let Some(sku) = self.shop.modal.clone() else {
             // Mount standalone `Send a gift` / fiat checkout directly without popping the Shop product modal behind it.
             let checkout = self.shop_fiat_checkout_modal(window, cx)?;
-            return Some(deferred(checkout).with_priority(3).into_any_element());
+            return Some(deferred(checkout).with_priority(3).stacked_as("shop-fiat-checkout").into_any_element());
         };
         let product = self.shop_product(&sku);
         let width = (f32::from(window.viewport_size().width) - 48.).clamp(320., 945.);
@@ -637,6 +638,7 @@ impl Root {
                     .children(checkout),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }

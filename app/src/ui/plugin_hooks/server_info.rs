@@ -505,6 +505,7 @@ impl Root {
                     .child(dialog),
             )
             .with_priority(2)
+            .stacked()
             .into_any_element(),
         )
     }

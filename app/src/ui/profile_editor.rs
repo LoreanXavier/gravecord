@@ -1921,6 +1921,7 @@ impl Root {
                 .children(guild_upsell),
         )
         .with_priority(2)
+        .stacked()
         .into_any_element();
         Some(layer)
     }

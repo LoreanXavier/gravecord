@@ -654,6 +654,7 @@ impl Root {
                     ),
             )
             .with_priority(1)
+            .stacked()
             .into_any_element(),
         )
     }

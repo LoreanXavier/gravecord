@@ -866,6 +866,7 @@ impl Root {
                         ),
                 )
                 .with_priority(7)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -958,6 +959,7 @@ impl Root {
                         ),
                 )
                 .with_priority(7)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -985,6 +987,7 @@ impl Root {
                     .child(self.quest_promoted_card(quest, "promoted-preview", cx)),
             )
             .with_priority(6)
+            .stacked()
             .into_any_element(),
         )
     }

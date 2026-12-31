@@ -681,7 +681,7 @@ impl Root {
                     .justify_center()
                     .on_click(cx.listener(move |this, _, _, cx| this.close_mfa_step(id, cx)))
                     .child(card),
-            )
+            ).stacked()
             // Over every dialog whose button may have sent the request.
             .with_priority(122)
             .into_any_element(),

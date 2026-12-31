@@ -728,6 +728,7 @@ impl Root {
                     .child(modal_card),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }

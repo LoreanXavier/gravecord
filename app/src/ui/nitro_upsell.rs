@@ -469,6 +469,7 @@ impl Root {
                         ),
                 )
                 .with_priority(90)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -632,6 +633,7 @@ impl Root {
                         .child(card),
                 )
                 .with_priority(3)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -793,6 +795,7 @@ impl Root {
                         .child(card),
                 )
                 .with_priority(3)
+                .stacked()
                 .into_any_element(),
             );
         }
@@ -1029,6 +1032,7 @@ impl Root {
                     .child(card),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }

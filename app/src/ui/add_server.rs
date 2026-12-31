@@ -1005,6 +1005,7 @@ impl Root {
                     .child(modal.posed(pose)),
             )
             .with_priority(1)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1111,6 +1112,7 @@ impl Root {
                 .child(modal.posed(pose)),
         )
         .with_priority(1)
+        .stacked()
         .into_any_element()
     }
 
@@ -1191,6 +1193,7 @@ impl Root {
                     ),
             )
             .with_priority(96)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1726,7 +1729,7 @@ impl Root {
                             ),
                     ),
             );
-        Some(deferred(layer).with_priority(3).into_any_element())
+        Some(deferred(layer).with_priority(3).stacked_as("template-accept").into_any_element())
     }
 
     #[cfg(feature = "capture")]

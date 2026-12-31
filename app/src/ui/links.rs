@@ -700,7 +700,7 @@ impl Root {
                         cx.notify();
                     }))
                     .child(modal.posed(pose)),
-            )
+            ).stacked()
             // Above every profile, popout, settings, shop, and context-menu layer (1..=110),
             // under the system titlebar (125) and tooltips (200+).
             .with_priority(120)

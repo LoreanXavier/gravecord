@@ -10764,6 +10764,7 @@ impl Root {
                 .child(menu_body),
         )
         .with_priority(menu_priority)
+        .stacked_as("context-menu")
         .into_any_element();
         let sub = open.sub.and_then(|(act, row)| {
             if act == Act::Apps
@@ -11169,6 +11170,7 @@ impl Root {
                 .children(rows),
         )
         .with_priority(priority)
+        .stacked()
         .into_any_element()
     }
 

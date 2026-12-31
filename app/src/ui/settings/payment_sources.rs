@@ -872,6 +872,7 @@ impl Root {
                     .child(dialog),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1392,6 +1393,7 @@ impl crate::ui::Root {
                     .child(dialog),
             )
             .with_priority(4)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1888,6 +1890,7 @@ impl crate::ui::Root {
                     .child(dialog),
             )
             .with_priority(4)
+            .stacked()
             .into_any_element(),
         )
     }

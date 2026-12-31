@@ -4462,6 +4462,7 @@ impl Root {
                     .child(modal.posed(pose)),
             )
             .with_priority(1)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -5015,6 +5016,33 @@ mod select_tests {
         cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
         cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
         cx.run_until_parked();
+    }
+
+    /// A click on the button `id` of a dialog, where it was drawn: only the uppermost layer there gets it.
+    fn click_button(id: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(id).expect(id).center();
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// Remove Friend is chosen from the profile's own menu: its question stands in front of the profile, takes the
+    /// clicks, and leaves the profile open.
+    #[test]
+    fn a_question_asked_from_the_profile_stands_in_front_of_it() {
+        run_on_big_stack(|cx| {
+            let (root, _queue, cx) = open_profile(cx, "Hello there", None);
+            root.update(cx, |root, cx| {
+                root.confirm_remove_friend = Some(crate::ui::friends::RemoveFriend::Menu(USER));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click_button("remove-friend-cancel", cx);
+            root.read_with(cx, |root, _| {
+                assert!(root.confirm_remove_friend.is_none(), "the question got the click");
+                assert!(root.full_profile.is_some(), "the profile stays");
+            });
+        });
     }
 
     /// The custom status comes before the names (it sits in the header), so a drag from the name into the bio

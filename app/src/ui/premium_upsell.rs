@@ -327,6 +327,7 @@ impl Root {
             );
         deferred(layer)
             .with_priority(spec.priority)
+            .stacked_as("premium-upsell")
             .into_any_element()
     }
 
@@ -644,6 +645,7 @@ impl Root {
                     .child(dialog),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -880,7 +882,7 @@ impl Root {
                             ),
                     ),
             );
-        Some(deferred(layer).with_priority(3).into_any_element())
+        Some(deferred(layer).with_priority(3).stacked_as("nitro-required").into_any_element())
     }
 
     #[cfg(feature = "capture")]

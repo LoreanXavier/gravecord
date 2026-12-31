@@ -1894,6 +1894,7 @@ impl Root {
                     ),
             )
             .with_priority(1)
+            .stacked_as("friend-menu")
             .into_any_element(),
         )
     }

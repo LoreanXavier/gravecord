@@ -1130,6 +1130,7 @@ impl Root {
                     ),
             )
             .with_priority(2)
+            .stacked()
             .into_any_element(),
         )
     }

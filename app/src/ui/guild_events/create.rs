@@ -2008,6 +2008,7 @@ impl Root {
                     .child(div().absolute().left(bounds.left()).top(top).child(popover)),
             )
             .with_priority(2)
+            .stacked()
             .into_any_element(),
         )
     }

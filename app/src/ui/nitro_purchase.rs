@@ -1834,7 +1834,7 @@ impl Root {
                 .justify_center()
                 .on_click(scrim_close)
                 .child(modal.posed(pose)),
-        )
+        ).stacked()
         // Over the Checkpoint overlay (priority 15) when opened from it, as the official modal stack opens it there.
         .with_priority(if self.checkpoint_2026.is_some() { 16 } else { 5 })
         .into_any_element()

@@ -1322,7 +1322,7 @@ impl Root {
                                     })),
                             ),
                     ),
-            )
+            ).stacked()
             .into_any_element(),
         )
     }

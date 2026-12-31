@@ -602,6 +602,7 @@ impl Root {
                     .child(shell),
             )
             .with_priority(1)
+            .stacked()
             .into_any_element(),
         )
     }
@@ -1080,6 +1081,7 @@ impl Root {
                     ),
             )
             .with_priority(3)
+            .stacked()
             .into_any_element(),
         )
     }

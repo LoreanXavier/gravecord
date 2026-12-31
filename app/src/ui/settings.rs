@@ -3448,7 +3448,8 @@ impl Root {
                 .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)))
                 .child(modal),
         )
-        .with_priority(1);
+        .with_priority(1)
+        .stacked();
         // The window's own buttons and the drag area above the scrim are the app's fixed system bar
         // (`Root::system_bar`), drawn over every dialog, so the copy of the dialog that plays its exit does not
         // carry them.

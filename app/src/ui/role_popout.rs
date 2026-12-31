@@ -400,6 +400,7 @@ impl Root {
                     )),
             )
             .with_priority(4)
+            .stacked_as("role-popout")
             .into_any_element(),
         )
     }
