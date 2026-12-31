@@ -122,14 +122,15 @@ impl Root {
         });
     }
 
-    /// Snapshots DM recipients and guild owners/members into the local IRememberYou backup.
-    pub(in crate::ui) fn i_remember_you_sync_all(&self) {
+    /// Snapshots DM recipients and guild owners/members into the local IRememberYou backup. `whole`: they come from
+    /// the session, so those the list may let go are known.
+    pub(in crate::ui) fn i_remember_you_sync_all(&self, whole: bool) {
         if !on() {
             return;
         }
         let mut batch = Batch {
             at_ms: chrono::Utc::now().timestamp_millis(),
-            whole: true,
+            whole,
             ..Batch::default()
         };
         let direct: Arc<str> = DIRECT.into();
@@ -143,6 +144,11 @@ impl Root {
             self.i_remember_you_see_guild(&mut batch, guild, SYNC_MEMBERS);
         }
         with_store(|store| store.see(batch));
+    }
+
+    /// Sync Now. What the start cache shows before the session is there may miss a new friend, so nobody is let go then.
+    fn i_remember_you_sync_now(&self) {
+        self.i_remember_you_sync_all(!self.hydrated_from_cache);
     }
 
     /// The original's `onMessagePreSend`: who is answered and who is mentioned; here also the DM partner, or the
@@ -181,7 +187,7 @@ impl Root {
         if on() {
             let started = self.stores.current_user.is_some() && !self.hydrated_from_cache;
             if !holds && started {
-                self.i_remember_you_sync_all();
+                self.i_remember_you_sync_all(true);
             }
         } else if holds {
             KEPT.with_borrow_mut(|kept| {
@@ -290,7 +296,7 @@ impl Root {
                                 super::action_chip("iry-sync", dc_intl::tr("Sync Now"), true, false).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         if on() {
-                                            this.i_remember_you_sync_all();
+                                            this.i_remember_you_sync_now();
                                             this.i_remember_you_after(
                                                 dc_intl::tr("Updated contact backup."),
                                                 cx,
@@ -446,6 +452,7 @@ mod tests {
 mod root_tests {
     use super::super::test_root;
     use super::*;
+    use crate::plugins::i_remember_you::MEMBER_LIMIT;
 
     const DM: Id = 30;
 
@@ -487,6 +494,35 @@ mod root_tests {
             root.i_remember_you_prepare();
             assert_eq!(i_remember_you_counts(), Counts::default());
             assert!(KEPT.with_borrow(|kept| kept.store.is_none()));
+        });
+    }
+
+    /// Sync Now over what the start cache shows adds people and lets nobody go; in the session the list keeps to its
+    /// limit.
+    #[test]
+    fn sync_now_lets_nobody_go_before_the_session_is_there() {
+        test_root::run(ID, |root, _| {
+            let place: Arc<str> = "Guild".into();
+            let people = (1_000..1_000 + MEMBER_LIMIT as Id + 5).map(|id| Seen {
+                id,
+                username: "old".to_owned(),
+                tag: String::new(),
+                avatar: String::new(),
+                place: place.clone(),
+            });
+            let old = Batch { at_ms: 1, people: people.collect(), ..Batch::default() };
+            with_store(|store| store.see(old));
+            let count = || {
+                reached();
+                i_remember_you_counts().users
+            };
+            root.hydrated_from_cache = true;
+            root.i_remember_you_sync_now();
+            let before = count();
+            assert!(before > MEMBER_LIMIT + 5);
+            root.hydrated_from_cache = false;
+            root.i_remember_you_sync_now();
+            assert!(count() < before);
         });
     }
 

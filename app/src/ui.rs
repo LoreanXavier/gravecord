@@ -5019,7 +5019,7 @@ impl Root {
                     self.guild_subscriptions_resumed();
                 }
                 if name == "READY" {
-                    self.i_remember_you_sync_all();
+                    self.i_remember_you_sync_all(true);
                     self.new_plugins_manager_on_ready(cx);
                     // The account's saved theme is read again by the theme rules at the next frame.
                     self.reset_theme_sync();
