@@ -955,6 +955,7 @@ plugin.idle-settings-15 = l'original s'abonne pour cela aux événements de chaq
 plugin.idle-settings-16 = les listes de donateurs et contributeurs de mods de sources externes ne sont pas incluses ; seuls les badges de profil et Nitro de Discord s'affichent dans le chat
 plugin.idle-settings-17 = ce client ne dessine aucun dégradé animé sur les onglets de quêtes
 plugin.idle-settings-18 = l'original le bascule pour reconstruire ses noms, et l'application les reconstruit à chaque changement de paramètre
+plugin.idle-settings-19 = un onglet s'ouvre toujours là où tu l'as laissé
 plugin.more-user-tag-options-1 = Webhook : messages envoyés par des webhooks
 plugin.more-user-tag-options-2 = Propriétaire : possède le serveur
 plugin.more-user-tag-options-3 = Admin : a la permission d'administrateur

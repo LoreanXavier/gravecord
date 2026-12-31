@@ -1237,6 +1237,7 @@ plugin.idle-settings-15 = aslı bunun için her sunucunun olaylarına abone oluy
 plugin.idle-settings-16 = dış kaynaklardaki mod bağışçısı ve katkıcı listeleri uygulamada yok; sohbette yalnızca Discord profil ve Nitro rozetleri gösteriliyor
 plugin.idle-settings-17 = bu istemcide Görev sekmelerinde hareketli renk geçişi çizilmiyor
 plugin.idle-settings-18 = aslı bunu adların yeniden oluşturulması için kullanıyor, uygulama ise onları her ayar değişikliğinde kendisi yeniden oluşturuyor
+plugin.idle-settings-19 = bir sekme her zaman bırakıldığı yerde açılır
 plugin.more-user-tag-options-1 = Webhook: webhook'ların gönderdiği mesajlar
 plugin.more-user-tag-options-2 = Sahip: sunucunun sahibi
 plugin.more-user-tag-options-3 = Yönetici: yönetici iznine sahip

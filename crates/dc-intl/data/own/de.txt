@@ -955,6 +955,7 @@ plugin.idle-settings-15 = das Original abonniert dafür die Ereignisse jedes Ser
 plugin.idle-settings-16 = Spender- und Mitwirkendenlisten von Mods aus externen Quellen sind nicht enthalten; im Chat erscheinen nur Profilabzeichen und Nitro-Abzeichen von Discord
 plugin.idle-settings-17 = dieser Client zeichnet auf Quest-Tabs keinen animierten Farbverlauf
 plugin.idle-settings-18 = das Original schaltet das um, damit seine Namen neu aufgebaut werden, und die App baut sie bei jeder Änderung einer Einstellung neu auf
+plugin.idle-settings-19 = ein Tab öffnet sich immer an der Stelle, an der du ihn verlassen hast
 plugin.more-user-tag-options-1 = Webhook: Nachrichten von Webhooks
 plugin.more-user-tag-options-2 = Eigentümer: Besitzt den Server
 plugin.more-user-tag-options-3 = Admin: Hat die Administrator-Berechtigung

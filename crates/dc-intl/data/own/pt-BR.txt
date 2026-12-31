@@ -955,6 +955,7 @@ plugin.idle-settings-15 = o original assina os eventos de cada servidor para iss
 plugin.idle-settings-16 = as listas de doadores e colaboradores de mods de fontes externas não estão incluídas; no chat só aparecem as insígnias de perfil e de Nitro do Discord
 plugin.idle-settings-17 = este cliente não desenha degradê animado nas abas de missões
 plugin.idle-settings-18 = o original alterna isso para montar os nomes de novo, e o aplicativo já os monta de novo a cada mudança de configuração
+plugin.idle-settings-19 = uma aba sempre abre onde você parou
 plugin.more-user-tag-options-1 = Webhook: mensagens enviadas por webhooks
 plugin.more-user-tag-options-2 = Dono: é o dono do servidor
 plugin.more-user-tag-options-3 = Admin: tem a permissão de administrador

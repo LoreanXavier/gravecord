@@ -956,6 +956,7 @@ plugin.idle-settings-15 = el original se suscribe para ello a los eventos de cad
 plugin.idle-settings-16 = no se incluyen las listas de donantes y colaboradores de mods de fuentes externas; en el chat solo aparecen las insignias de perfil y de Nitro de Discord
 plugin.idle-settings-17 = este cliente no dibuja ningún degradado animado en las pestañas de misiones
 plugin.idle-settings-18 = el original lo cambia para reconstruir sus nombres, y la aplicación los reconstruye con cada cambio de ajuste
+plugin.idle-settings-19 = una pestaña siempre se abre donde la dejaste
 plugin.more-user-tag-options-1 = Webhook: mensajes enviados por webhooks
 plugin.more-user-tag-options-2 = Propietario: dueño del servidor
 plugin.more-user-tag-options-3 = Admin: tiene el permiso de administrador

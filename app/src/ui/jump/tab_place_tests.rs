@@ -14,7 +14,8 @@ fn message(id: Id) -> Value {
     json!({
         "id": id.to_string(), "channel_id": DM.to_string(),
         "author": {"id": "14", "username": "other"},
-        "timestamp": "2026-11-01T12:00:00Z", "type": 0, "content": "A row of history"
+        "timestamp": "2026-11-01T12:00:00Z", "type": 0,
+        "content": "A row of history\nof five lines\nso that a page\nis much taller\nthan the window"
     })
 }
 
@@ -26,6 +27,8 @@ fn page(newest: Id) -> Value {
 /// The DM in the open tab with a page loaded, and the server's channel in a tab behind it.
 fn two_tabs(root: &Entity<Root>, cx: &mut VisualTestContext) {
     root.update(cx, |root, cx| {
+        root.ready = true;
+        root.set_desktop_tabs_enabled(true, cx);
         root.stores.load_messages(DM, &page(NEWEST));
         root.stores.read_states.ack_local(DM, NEWEST, false);
         root.notification_focused = true;

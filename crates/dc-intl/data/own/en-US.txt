@@ -956,6 +956,7 @@ plugin.idle-settings-15 = the original subscribes to every server's events for i
 plugin.idle-settings-16 = mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat
 plugin.idle-settings-17 = no animated gradient is drawn on Quests tabs in this client
 plugin.idle-settings-18 = the original flips it to have its names built again, and the app builds them again on every change of a setting
+plugin.idle-settings-19 = a tab always opens at the place it was left at
 plugin.more-user-tag-options-1 = Webhook — Messages sent by webhooks
 plugin.more-user-tag-options-2 = Owner — Owns the server
 plugin.more-user-tag-options-3 = Admin — Has the administrator permission
