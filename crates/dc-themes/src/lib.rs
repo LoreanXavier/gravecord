@@ -32,5 +32,5 @@ pub use loader::{LoaderArt, LoaderFont, LoaderShine, ThemeLoader};
 pub use meta::{ThemeMeta, parse_meta};
 pub use parser::{
     FontFaceSpec, GradientSpec, LetterSpacing, ResolvedTheme, ThemeBackground, ThemeDiagnostics, UnderColourTheme,
-    compile_stylesheets, extract_css_url, extract_imports, parse_linear_gradient,
+    compile_stylesheets, compile_themes, extract_css_url, extract_imports, parse_linear_gradient,
 };

@@ -14,7 +14,7 @@ use crate::layout::{
     expand_box_shorthand, guilds_overlay_top_bar, guilds_rotated_horizontal, icon_box_of_class,
     panel_of_class, parse_css_content, parse_font_weight,
 };
-use crate::old_names;
+use crate::old_names::Names;
 use cssparser::{Parser, ParserInput, Token};
 use dc_tokens::Theme;
 use serde::{Deserialize, Serialize};
@@ -310,7 +310,9 @@ struct ContainerCond {
 }
 
 #[derive(Default)]
-struct CollectState {
+struct CollectState<'a> {
+    /// The class names of the theme whose sheets are being read.
+    names: Names<'a>,
     imports: Vec<String>,
     font_faces: Vec<FontFaceSpec>,
     var_decls: Vec<RawDecl>,
@@ -346,9 +348,18 @@ pub fn extract_imports(css: &str) -> Vec<String> {
 /// Compiles one or more CSS stylesheets (in cascade order: imported base first, then theme, then QuickCSS)
 /// against `base_theme` (`Dark`, `Light`, `Darker`, `Midnight`).
 pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme {
+    compile_themes(&[sources], base_theme)
+}
+
+/// [`compile_stylesheets`] for several themes in cascade order, each with all its sheets. Which build's class names a
+/// theme is written in is told from its own sheets.
+pub fn compile_themes(themes: &[&[&str]], base_theme: Theme) -> ResolvedTheme {
     let mut state = CollectState::default();
-    for css in sources {
-        parse_sheet(css, base_theme, &mut state, false);
+    for sheets in themes {
+        state.names = Names::of(sheets);
+        for css in *sheets {
+            parse_sheet(css, base_theme, &mut state, false);
+        }
     }
 
     // Pass 1: resolve unconditional custom properties (`--*`) so `@container style(--colors: on)` can be tested.
@@ -681,7 +692,7 @@ fn parse_rule_list(
                 let bare = without_comments(written);
                 let emoji = crate::emoji::Collector::names_emoji(&bare);
                 // An emoji goes by its file, and a theme of them has megabytes of selectors.
-                let selector = if emoji { Cow::Borrowed(written) } else { old_names::current(written) };
+                let selector = if emoji { Cow::Borrowed(written) } else { state.names.current(written) };
                 if emoji || crate::emoji::Collector::names_button(&without_comments(&selector)) {
                     state.matched_rules += 1;
                     let _ = parser.parse_nested_block(|nested| {
@@ -806,6 +817,7 @@ fn parse_rule_list(
                         note_wallpaper_reads(&selector, &decls, state);
                         push_panel_decls(&panels, decls, state, &mut active_container);
                         for (nested_sel, nested_decls) in nested_rules {
+                            let nested_sel = state.names.current(&nested_sel);
                             if let Some(hover) = match_nested_label_pseudo(&nested_sel) {
                                 push_label_decls(
                                     &panels
@@ -845,6 +857,7 @@ fn parse_rule_list(
                             push_body_before_decls(decls, specificity, state, &mut active_container);
                         }
                         for (nested_sel, nested_decls) in nested_rules {
+                            let nested_sel = state.names.current(&nested_sel);
                             let composed = compose_nested_selector(&selector, &nested_sel);
                             let sub_panels = match_panel_selectors(&composed, base_theme);
                             if !sub_panels.is_empty() {
@@ -1174,7 +1187,7 @@ fn parse_declaration_block_inner(
                     }
                 }
                 if hit_block {
-                    let sel = old_names::current(parser.slice(start..sel_end).trim()).into_owned();
+                    let sel = parser.slice(start..sel_end).trim().to_owned();
                     let _ = parser.parse_nested_block(|nested| {
                         let decls = parse_declaration_block(nested);
                         if !decls.is_empty() {
@@ -3530,7 +3543,7 @@ const WALLPAPER_VARS: [&str; 5] = [
 ];
 
 /// Whether `selector` names a class in a hash format the pinned build no longer uses (`base__01234`,
-/// `card-2cd8Mz`) that `old_names` knows no class for: what the rule styles is not known.
+/// `card-2cd8Mz`) that `old_names` left as it is: what the rule styles is not known.
 fn names_a_retired_class(selector: &str) -> bool {
     selector.split('.').skip(1).any(|rest| {
         let class: &str = rest
@@ -5169,6 +5182,19 @@ body {
         assert_eq!(shown(read), url);
         assert!(!super::names_a_retired_class(".theme-darker .visual-refresh .bg_Fd0FEH .app_QbT-Jy"));
         assert!(super::names_a_retired_class("body .base__01234::before"));
+    }
+
+    #[test]
+    fn old_names_count_by_theme() {
+        let old = ".chat_f75fb0 { background-color: #102030; & .form_f75fb0 { background-color: #203040; } }";
+        let today = ".guilds_pog62O, .sidebar_pog62O, .panels_pog62O { background-color: #304050; }";
+        let chat = |themes: &[&[&str]]| super::compile_themes(themes, Theme::Darker).surfaces.chat_bg;
+        assert_eq!(chat(&[&[old]]), Some(0x1020_30ff));
+        // In a theme of today the rule is a leftover, whichever of its sheets has it.
+        assert_eq!(chat(&[&[today, old]]), None);
+        // Another theme beside it does not matter.
+        assert_eq!(chat(&[&[today], &[old]]), Some(0x1020_30ff));
+        assert_eq!(chat(&[&[old], &[today, today]]), Some(0x1020_30ff));
     }
 
     #[test]
