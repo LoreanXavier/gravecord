@@ -13,7 +13,7 @@ use dc_state::Id;
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
@@ -563,7 +563,7 @@ impl Shared {
         };
         let read = read_file(path).and_then(|reading| {
             if self.write && reading.is_damaged() {
-                keep_copy(path)?;
+                crate::storage::keep_broken_copy(path)?;
             }
             Ok(reading)
         });
@@ -649,14 +649,8 @@ impl Shared {
     }
 }
 
-/// Writes the records beside `path` and renames the file over it.
 fn write_file(path: &Path, records: &[(Id, Held)]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    let written = (|| {
-        let mut out = BufWriter::with_capacity(1 << 18, std::fs::File::create(&temporary)?);
+    crate::storage::replace_file(path, |out| {
         out.write_all(b"{\"messages\": [")?;
         for (index, (id, held)) in records.iter().enumerate() {
             write!(
@@ -668,25 +662,8 @@ fn write_file(path: &Path, records: &[(Id, Held)]) -> io::Result<()> {
                 held.text
             )?;
         }
-        out.write_all(b"\n]}\n")?;
-        let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
-        file.sync_all()?;
-        drop(file);
-        crate::storage::retry(|| std::fs::rename(&temporary, path))
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    written
-}
-
-/// Copies a damaged file beside itself.
-fn keep_copy(path: &Path) -> io::Result<()> {
-    let at = chrono::Utc::now().format("%Y%m%d-%H%M%S%3f");
-    let copy = path.with_extension(format!("broken-{at}.json"));
-    std::fs::copy(path, &copy)?;
-    tracing::warn!("the message log was damaged; a copy of the file as it was is beside it");
-    Ok(())
+        out.write_all(b"\n]}\n")
+    })
 }
 
 /// What a log file held.
