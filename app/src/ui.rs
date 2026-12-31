@@ -11947,7 +11947,16 @@ impl Root {
                                 .text_size(px(11.))
                                 .line_height(px(13.))
                                 .text_color(color("--interactive-text-default"))
-                                .child(status_label(self.live_status())),
+                                .child({
+                                    let status = status_label(self.live_status()).into_any_element();
+                                    // Not in the pinned client: Declutter's `usernameWithStatus`.
+                                    if plugin_hooks::declutter::shows_username_with_status() {
+                                        plugin_hooks::declutter::username_with_status(&user, status)
+                                            .into_any_element()
+                                    } else {
+                                        status
+                                    }
+                                }),
                         )
                     }),
             )
@@ -14441,80 +14450,92 @@ impl Root {
                             )),
                     )
                     .child({
-                        // `renderStatus` of module 993382: every status line is a `hoverRoll_Dq3ch1` whose hover text is
-                        // the username (`userTag`), forced while the avatar wrapper is hovered. The resting line leaves
-                        // up (opacity 0, translate 0 -107%) as the username comes up from below, `all .22s ease`.
-                        let roll = if plugin_hooks::declutter::always_shows_username() {
-                            1.
+                        // `activityStatus` (module 342312): running activities lead with `+N` counting the call
+                        // alongside extra activities; `In a call` / `In voice` / `In a stage` shows when no
+                        // higher-priority activity leads.
+                        let own_voice = in_voice.then_some(if dm_call {
+                            presence::VoiceStatus::Call
+                        } else if stage_call {
+                            presence::VoiceStatus::Stage
                         } else {
-                            motion::value(
-                                motion::key("panel-who-roll-value"),
-                                if account_hovered { 1. } else { 0. },
-                                motion::css(220., motion::Ease::Ease),
+                            presence::VoiceStatus::Voice
+                        });
+                        let sharing = in_voice && self.own_stream().is_some();
+                        let status = self
+                            .account_presence_line(
+                                &user,
+                                own_voice,
+                                sharing,
+                                13.,
+                                "--interactive-text-default",
                             )
-                        };
-                        div()
-                            .relative()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .mt(px(2.))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .w_full()
-                                    .top(px(13. * 1.07 * (1. - roll)))
-                                    .opacity(roll)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.))
-                                    .line_height(px(13.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color(if account_hovered {
-                                        "--interactive-text-hover"
-                                    } else {
-                                        "--interactive-text-default"
-                                    }))
-                                    .child(user.username.clone()),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .top(px(-13. * 1.07 * roll))
-                                    .opacity(1. - roll)
-                                    .min_w_0()
-                                    // `default_Dq3ch1`: one line cut with an ellipsis.
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .line_height(px(13.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color("--interactive-text-default"))
-                                    // `activityStatus` (module 342312): running activities lead with `+N`
-                                    // counting the call alongside extra activities; `In a call` / `In voice` /
-                                    // `In a stage` shows when no higher-priority activity leads.
-                                    .child({
-                                        let own_voice = in_voice.then_some(if dm_call {
-                                            presence::VoiceStatus::Call
-                                        } else if stage_call {
-                                            presence::VoiceStatus::Stage
+                            .unwrap_or_else(|| status_label(self.live_status()).into_any_element());
+                        // Not in the pinned client: Declutter's `usernameWithStatus` shows both and never rolls
+                        // (`plugin_hooks/declutter.rs`).
+                        if plugin_hooks::declutter::shows_username_with_status() {
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .mt(px(2.))
+                                .text_size(px(12.))
+                                .line_height(px(13.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--interactive-text-default"))
+                                .child(plugin_hooks::declutter::username_with_status(&user, status))
+                        } else {
+                            // `renderStatus` of module 993382: every status line is a `hoverRoll_Dq3ch1` whose hover
+                            // text is the username (`userTag`), forced while the avatar wrapper is hovered. The
+                            // resting line leaves up (opacity 0, translate 0 -107%) as the username comes up from
+                            // below, `all .22s ease`.
+                            let roll = if plugin_hooks::declutter::always_shows_username() {
+                                1.
+                            } else {
+                                motion::value(
+                                    motion::key("panel-who-roll-value"),
+                                    if account_hovered { 1. } else { 0. },
+                                    motion::css(220., motion::Ease::Ease),
+                                )
+                            };
+                            div()
+                                .relative()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .mt(px(2.))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .w_full()
+                                        .top(px(13. * 1.07 * (1. - roll)))
+                                        .opacity(roll)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(px(12.))
+                                        .line_height(px(13.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color(if account_hovered {
+                                            "--interactive-text-hover"
                                         } else {
-                                            presence::VoiceStatus::Voice
-                                        });
-                                        let sharing = in_voice && self.own_stream().is_some();
-                                        match self.account_presence_line(
-                                            &user,
-                                            own_voice,
-                                            sharing,
-                                            13.,
-                                            "--interactive-text-default",
-                                        ) {
-                                            Some(line) => line,
-                                            None => status_label(self.live_status())
-                                                .into_any_element(),
-                                        }
-                                    }),
-                            )
+                                            "--interactive-text-default"
+                                        }))
+                                        .child(user.username.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .top(px(-13. * 1.07 * roll))
+                                        .opacity(1. - roll)
+                                        .min_w_0()
+                                        // `default_Dq3ch1`: one line cut with an ellipsis.
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .line_height(px(13.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--interactive-text-default"))
+                                        .child(status),
+                                )
+                        }
                     }),
             )
             .children(random_voice_btn)

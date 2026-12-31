@@ -380,7 +380,7 @@ PORTED = {
     'ClientSideBlock': 'plugin_hooks/client_side_block.rs + ui.rs + voice.rs + context_menu.rs: hides messages, replies (`blockedReplyDisplay`), member list rows and empty roles (`hideEmptyRoles`), and voice channels/participants (`hideVc`) for `usersToBlock` and optionally Discord-blocked users (`hideBlockedUsers`), respecting `guildBlackList`/`guildWhiteList` with a Block/Unblock Locally context menu toggle.',
     'CommandPalette': 'plugins/command_palette.rs + plugin_hooks/command_palette.rs + ui.rs: configurable hotkey palette (`hotkey`, `closeAfterExecute`) searching navigation, settings pages, plugin toggles, status/audio actions, and pinned/recent commands.',
     'ContentWarning': 'plugins/content_warning.rs + plugin_hooks/content_warning.rs + ui.rs: blurs message content matching `flagged` trigger words until hovered or clicked (`onClick`).',
-    'Declutter': 'plugin_hooks/declutter.rs + ui.rs + home.rs + status_menu.rs + picker.rs + tooltip.rs + settings.rs + member_avatars.rs + nameplates.rs + profile_effects.rs + profile_frames.rs + server_boost.rs: hides avatar decorations, nameplates, profile effects/frames, clan tags, styled member names, Shop/Quests/Library/Family Center rows, server boost banners, Billing settings, composer gift button, unavailable emojis, audio menus, tooltips, badges, orbs, and invisible warnings.',
+    'Declutter': 'plugin_hooks/declutter.rs + ui.rs + home.rs + status_menu.rs + picker.rs + tooltip.rs + settings.rs + member_avatars.rs + nameplates.rs + profile_effects.rs + profile_frames.rs + server_boost.rs: hides avatar decorations, nameplates, profile effects/frames, clan tags, styled member names, Shop/Quests/Library/Family Center rows, server boost banners, Billing settings, composer gift button, unavailable emojis, audio menus, tooltips, badges, orbs, and invisible warnings. gravecord\'s own `usernameWithStatus` keeps the username and the status together in the account panel.',
     'DraftNavigator': 'plugin_hooks/draft_navigator.rs + ui.rs: composer button and searchable dialog listing unsent channel and DM drafts (`DraftStore`) with 500-char previews and one-click navigation.',
     'CustomTimestamps': 'plugins/custom_timestamps.rs + plugin_hooks/custom_timestamps.rs + ui.rs: formats cozy, compact, and tooltip timestamps with Moment.js tokens, `[calendar]`, and `[relative]` templates (`plugin-custom-timestamps`), with live preview and reset controls in the plugin card.',
     'CustomStatusTimeouts': 'plugins/custom_status_timeouts.rs + plugin_hooks/custom_status_timeouts.rs + status_menu.rs: adds configurable seconds/minutes/hours/days/weeks/months timeout presets and `showForeverOnTop` ordering to the status duration menu and custom status clear-after dropdown.',
@@ -1168,6 +1168,9 @@ SKIPPED_SETTINGS = {
 
 # Settings of ported plugins that the original does not have.
 OWN_SETTINGS = {
+    'Declutter': {
+        'usernameWithStatus': "gravecord's own: the username and the status together in the account panel, off by default.",
+    },
     'MemberCount': {
         'serverDetails': "gravecord's own: the server's details in its tooltip, on by default.",
     },
