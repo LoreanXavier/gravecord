@@ -7147,6 +7147,7 @@ impl Root {
         }
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         self.better_backreading_save_current();
+        self.note_reading_place();
         if !same_channel {
             // `EditMessageStore` (module 580745) keeps an unfinished edit per channel; only its list closes.
             self.clear_autocomplete_state();

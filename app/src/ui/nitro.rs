@@ -1066,6 +1066,7 @@ impl Root {
         );
         self.favorites_view = false;
         self.discover.open = false;
+        self.note_reading_place();
         self.guild = None;
         self.channel = None;
         self.nitro_open = true;

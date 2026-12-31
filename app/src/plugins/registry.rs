@@ -938,6 +938,11 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
     ),
     (
         "ChannelTabs",
+        "renderAllTabs",
+        "a tab always opens at the place it was left at",
+    ),
+    (
+        "ChannelTabs",
         "animationQuestsActive",
         "no animated gradient is drawn on Quests tabs in this client",
     ),

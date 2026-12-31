@@ -448,6 +448,7 @@ impl Root {
     pub(super) fn set_shop_open(&mut self, cx: &mut Context<Self>) {
         self.favorites_view = false;
         self.shop.open = true;
+        self.note_reading_place();
         self.guild = None;
         self.channel = None;
         self.nitro_open = false;

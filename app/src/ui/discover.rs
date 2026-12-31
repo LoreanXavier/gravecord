@@ -168,6 +168,7 @@ impl Root {
     /// The part of `open_discover` that history replays also run.
     pub(super) fn set_discover_place(&mut self, place: Place, cx: &mut Context<Self>) {
         self.favorites_view = false;
+        self.note_reading_place();
         self.guild = None;
         self.channel = None;
         self.nitro_open = false;

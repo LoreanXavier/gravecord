@@ -18,7 +18,6 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,7 +36,6 @@ pub(in crate::ui) struct Cfg {
     pub wider_tabs_and_bookmarks: bool,
     pub tab_width_scale: f32,
     pub tab_height_scale: f32,
-    pub render_all_tabs: bool,
     pub switch_to_existing_tab: bool,
     pub create_new_tab_if_not_exists: bool,
     pub enable_rapid_navigation: bool,
@@ -104,7 +102,6 @@ struct CtState {
     last_observed_channel: Option<(Option<Id>, Id)>,
     /// The next channel comes from the switcher of the plus button: it gets a tab of its own.
     next_in_new_tab: bool,
-    scroll_cache: HashMap<Id, f32>,
 }
 
 /// Which tabs a row of the tab's menu closes. The ones that close several leave the pinned tabs.
@@ -369,7 +366,6 @@ fn read_in(state: &State) -> Option<Cfg> {
         wider_tabs_and_bookmarks: flag("widerTabsAndBookmarks"),
         tab_width_scale: key("tabWidthScale").as_f64().unwrap_or(100.0) as f32,
         tab_height_scale: key("tabHeightScale").as_f64().unwrap_or(100.0) as f32,
-        render_all_tabs: flag("renderAllTabs"),
         switch_to_existing_tab: flag("switchToExistingTab"),
         create_new_tab_if_not_exists: flag("createNewTabIfNotExists"),
         enable_rapid_navigation: flag("enableRapidNavigation"),
@@ -688,22 +684,17 @@ impl Root {
         STATE.with(|c| {
             c.borrow_mut().last_observed_channel = Some((tab.guild_id, tab.channel_id));
         });
-        if let Some(guild) = tab.guild_id {
-            self.select(guild, Some(tab.channel_id));
-        } else {
-            self.select_home(Some(tab.channel_id));
-        }
+        self.returning_to_a_tab(|this| {
+            if let Some(guild) = tab.guild_id {
+                this.select(guild, Some(tab.channel_id));
+            } else {
+                this.select_home(Some(tab.channel_id));
+            }
+        });
         self.request_images();
     }
 
     fn channel_tabs_switch_to(&mut self, tab_id: u64, cx: &mut Context<Self>) {
-        if let Some(prev_ch) = self.channel
-            && config().is_some_and(|c| c.render_all_tabs)
-        {
-            STATE.with(|c| {
-                c.borrow_mut().scroll_cache.insert(prev_ch, 0.0);
-            });
-        }
         let target = STATE.with(|c| {
             let mut st = c.borrow_mut();
             let tab = st.tabs.iter().find(|t| t.id == tab_id)?.clone();
@@ -712,7 +703,6 @@ impl Root {
         });
         if let Some(tab) = target {
             self.channel_tabs_show(&tab);
-            let _ = STATE.with(|c| c.borrow().scroll_cache.get(&tab.channel_id).copied());
             cx.notify();
         }
     }
@@ -2287,6 +2277,44 @@ mod window_tests {
             pick(cx, "#elsewhere");
             go(root, cx, None, DM);
             assert_eq!(tabs(), [(GENERAL, false), (SECOND, false), (DM, false)]);
+        });
+    }
+
+    #[test]
+    fn a_tab_opens_where_it_was_left() {
+        run(&[("openInNewTabAutoSwitch", false)], |root, cx| {
+            let page: Vec<_> = (0..50)
+                .map(|i| {
+                    json!({"id": (900_100 - i).to_string(), "channel_id": GENERAL.to_string(),
+                        "author": {"id": FRIEND.to_string(), "username": "friend"}, "type": 0,
+                        "timestamp": "2026-11-01T12:00:00Z", "content": "A row of history"})
+                })
+                .collect();
+            root.update(cx, |root, cx| {
+                root.stores.load_messages(GENERAL, &json!(page));
+                root.rebuild_rows();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            open_channel_in_new_tab(ME, Some(GUILD), SECOND, false);
+            assert_eq!(selected(), Some(GENERAL));
+            let place = gpui::ListOffset {
+                item_ix: 12,
+                offset_in_item: px(5.),
+            };
+            root.update(cx, |root, cx| {
+                root.list.scroll_to(place);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            for channel in [SECOND, GENERAL] {
+                let tab = tab_of(channel);
+                root.update(cx, |root, cx| root.channel_tabs_switch_to(tab, cx));
+                cx.run_until_parked();
+                assert_eq!(root.read_with(cx, |root, _| root.channel), Some(channel));
+            }
+            let top = root.read_with(cx, |root, _| root.list.logical_scroll_top());
+            assert_eq!((top.item_ix, top.offset_in_item), (12, px(5.)));
         });
     }
 

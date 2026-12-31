@@ -231,6 +231,7 @@ impl Root {
         }
         self.gift_menu_open = false;
         self.better_backreading_save_current();
+        self.note_reading_place();
         // `CHANNEL_SELECT` of module 578818: opening the system DM clears the urgent message flag.
         self.urgent_message_channel_selected(channel);
         self.keep_current_channel_record_home(channel);

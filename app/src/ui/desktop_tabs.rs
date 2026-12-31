@@ -571,7 +571,7 @@ impl Root {
         }
         self.sync_desktop_tabs();
         if let Some(route) = self.channel_tabs.select(id, &mut self.history) {
-            self.finish_desktop_tab(Some(route), cx);
+            self.returning_to_a_tab(|this| this.finish_desktop_tab(Some(route), cx));
         }
     }
 
@@ -597,7 +597,7 @@ impl Root {
         self.sync_desktop_tabs();
         let target = id.unwrap_or(self.channel_tabs.active);
         let selected = self.channel_tabs.close(target, how, &mut self.history);
-        self.finish_desktop_tab(selected, cx);
+        self.returning_to_a_tab(|this| this.finish_desktop_tab(selected, cx));
     }
 
     pub(super) fn desktop_tab_shortcut(

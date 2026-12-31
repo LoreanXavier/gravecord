@@ -222,6 +222,7 @@ impl Root {
         self.guild_guide_open = false;
         self.guild_space_open = false;
         self.channel_browser_open = false;
+        self.note_reading_place();
         self.guild = None;
         self.channel = None;
         self.unread_from = None;

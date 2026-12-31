@@ -900,7 +900,7 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ChannelTabs | `widerTabsAndBookmarks` | BOOLEAN | `false` | ported |
 | ChannelTabs | `tabWidthScale` | NUMBER | `100` | ported |
 | ChannelTabs | `tabHeightScale` | NUMBER | `100` | ported |
-| ChannelTabs | `renderAllTabs` | BOOLEAN | `false` | ported |
+| ChannelTabs | `renderAllTabs` | BOOLEAN | `false` | nothing to act on yet: a tab always opens at the place it was left at |
 | ChannelTabs | `switchToExistingTab` | BOOLEAN | `false` | ported |
 | ChannelTabs | `createNewTabIfNotExists` | BOOLEAN | `false` | ported |
 | ChannelTabs | `enableRapidNavigation` | BOOLEAN | `false` | ported |

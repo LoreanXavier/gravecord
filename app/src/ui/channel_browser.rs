@@ -600,6 +600,7 @@ impl Root {
         to.channel_browser = true;
         self.history.visit(from, to);
         self.favorites_view = false;
+        self.note_reading_place();
         self.channel = None;
         self.guild_guide_open = false;
         self.guild_space_open = false;
