@@ -9,9 +9,12 @@
 //! Report a Bug as a nested page, and the Gravecord server invite button.
 
 use super::{ButtonKind, button, color, divider, mask_icon};
+use crate::parity::Parity;
 use crate::ui::{Root, motion};
 use crate::updater::{self, Channel, State, Version};
-use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*, px, svg};
+use gpui::{
+    AnyElement, ClipboardItem, Context, FontWeight, SharedString, Window, div, prelude::*, px, svg,
+};
 use std::path::Path;
 use std::time::Duration;
 
@@ -463,8 +466,13 @@ impl Root {
     }
 
     /// The Gravecord settings page: app identity + updater button, optional release notes, update channel segmented
-    /// control, live memory usage, nested Report a Bug row, and Gravecord server invite row.
-    pub(super) fn gravecord_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// control, live memory usage, the switches of `pages.rs`, nested Report a Bug row, and Gravecord server invite row.
+    pub(super) fn gravecord_page(
+        &self,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let state = updater::state();
         let status = updater::status();
         let current = updater::current_version();
@@ -748,6 +756,20 @@ impl Root {
                 .gap(px(20.))
                 .child(channel_row)
                 .children(memory_row)
+                .into_any_element(),
+        );
+
+        sections.push(divider());
+        sections.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(20.))
+                .children(super::pages::nodes(super::Page::Gravecord).iter().map(|node| {
+                    div()
+                        .parity(node.key())
+                        .child(self.render_node(node, width, window, cx))
+                }))
                 .into_any_element(),
         );
 

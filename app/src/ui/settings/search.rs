@@ -81,6 +81,7 @@ const GRAVECORD_TITLES: &[&str] = &[
     "All releases",
     "Memory in use",
     "Memory",
+    "Status ring around avatars",
     "Report a Bug",
     "Save Report",
     "Keep a log",
@@ -319,7 +320,7 @@ mod tests {
 
     #[test]
     fn gravecord_and_plugins_search_finds_moved_pages() {
-        for query in ["updates", "report a bug", "nightly", "logs", "memory"] {
+        for query in ["updates", "report a bug", "nightly", "logs", "memory", "status ring"] {
             assert!(
                 page_matches(Page::Gravecord, "Gravecord", query),
                 "expected Gravecord to match {query:?}"

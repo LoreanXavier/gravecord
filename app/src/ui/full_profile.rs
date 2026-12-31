@@ -4201,7 +4201,12 @@ impl Root {
                                 .size(px(40.))
                                 .rounded(px(radii.avatar_or(20.)))
                         }))
-                        .child(super::status_dot_40_mobile(&status, mobile, dot_cutout))
+                        .child(super::status_dot_40_mobile(
+                            &status,
+                            mobile,
+                            dot_cutout,
+                            radii.avatar_or(20.),
+                        ))
                         .into_any_element();
                     let friend_id = friend.id;
                     let friend_user = friend.clone();

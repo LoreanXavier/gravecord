@@ -1900,7 +1900,9 @@ impl Root {
                             .relative()
                             .size(px(32.))
                             .children(picture.map(|pic| img(pic).size(px(32.)).rounded_full()))
-                            .child(super::status_dot_40_mobile(&status, mobile, dot_cutout))
+                            .child(super::status_dot_40_mobile(
+                                &status, mobile, dot_cutout, 16.,
+                            ))
                             .into_any_element();
                         let friend_id = friend.id;
                         let friend_user = friend.clone();
