@@ -42,6 +42,8 @@ pub struct BoxStyle {
     pub group: Option<u64>,
     /// Whether a long box may wrap across lines (inline code spans).
     pub wrap: bool,
+    /// Whether the text is a name, whose emoji may be drawn as pictures (`ui::emoji_names`).
+    pub name: bool,
 }
 
 /// How opaque the selection is over a selected picture. Chromium paints a selected `<img>`'s selection rect over it
@@ -192,12 +194,11 @@ pub const PROFILE_BLOCK_OFFSET: u32 = 0x4800_0000;
 pub const PROFILE_SURFACE_STRIDE: u32 = 0x1000;
 /// The surface of [`PROFILE_BLOCK_OFFSET`].
 pub const PROFILE_SCOPE: u8 = 6;
-/// The profile surfaces: the full profile, the popout, the DM side panel, the bot profile and the profile editor.
+/// The profile surfaces: the full profile, the popout, the DM side panel and the profile editor.
 pub const PROFILE_MODAL: u32 = 0;
 pub const PROFILE_POPOUT: u32 = 1;
 pub const PROFILE_DM: u32 = 2;
-pub const PROFILE_BOT: u32 = 3;
-pub const PROFILE_EDITOR: u32 = 4;
+pub const PROFILE_EDITOR: u32 = 3;
 /// The selectable parts of a profile, in reading order: the custom status (in the header, before the names; its
 /// lines under an emoji are the next field), the display name, the username, the pronouns, the bio's blocks from
 /// [`PROFILE_BIO`] and the connections' account names from [`PROFILE_CONNECTION`].
@@ -242,6 +243,39 @@ pub fn block_scope(block: u32) -> u8 {
         COMMAND_POPOUT_SCOPE
     } else if (PROFILE_BLOCK_OFFSET..COMPACT_TIMESTAMP_BLOCK).contains(&block) {
         PROFILE_SCOPE
+    } else {
+        0
+    }
+}
+
+/// The surface of the message rows of SidebarChat's panel, and of its windows. The other rows have surface 0.
+pub const SIDEBAR_SURFACE: u8 = 1;
+pub const WINDOW_SURFACE: u8 = 2;
+/// A message id leaves its two highest bits free until 2050.
+const SURFACE_SHIFT: u32 = 62;
+
+thread_local! {
+    static SURFACE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `draw`, which makes message rows, with their text on `surface`: a chat that shows the messages another one
+/// shows too has a selection of its own.
+pub fn on_surface<R>(surface: u8, draw: impl FnOnce() -> R) -> R {
+    let before = SURFACE.replace(surface);
+    let out = draw();
+    SURFACE.set(before);
+    out
+}
+
+/// `message` as the text of its row is keyed on the surface being drawn.
+pub fn surface_message(message: u64) -> u64 {
+    message ^ (u64::from(SURFACE.get()) << SURFACE_SHIFT)
+}
+
+/// The surface of a message's text ([`on_surface`]).
+fn message_surface((message, block): (u64, u32)) -> u8 {
+    if block_scope(block) == 0 {
+        (message >> SURFACE_SHIFT) as u8
     } else {
         0
     }
@@ -469,8 +503,14 @@ impl Selection {
         self.anchor.is_some_and(|a| block_scope(a.key.1) == 0 && self.side_messages.contains(&a.key.0))
     }
 
+    /// The surface the selection started on ([`on_surface`]).
+    pub fn surface(&self) -> u8 {
+        self.anchor.map_or(0, |anchor| message_surface(anchor.key))
+    }
+
     fn shares_surface(&self, anchor: (u64, u32), key: (u64, u32)) -> bool {
         same_document(anchor, key)
+            && message_surface(anchor) == message_surface(key)
             && (block_scope(anchor.1) != 0
                 || self.side_messages.contains(&anchor.0) == self.side_messages.contains(&key.0))
     }
@@ -479,8 +519,9 @@ impl Selection {
         self.dragging
     }
 
-    /// A row margin can start a selection on that row. A floating toolbar
-    /// may cover a different row on the same timeline.
+    /// A row margin can start a selection on that row (`row`: its message, as
+    /// [`surface_message`] has it). A floating toolbar may cover a different
+    /// row on the same timeline.
     pub fn arm_chat_drag(&mut self, point: Point<Pixels>, row: u64) {
         self.arm_drag(point, row, false);
     }
@@ -816,14 +857,7 @@ impl Selection {
     /// The text each line of a drawn block shows, pictures left out.
     #[cfg(all(test, feature = "capture"))]
     pub fn drawn_lines(&self, key: (u64, u32)) -> Option<Vec<String>> {
-        let laid = self.blocks.get(&key)?.laid.as_ref()?.borrow();
-        let mut lines = vec![String::new(); laid.lines];
-        for fragment in &laid.fragments {
-            if let Some(line) = lines.get_mut(fragment.line) {
-                line.push_str(&fragment.shaped.text);
-            }
-        }
-        Some(lines)
+        Some(self.blocks.get(&key)?.laid.as_ref()?.borrow().line_texts())
     }
 
     /// Where a block was last drawn.
@@ -952,6 +986,15 @@ pub fn snap_to_atoms((from, to): (usize, usize), atoms: &[(usize, usize)]) -> (u
     (from, to)
 }
 
+/// `key` on the surface being drawn: only the text of a message has a surface.
+fn surface_key(key: (u64, u32)) -> (u64, u32) {
+    if block_scope(key.1) == 0 {
+        (surface_message(key.0), key.1)
+    } else {
+        key
+    }
+}
+
 /// A selectable label whose glyphs are painted by a separate styled element.
 pub fn selectable_label(
     key: (u64, u32),
@@ -959,6 +1002,7 @@ pub fn selectable_label(
     selection: SharedSelection,
     tint: Hsla,
 ) -> impl IntoElement {
+    let key = surface_key(key);
     let text = Rc::new(text);
     gpui::canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -1107,6 +1151,8 @@ pub struct Laid {
     bidi: Option<Rc<Bidi>>,
     /// A line was moved to the right edge of the box.
     right_aligned: bool,
+    /// The first and the last line that have fragments, when others were left out ([`Rows`]).
+    drawn: Option<(usize, usize)>,
 }
 
 /// The room a block was laid out in: the width its lines wrap at and the indent of the first one.
@@ -1784,6 +1830,112 @@ fn lay_out(
     laid
 }
 
+/// Some rows of one long line of text, laid out once and drawn for as long as they stay in view. The rows left out keep
+/// their place: each is as high as the line height.
+#[derive(Clone)]
+pub struct Rows {
+    /// The whole line, which the rows are selected in.
+    text: Rc<String>,
+    pieces: Rc<Vec<Piece>>,
+    laid: Rc<RefCell<Laid>>,
+}
+
+impl Rows {
+    /// `rows`, top to bottom: the place of each among the `count` of the line, the byte it starts at and its pieces.
+    pub fn new(
+        text: Rc<String>,
+        count: usize,
+        rows: impl Iterator<Item = (usize, usize, Vec<Piece>)>,
+        window: &Window,
+    ) -> Self {
+        let mut pieces = Vec::new();
+        let mut laid = Laid {
+            lines: count,
+            ..Laid::default()
+        };
+        for (row, start, row_pieces) in rows {
+            let part = lay_out(&row_pieces, None, false, px(0.), Direction::Ltr, window);
+            laid.width = laid.width.max(part.width);
+            laid.drawn = Some((laid.drawn.map_or(row, |(first, _)| first), row));
+            laid.fragments
+                .extend(part.fragments.into_iter().map(|fragment| Fragment {
+                    line: row,
+                    piece: fragment.piece + pieces.len(),
+                    start: fragment.start + start,
+                    ..fragment
+                }));
+            pieces.extend(row_pieces);
+        }
+        Self {
+            text,
+            pieces: Rc::new(pieces),
+            laid: Rc::new(RefCell::new(laid)),
+        }
+    }
+
+    /// All of the line, wrapped at `width`: for text that runs right to left, whose order is that of the whole line.
+    pub fn whole(
+        text: Rc<String>,
+        pieces: Vec<Piece>,
+        width: Option<Pixels>,
+        window: &Window,
+    ) -> Self {
+        let mut laid = lay_out(&pieces, width, false, px(0.), Direction::Ltr, window);
+        order_lines(&mut laid, &pieces, width, Direction::Ltr);
+        Self {
+            text,
+            pieces: Rc::new(pieces),
+            laid: Rc::new(RefCell::new(laid)),
+        }
+    }
+
+    pub fn text(&self) -> Rc<String> {
+        self.text.clone()
+    }
+
+    /// How many rows the line has, with those left out.
+    pub fn count(&self) -> usize {
+        self.laid.borrow().lines
+    }
+
+    /// The text of each row; nothing for one left out.
+    #[cfg(all(test, feature = "capture"))]
+    pub fn drawn_lines(&self) -> Vec<String> {
+        self.laid.borrow().line_texts()
+    }
+
+    /// The byte of the line at `position`, measured from the first row.
+    #[cfg(all(test, feature = "capture"))]
+    pub fn index_at(&self, position: Point<Pixels>, line_height: Pixels) -> usize {
+        self.laid.borrow().index_at(position, line_height)
+    }
+}
+
+/// Draws `rows` in a box as high as all rows of their line.
+pub fn rows(rows: &Rows, line_height: Pixels) -> Inline {
+    Inline {
+        pieces: rows.pieces.clone(),
+        laid: rows.laid.clone(),
+        text: Some(rows.text.clone()),
+        ..inline(Vec::new(), line_height)
+    }
+}
+
+/// The byte each row of `pieces` but the first starts at when they wrap at `width`.
+pub fn row_starts(pieces: &[Piece], width: Pixels, window: &Window) -> Vec<usize> {
+    let laid = lay_out(pieces, Some(width), false, px(0.), Direction::Ltr, window);
+    laid.fragments
+        .windows(2)
+        .filter(|pair| pair[1].line > pair[0].line)
+        .map(|pair| pair[1].start)
+        .collect()
+}
+
+/// How wide `pieces` are on one line.
+pub fn width_of(pieces: &[Piece], window: &Window) -> Pixels {
+    lay_out(pieces, None, false, px(0.), Direction::Ltr, window).width
+}
+
 /// Where each item of a line starts: items come in reading order with their levels and widths and are drawn in
 /// visual order from `start`, or against the right edge of a box `container` wide.
 fn line_positions(
@@ -1951,6 +2103,8 @@ fn clamp_in_group(
 
 pub struct Inline {
     pieces: Rc<Vec<Piece>>,
+    /// The text the pieces are only a part of ([`Rows`]).
+    text: Option<Rc<String>>,
     line_height: Pixels,
     laid: Rc<RefCell<Laid>>,
     selectable: Option<Selectable>,
@@ -1999,8 +2153,8 @@ thread_local! {
     static ACTIVE_PRESS: std::cell::Cell<Option<PressState>> = const { std::cell::Cell::new(None) };
     /// The link a middle press went down on: the element's press target and the piece.
     static AUX_PRESS: std::cell::Cell<Option<PressState>> = const { std::cell::Cell::new(None) };
-    /// Where the link under the pointer is drawn, in window coordinates, as the last pointer move found it.
-    static LINK_UNDER_POINTER: std::cell::Cell<Option<Bounds<Pixels>>> = const { std::cell::Cell::new(None) };
+    /// Where the last middle press on a link went down, until autoscroll has asked.
+    static LINK_PRESS: std::cell::Cell<Option<Point<Pixels>>> = const { std::cell::Cell::new(None) };
 }
 
 thread_local! {
@@ -2019,18 +2173,21 @@ pub fn piece_took_click() -> bool {
     PIECE_CLICKED.get()
 }
 
-/// The content moved under the pointer (a wheel scroll, other rows): the link found by the last move is no longer
-/// known to be there.
-pub fn forget_link_under_pointer() {
-    LINK_UNDER_POINTER.set(None);
+/// The middle press at `position` is on a link, whose middle click opens it.
+pub fn middle_press_is_links(position: Point<Pixels>) {
+    LINK_PRESS.set(Some(position));
 }
 
-/// Whether a middle press at `position` lands on a link. Blink starts no middle-click autoscroll on a live link
-/// (`MouseEventManager`: `!hit.IsLiveLink()`): the press is the link's, whose `auxclick` opens it.
+/// Whether the middle press at `position` landed on a link; the link hears of it first. Blink starts no middle-click
+/// autoscroll on a live link (`MouseEventManager`: `!hit.IsLiveLink()`): the press is the link's, whose `auxclick`
+/// opens it.
 pub fn middle_press_on_link(position: Point<Pixels>) -> bool {
-    LINK_UNDER_POINTER
-        .get()
-        .is_some_and(|bounds| bounds.contains(&position))
+    LINK_PRESS.take() == Some(position)
+}
+
+/// Autoscroll took the middle press that is down on a link: its release opens nothing.
+pub fn forget_middle_press() {
+    AUX_PRESS.set(None);
 }
 
 fn press_target(selectable: Option<&Selectable>, bounds: Bounds<Pixels>) -> PressTarget {
@@ -2069,6 +2226,7 @@ fn selection_blocks_click(
 pub fn inline(pieces: Vec<Piece>, line_height: Pixels) -> Inline {
     Inline {
         pieces: Rc::new(pieces),
+        text: None,
         line_height,
         laid: Rc::default(),
         selectable: None,
@@ -2202,7 +2360,7 @@ impl Inline {
         highlight: Hsla,
     ) -> Self {
         self.selectable = Some(Selectable {
-            key,
+            key: surface_key(key),
             selection,
             highlight,
         });
@@ -2216,10 +2374,18 @@ impl Inline {
         self
     }
 
+    /// The length of the whole text in bytes.
+    fn length(&self) -> usize {
+        self.text.as_ref().map_or_else(
+            || self.pieces.iter().map(|piece| piece.text.len()).sum(),
+            |text| text.len(),
+        )
+    }
+
     /// The selected bytes of this text.
     fn selected_bytes(&self) -> Option<(usize, usize)> {
         let selectable = self.selectable.as_ref()?;
-        let length = self.pieces.iter().map(|piece| piece.text.len()).sum();
+        let length = self.length();
         selectable
             .selection
             .borrow()
@@ -2231,7 +2397,7 @@ impl Inline {
             return;
         };
         let laid = self.laid.borrow();
-        let length: usize = self.pieces.iter().map(|piece| piece.text.len()).sum();
+        let length = self.length();
         let selection = selectable.selection.borrow();
         let Some((from, to)) = selection.range_in(selectable.key, length) else {
             return;
@@ -2373,35 +2539,6 @@ impl Inline {
             let line_height = self.line_height;
             let target = press_target(self.selectable.as_ref(), bounds);
             let is_link = move |piece: usize| links.get(piece).copied().unwrap_or(false);
-            let moved_laid = laid.clone();
-            let moved_hitbox = hitbox.clone();
-            let moved_link = is_link.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                if phase != DispatchPhase::Bubble {
-                    return;
-                }
-                let over = moved_hitbox
-                    .is_hovered(window)
-                    .then(|| {
-                        moved_laid
-                            .borrow()
-                            .fragment_at(event.position - bounds.origin, line_height)
-                    })
-                    .flatten()
-                    .filter(|(piece, _, _)| moved_link(*piece))
-                    .map(|(_, _, rect)| Bounds::new(bounds.origin + rect.origin, rect.size));
-                match over {
-                    Some(rect) => LINK_UNDER_POINTER.set(Some(rect)),
-                    None => {
-                        if LINK_UNDER_POINTER
-                            .get()
-                            .is_some_and(|rect| !rect.contains(&event.position))
-                        {
-                            LINK_UNDER_POINTER.set(None);
-                        }
-                    }
-                }
-            });
             let down_laid = laid.clone();
             let down_hitbox = hitbox.clone();
             let down_link = is_link.clone();
@@ -2417,6 +2554,7 @@ impl Inline {
                         .map(|piece| PressState { target, piece });
                     if press.is_some() {
                         AUX_PRESS.set(press);
+                        middle_press_is_links(event.position);
                     }
                 }
             });
@@ -2708,12 +2846,14 @@ impl Element for Inline {
         cx: &mut App,
     ) {
         if let Some(selectable) = &self.selectable {
-            let text = Rc::new(
-                self.pieces
-                    .iter()
-                    .map(|piece| piece.text.as_str())
-                    .collect::<String>(),
-            );
+            let text = self.text.clone().unwrap_or_else(|| {
+                Rc::new(
+                    self.pieces
+                        .iter()
+                        .map(|piece| piece.text.as_str())
+                        .collect::<String>(),
+                )
+            });
             selectable.selection.borrow_mut().register_block(
                 selectable.key,
                 bounds,
@@ -3007,14 +3147,25 @@ impl Element for Inline {
             } else {
                 point(px(0.), px(0.))
             };
-            let _ = shaped.as_ref().unwrap_or(&fragment.shaped).paint(
-                text_origin + wiggle_offset,
-                text_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            let shaped = shaped.as_ref().unwrap_or(&fragment.shaped);
+            if piece.boxed.as_ref().is_some_and(|boxed| boxed.name) {
+                crate::ui::emoji_names::paint_line(
+                    shaped,
+                    text_origin + wiggle_offset,
+                    text_height,
+                    window,
+                    cx,
+                );
+            } else {
+                let _ = shaped.paint(
+                    text_origin + wiggle_offset,
+                    text_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
             paint_decorations(piece, fragment, target, text_origin, text_height, window);
         }
     }
@@ -3154,6 +3305,18 @@ fn nearest_caret(line: &ShapedLine, x: Pixels) -> usize {
 }
 
 impl Laid {
+    /// The text of each line, pictures left out.
+    #[cfg(all(test, feature = "capture"))]
+    fn line_texts(&self) -> Vec<String> {
+        let mut lines = vec![String::new(); self.lines];
+        for fragment in &self.fragments {
+            if let Some(line) = lines.get_mut(fragment.line) {
+                line.push_str(&fragment.shaped.text);
+            }
+        }
+        lines
+    }
+
     /// The byte ranges of the pictures, each selected and copied whole.
     fn atoms(&self) -> Vec<(usize, usize)> {
         self.fragments
@@ -3253,7 +3416,8 @@ impl Laid {
 
     pub fn index_at(&self, position: Point<Pixels>, line_height: Pixels) -> usize {
         let line = (position.y / line_height).floor().max(0.) as usize;
-        let line = line.min(self.lines.saturating_sub(1));
+        let (first, last) = self.drawn.unwrap_or((0, self.lines.saturating_sub(1)));
+        let line = line.clamp(first, last);
         if self.bidi.is_some() {
             return self.index_at_reordered(position.x, line);
         }
@@ -3932,6 +4096,7 @@ mod tests {
                     atom: 0,
                 }],
                 lines: 1,
+                drawn: None,
                 width: px(text.len() as f32 * 10.),
                 cut: false,
                 bidi: None,
@@ -4121,6 +4286,7 @@ mod tests {
                 },
             ],
             lines: 1,
+            drawn: None,
             width: px(70.),
             cut: false,
             bidi: Some(bidi),
@@ -4222,6 +4388,7 @@ mod tests {
                 },
             ],
             lines: 1,
+            drawn: None,
             width: px(39.),
             cut: false,
             bidi: Some(bidi),
@@ -4601,6 +4768,23 @@ mod tests {
         // Inline code box opts into wrapping while mention pills stay atomic.
         assert!(crate::ui::inline_code_box().wrap);
         assert!(!crate::ui::pill(2., 3., "--mention-background").wrap);
+    }
+
+    #[test]
+    fn a_long_date_breaks_between_its_words() {
+        use super::{plan_wrapped_boxed_lines, words};
+        let date = "Monday, December 28, 2026 11:28 AM";
+        let parts: Vec<(usize, &str, Option<u8>)> = words(date)
+            .into_iter()
+            .map(|(at, word)| (at, word, None))
+            .collect();
+        // 7px a character in a field 150px wide, 4px of padding.
+        let measure = |text: &str| text.chars().count() as f32 * 7.;
+        let lines: Vec<&str> = plan_wrapped_boxed_lines(date, &parts, 0., 150., 4., measure)
+            .into_iter()
+            .map(|(_, start, end)| &date[start..end])
+            .collect();
+        assert_eq!(lines, vec!["Monday, December ", "28, 2026 11:28 AM"]);
     }
 
     /// A message laid out on one line the way `lay_out` places it: text at 10px a character, each emoji a 22px

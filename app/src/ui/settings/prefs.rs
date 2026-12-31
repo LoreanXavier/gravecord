@@ -40,6 +40,8 @@ pub(super) const LOCAL: &[(&str, bool)] = &[
     (crate::ui::smooth_scroll::SETTING, false),
     // Not in the pinned client: "Report game time to Discord" (`game_time.rs`).
     (crate::ui::game_time::SETTING, false),
+    // Not in the pinned client: "Status ring around avatars" (`status_ring.rs`).
+    (crate::ui::status_ring::SETTING, false),
     ("role_style", true),
     ("official_message_style", true),
     ("enable_send_button_outside_experiment", false),
@@ -291,6 +293,12 @@ impl Root {
         let on = !self.pref_on(key, default);
         self.setting_choices.insert(key, Choice::On(on));
         self.pref_changed(key, on, 0);
+    }
+
+    /// Picks one option of a radio preference from outside the settings pages, the way its row does.
+    pub(in crate::ui) fn choose_pref(&mut self, key: &'static str, index: usize) {
+        self.setting_choices.insert(key, Choice::Index(index));
+        self.pref_changed(key, false, index);
     }
 
     /// A generated row of one of these preferences changed (`setting_choices` already holds the new value). True when

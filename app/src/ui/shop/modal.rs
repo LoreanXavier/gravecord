@@ -214,7 +214,7 @@ impl Root {
             .shop_product(sku)
             .map(|p| p.name.clone())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Collectible Item".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Collectible Item").to_owned());
         let card = div()
             .id("wishlist-nux-modal")
             .occlude()
@@ -299,6 +299,8 @@ impl Root {
                                 div()
                                     .id("wishlist-nux-view")
                                     .flex_1()
+                                    .min_w_0()
+                                    .px(px(8.))
                                     .h(px(40.))
                                     .rounded(px(8.))
                                     .border_1()
@@ -311,6 +313,8 @@ impl Root {
                                     .justify_center()
                                     .child(
                                         text(14., 18., 600., "--text-strong")
+                                            .min_w_0()
+                                            .truncate()
                                             .child(dc_intl::t("TxBQzD")),
                                     )
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -328,6 +332,8 @@ impl Root {
                                 div()
                                     .id("wishlist-nux-done")
                                     .flex_1()
+                                    .min_w_0()
+                                    .px(px(8.))
                                     .h(px(40.))
                                     .rounded(px(8.))
                                     .bg(color("--control-primary-background-default"))
@@ -337,7 +343,10 @@ impl Root {
                                     .items_center()
                                     .justify_center()
                                     .child(
-                                        text(14., 18., 600., "--control-primary-text-default").child(dc_intl::t("tM4PUv")),
+                                        text(14., 18., 600., "--control-primary-text-default")
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(dc_intl::t("tM4PUv")),
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.shop.wishlist_nux_sku = None;
@@ -1209,16 +1218,18 @@ impl Root {
             .map(|u| u.username.clone())
             .unwrap_or_default();
         let presence = if !self.stores.status.is_empty() {
-            self.stores.status.clone()
+            self.live_status().to_owned()
         } else {
             current_user
                 .as_ref()
                 .map(|u| self.stores.status(u.id).to_owned())
                 .unwrap_or_else(|| "online".to_owned())
         };
-        let user_avatar = current_user
-            .as_ref()
-            .and_then(|u| self.shop_user_avatar_image(u, 160));
+        let [profile_avatar, chat_avatar] = [80., 32.].map(|size| {
+            current_user
+                .as_ref()
+                .and_then(|u| self.shop_avatar_art(u, size, 160, false, cx))
+        });
         let user_name = display_name.clone();
         let deco_id = (kind == data::KIND_AVATAR_DECORATION).then(|| {
             view.items
@@ -1258,15 +1269,9 @@ impl Root {
                     .map(|item| decoration_preview_label(&item.label))
             })
             .flatten();
-        let avatar = |size: f32, art: Option<AnyElement>| {
-            let inner: AnyElement = match user_avatar.clone() {
-                Some(image) => img(image)
-                    .size_full()
-                    .rounded_full()
-                    .object_fit(ObjectFit::Cover)
-                    .into_any_element(),
-                None => icon("sb_discord", size * 0.6, "--white").into_any_element(),
-            };
+        let avatar = |size: f32, picture: Option<AnyElement>, art: Option<AnyElement>| {
+            let inner = picture
+                .unwrap_or_else(|| icon("sb_discord", size * 0.6, "--white").into_any_element());
             div()
                 .relative()
                 .size(px(size * 1.2))
@@ -1498,7 +1503,7 @@ impl Root {
                                 div()
                                     .id("shop-modal-decoration-preview")
                                     .when_some(deco_label, |preview, label| preview.aria_label(label))
-                                    .child(avatar(80., profile_deco))
+                                    .child(avatar(80., profile_avatar, profile_deco))
                                     .into_any_element(),
                             ))
                             .child(status),
@@ -1555,7 +1560,7 @@ impl Root {
                     })),
             );
         let chat_shown = kind == data::KIND_AVATAR_DECORATION;
-        let now = chrono::Local::now();
+        let now = dc_state::local_time::local_now();
         let chat_time = crate::ui::timestamps::header_time(now, now);
         let chat = chat_shown.then(|| {
             div()
@@ -1584,9 +1589,10 @@ impl Root {
                     div()
                         .flex()
                         .gap(px(12.))
-                        .child(avatar(32., chat_deco))
+                        .child(avatar(32., chat_avatar, chat_deco))
                         .child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .child(
@@ -1602,6 +1608,7 @@ impl Root {
                                 )
                                 .child(
                                     text(16., 22., 400., "--text-default")
+                                        .truncate()
                                         .child(dc_intl::tr("Look at my beautiful decoration")),
                                 ),
                         ),
@@ -1877,6 +1884,29 @@ impl Root {
         self.shop_img_box(&url, side as f32, side as f32)
     }
 
+    /// `user`'s avatar in a preview, `size` points wide: the moving file while the preview is `highlighted` (929283:
+    /// `getAvatarURL(guildId, 152, true)`), else the still one of `side` pixels.
+    pub(super) fn shop_avatar_art(
+        &mut self,
+        user: &dc_state::User,
+        size: f32,
+        side: u32,
+        highlighted: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let still = self.shop_user_avatar_image(user, side);
+        self.live_avatar_in(user, None, size, highlighted, cx)
+            .or_else(|| {
+                still.map(|image| {
+                    img(image)
+                        .size_full()
+                        .rounded_full()
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                })
+            })
+    }
+
     /// The nameplate's right pane (`eB` of module 355735): a member list of five other members with the shopper's own
     /// row, wearing the nameplate, among them.
     fn shop_nameplate_pane(
@@ -1908,7 +1938,7 @@ impl Root {
             .stores
             .current_user
             .clone()
-            .and_then(|u| self.shop_user_avatar_image(&u, 64));
+            .and_then(|u| self.shop_avatar_art(&u, 32., 64, false, cx));
         let member = |name: &str, tint: &'static str| {
             div()
                 .h(px(42.))
@@ -1932,14 +1962,8 @@ impl Root {
                 .pl(px(16.))
                 .child(text(12., 16., 500., "--channels-default").child(label.to_owned()))
         };
-        let avatar_dot: AnyElement = match user_avatar {
-            Some(image) => img(image)
-                .size_full()
-                .rounded_full()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            None => icon("sb_discord", 20., "--white").into_any_element(),
-        };
+        let avatar_dot =
+            user_avatar.unwrap_or_else(|| icon("sb_discord", 20., "--white").into_any_element());
         let own = div()
             .id("shop-nameplate-preview")
             .aria_label(plate_label)
@@ -1977,14 +2001,14 @@ impl Root {
             .py(px(8.))
             .rounded(px(8.))
             .bg(color("--background-surface-high"))
-            .child(member("Mallow", "--role-sky-blue"))
-            .child(group("Admins - 3"))
-            .child(member("Phibi", "--role-magenta"))
+            .child(member(dc_intl::tr("Mallow"), "--role-sky-blue"))
+            .child(group(dc_intl::tr("Admins - 3")))
+            .child(member(dc_intl::tr("Phibi"), "--role-magenta"))
             .child(own)
-            .child(member("Locke", "--role-magenta"))
-            .child(group("Online - 12"))
-            .child(member("Boom", "--role-light-green"))
-            .child(member("Cherry", "--role-light-green"))
+            .child(member(dc_intl::tr("Locke"), "--role-magenta"))
+            .child(group(dc_intl::tr("Online - 12")))
+            .child(member(dc_intl::tr("Boom"), "--role-light-green"))
+            .child(member(dc_intl::tr("Cherry"), "--role-light-green"))
     }
 
     /// Single `260px`-wide `large` nameplate row centered inside `.leftPreviewSlot` (module 844821 `eo`), preventing
@@ -2018,18 +2042,11 @@ impl Root {
         let display_name = current
             .as_ref()
             .map(|u| u.display_name().to_owned())
-            .unwrap_or_else(|| "Wumpus".to_owned());
-        let avatar_img = current
+            .unwrap_or_else(|| dc_intl::tr("Wumpus").to_owned());
+        let avatar = current
             .as_ref()
-            .and_then(|u| self.shop_user_avatar_image(u, 80));
-        let avatar: AnyElement = match avatar_img {
-            Some(image) => img(image)
-                .size_full()
-                .rounded_full()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            None => icon("sb_discord", 24., "--white").into_any_element(),
-        };
+            .and_then(|u| self.shop_avatar_art(u, 40., 80, false, cx))
+            .unwrap_or_else(|| icon("sb_discord", 24., "--white").into_any_element());
         let fade_color = color("--background-surface-high");
         div()
             .relative()
@@ -2077,7 +2094,7 @@ impl Root {
                                 text(16., 20., 500., "--text-strong")
                                     .min_w(px(0.))
                                     .truncate()
-                                    .child(display_name),
+                                    .child(crate::emoji_font::name(display_name)),
                             ),
                     ),
             )
@@ -2130,7 +2147,7 @@ impl Root {
                         .items_center()
                         .gap(px(8.))
                         .child(icon("checkbox_check", 16., "--white"))
-                        .child(text(14., 18., 500., "--text-overlay-light").child(*perk))
+                        .child(text(14., 18., 500., "--text-overlay-light").child(dc_intl::tr(perk)))
                 }),
             ))
     }
@@ -2376,7 +2393,7 @@ impl Root {
                     .children(notice)
                     .child(item)
                     .child(method)
-                    .child(text(12., 16., 400., "--text-muted").child(data::ORB_LEGAL)),
+                    .child(text(12., 16., 400., "--text-muted").child(data::orb_legal())),
             )
             .child(
                 div()
@@ -2795,5 +2812,107 @@ mod storefront_pdp_tests {
             formatted.contains(':') || formatted.contains('.'),
             "unexpected formatted time: {formatted}"
         );
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::*;
+    use crate::ui::motion;
+    use gpui::TestAppContext;
+
+    /// Module 929283: a highlighted preview plays the shopper's animated avatar, the others show the still one.
+    #[test]
+    fn a_highlighted_preview_plays_the_shoppers_avatar() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| highlighted_avatar(&mut TestAppContext::single()))
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn highlighted_avatar(cx: &mut TestAppContext) {
+        // The test beside this one switches AlwaysAnimate on.
+        crate::plugins::update_on_this_thread(|state| state.set_enabled("AlwaysAnimate", false));
+        let (requests, _queue) = crate::net::request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
+        root.update(cx, |root, cx| {
+            motion::force_reduced(Some(false));
+            motion::set_window_visible(true);
+            let user = dc_state::User::from_value(&serde_json::json!({
+                "id": "910021", "username": "ann", "discriminator": "0", "avatar": "a_0123456789abcdef",
+            }))
+            .unwrap();
+            let side = crate::ui::avatar_play::file_side(80., root.ui_scale.get());
+            let (moving, _) = root.live_source_in(&user, None, side).unwrap();
+            // Whether the preview asks for the moving file.
+            let mut plays = |focused: bool, highlighted: bool| {
+                motion::set_window_active(focused);
+                root.avatar_wants.borrow_mut().clear();
+                root.shop_avatar_art(&user, 80., 160, highlighted, cx);
+                root.avatar_wants
+                    .borrow()
+                    .iter()
+                    .any(|(key, _)| *key == moving)
+            };
+            assert!(!plays(true, false));
+            assert!(!plays(false, true), "a window without focus plays nothing");
+            assert!(plays(true, true));
+        });
+    }
+
+    /// AlwaysAnimate: decorations and nameplates of cards play without the pointer on the card, each with its setting.
+    #[test]
+    fn always_animate_plays_the_items_of_resting_cards() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| resting_cards(&mut TestAppContext::single()))
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn resting_cards(cx: &mut TestAppContext) {
+        let (requests, _queue) = crate::net::request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                motion::force_reduced(Some(false));
+                motion::set_window_visible(true);
+                motion::set_window_active(true);
+                // Whether the resting card of an item of `kind` asks for the moving file.
+                let mut plays = |sku: &str, kind: i64, tile: &str| {
+                    let product = data::parse_product(&serde_json::json!({
+                        "sku_id": sku, "name": "Item", "type": kind,
+                        "items": [{"type": kind, "sku_id": sku, "label": "item"}],
+                    }))
+                    .unwrap();
+                    root.shop.anim_visible.borrow_mut().insert(tile.to_owned());
+                    root.shop.img_asked.clear();
+                    root.requested.clear();
+                    root.shop_preview(&product, "card", 242., false, false, window, cx);
+                    let moving = format!("shop:img:{}", item_animated(sku));
+                    root.shop.img_asked.contains_key(&moving)
+                };
+                let mut both = || {
+                    [
+                        plays("910031", data::KIND_AVATAR_DECORATION, "shop-deco-card-910031"),
+                        plays("910032", data::KIND_NAMEPLATE, "shop-plate-card-910032"),
+                    ]
+                };
+                assert_eq!(both(), [false, false]);
+                let id = "AlwaysAnimate";
+                crate::plugins::update(|state| state.set_enabled(id, true));
+                assert_eq!(both(), [true, true]);
+                crate::plugins::update(|state| {
+                    state.set_value(id, "icons", &false.into());
+                });
+                assert_eq!(both(), [false, true]);
+                crate::plugins::update(|state| state.set_enabled(id, false));
+            });
+        });
     }
 }

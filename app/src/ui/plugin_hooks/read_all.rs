@@ -43,7 +43,7 @@ impl Root {
                     .cursor_pointer()
                     .hover(|style| style.underline())
                     .on_click(cx.listener(|this, _, _, cx| this.read_all(cx)))
-                    .child("Read All")
+                    .child(dc_intl::tr("Read All"))
                     .into_any_element(),
             );
         }
@@ -52,7 +52,7 @@ impl Root {
             .flex_none()
             .size(px(40.))
             .rounded(px(12.))
-            .bg(color("--background-mod-subtle"))
+            .bg(color(super::super::motion::rail::tile_token()))
             .hover(|style| style.bg(color("--background-brand")))
             .rule(super::super::motion::Rule::CircleIconButton)
             .flex()
@@ -62,7 +62,7 @@ impl Root {
         Some(
             self.with_tip(
                 "read-all",
-                Tip::rail(Body::Heading("Read All".into())),
+                Tip::rail(Body::Heading(dc_intl::tr("Read All").into())),
                 button,
                 cx,
             )

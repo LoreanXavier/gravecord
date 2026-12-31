@@ -1,8 +1,8 @@
 //! Decor (Vencord `src/plugins/decor`, GPL-3.0-or-later): avatar decorations from the Decor service. Everyone's choice
 //! is read from the service's public list (`/users?ids=…`, no sign-in; at most once per person in four hours, again
 //! when their full profile opens) and drawn wherever the app draws avatar decorations (the member list, Active Now,
-//! the profile popout and the full profile), over the person's own decoration. The pictures are the service CDN's
-//! still PNG, fetched and decoded off the UI thread.
+//! the profile popout and the full profile), over the person's own decoration. The pictures are the service CDN's,
+//! fetched and decoded off the UI thread; an animated one plays where and when the app's own decorations do.
 //!
 //! Choosing your own needs the service's sign-in (`service_auth.rs`): "Change Decoration" on the plugin card or the
 //! Decor tile of the profile editor first opens the consent modal of Decor's application, then "Change Decoration":
@@ -11,18 +11,18 @@
 //! Discord Server, Log Out, Cancel and Apply. Create asks the guidelines once ("Hold on"), then the PNG or APNG file
 //! and its name, "Submit for Review". Not part of the pinned client.
 //!
-//! GAP: the avatar decoration of chat messages and of the account panel, which the app does not draw yet (when it
-//! does, `decor_decoration` is the hook); the presets' author avatars (`UserSummaryItem`); decorations play still
-//! (the app draws every decoration still).
+//! GAP: the presets' author avatars (`UserSummaryItem`); the tiles of the picker show their decorations still.
 
-use super::super::{Root, avatar_source, color, editor_style, icon, modal};
+use super::super::{
+    Root, avatar_source, color, editor_style, gif_tiles, icon, message_text, modal, motion,
+};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::{Request, ServiceBody, ServicePart};
 use crate::plugins::decor::{self as api, Config, Decoration, Preset, Users};
 use dc_state::Id;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, PathPromptOptions, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, img, px,
 };
@@ -85,6 +85,10 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 
+pub(super) fn is_open() -> bool {
+    STATE.with_borrow(|state| state.dialog.is_some())
+}
+
 fn with<R>(read: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|state| read(&mut state.borrow_mut()))
 }
@@ -105,13 +109,16 @@ fn config() -> Config {
     })
 }
 
-fn image_source(config: &Config, asset: &str) -> (String, String) {
+/// The key and address of an asset's moving picture, which the app shows still until it plays, or of its still one.
+fn image_source(config: &Config, asset: &str, animate: bool) -> (String, String) {
+    let shown = if animate {
+        asset
+    } else {
+        asset.strip_prefix("a_").unwrap_or(asset)
+    };
     (
-        format!(
-            "{IMAGE_PREFIX}{}",
-            asset.strip_prefix("a_").unwrap_or(asset)
-        ),
-        config.asset_url(asset, false),
+        format!("{IMAGE_PREFIX}{shown}"),
+        config.asset_url(asset, animate),
     )
 }
 
@@ -122,7 +129,7 @@ pub(in crate::ui) fn decor_decoration(user: Id) -> Option<(String, String)> {
         return None;
     }
     let asset = with(|state| state.users.asset(user).map(str::to_owned))?;
-    Some(image_source(&config(), &asset))
+    Some(image_source(&config(), &asset, true))
 }
 
 /// A stable number for a Decor picture's key, where the app keys a composed avatar by its decoration's SKU.
@@ -281,7 +288,7 @@ impl Root {
             "token" => self.decor_token(body, cx),
             "create" => self.decor_created(body, cx),
             "select" | "delete" if !ok => {
-                self.put_app_toast("Decor did not take the change.".to_owned(), false, cx);
+                self.put_app_toast(dc_intl::tr("Decor did not take the change.").to_owned(), false, cx);
             }
             _ => {}
         }
@@ -321,10 +328,10 @@ impl Root {
                 with(|state| state.open_after_sign_in = false);
                 let why = match (body["body"].as_str(), body["status"].as_u64()) {
                     (Some(why), _) if !why.trim().is_empty() => why.to_owned(),
-                    (_, Some(status)) if status != 0 => format!("Decor answered {status}"),
-                    _ => "Decor could not be reached".to_owned(),
+                    (_, Some(status)) if status != 0 => dc_intl::msg!("plugin.decor.decor-answered", status = status),
+                    _ => dc_intl::tr("Decor could not be reached").to_owned(),
                 };
-                self.put_app_toast(format!("Failed to authorize: {why}"), false, cx);
+                self.put_app_toast(dc_intl::msg!("plugin.decor.failed-to-authorize", why = why), false, cx);
             }
         }
     }
@@ -353,7 +360,7 @@ impl Root {
         );
     }
 
-    fn decor_open_change(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn decor_open_change(&mut self, cx: &mut Context<Self>) {
         let api = config().api();
         let _ = self.requests.send(Request::FetchPublicJson {
             key: format!("{KEY}presets"),
@@ -415,7 +422,7 @@ impl Root {
         cx.notify();
     }
 
-    fn decor_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn decor_close(&mut self, cx: &mut Context<Self>) {
         with(|state| state.dialog = None);
         cx.notify();
     }
@@ -432,7 +439,7 @@ impl Root {
         let name = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_single_line(true);
-            editor.set_placeholder("Companion Cube".to_owned());
+            editor.set_placeholder(dc_intl::tr("Companion Cube").to_owned());
             editor
         });
         let sub = cx.subscribe(
@@ -554,7 +561,7 @@ impl Root {
             let why = body["body"]
                 .as_str()
                 .map(str::to_owned)
-                .unwrap_or_else(|| "The decoration was not sent.".to_owned());
+                .unwrap_or_else(|| dc_intl::tr("The decoration was not sent.").to_owned());
             with(|state| {
                 if let Some(Dialog::Create(create)) = state.dialog.as_mut() {
                     create.submitting = false;
@@ -614,11 +621,11 @@ impl Root {
             return Vec::new();
         };
         let mut items = vec![Entry::Row(
-            Row::new(Act::PluginDecorCopyHash, "Copy Decoration Hash").icon("menu_copy_text"),
+            Row::new(Act::PluginDecorCopyHash, dc_intl::tr("Copy Decoration Hash")).icon("menu_copy_text"),
         )];
         if decoration.author_id.is_some() && decoration.author_id == self.decor_me() {
             items.push(Entry::Row(
-                Row::new(Act::PluginDecorDelete, "Delete Decoration")
+                Row::new(Act::PluginDecorDelete, dc_intl::tr("Delete Decoration"))
                     .icon("menu_delete_message")
                     .danger(),
             ));
@@ -636,6 +643,18 @@ impl Root {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(decoration.hash));
         }
         cx.notify();
+    }
+
+    /// What the link to the guidelines does.
+    fn decor_guidelines(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&str, &mut Window, &mut App) + 'static + use<> {
+        let root = cx.entity().downgrade();
+        move |_, _, cx| {
+            let _ = root.update(cx, |this, cx| {
+                this.follow_link(api::GUIDELINES_URL, "the guidelines", cx)
+            });
+        }
     }
 
     /// The service's Discord server: open it when you are in it, else its invite.
@@ -670,7 +689,26 @@ impl Root {
             image
         };
         let avatar = picture(key, url, cx);
-        let art = art.and_then(|(key, url)| picture(key, url, cx));
+        let art = art.and_then(|(key, url)| Some((key.clone(), picture(key, url, cx)?)));
+        let ring = side * 1.2;
+        let pixels = (ring * self.ui_scale.get()).ceil() as u32;
+        let art = art.map(|(key, image)| {
+            if !motion::reduced() && gif_tiles::animated(image.bytes()) {
+                self.media_tile_weak(
+                    &format!("decor-preview-{pixels}-{key}"),
+                    image,
+                    gif_tiles::TileLook {
+                        pixels: (pixels, pixels),
+                        radius: 0.,
+                        cover: true,
+                        post: None,
+                        wanted: true,
+                    },
+                )
+            } else {
+                img(image).size(px(ring)).into_any_element()
+            }
+        });
         div()
             .relative()
             .size(px(side))
@@ -683,12 +721,13 @@ impl Root {
                     .bg(color("--background-mod-normal"))
                     .children(avatar.map(|image| img(image).size(px(side)).rounded_full())),
             )
-            .children(art.map(|image| {
+            .children(art.map(|art| {
                 div()
                     .absolute()
                     .left(px(-side * 0.1))
                     .top(px(-side * 0.1))
-                    .child(img(image).size(px(side * 1.2)))
+                    .size(px(ring))
+                    .child(art)
             }))
     }
 
@@ -717,7 +756,7 @@ impl Root {
                         .text_color(color("--control-secondary-text-default"))
                         .hover(|style| style.bg(color("--control-secondary-background-hover")))
                 })
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         let started = on();
         div()
@@ -729,7 +768,7 @@ impl Root {
                     div()
                         .text_size(px(14.))
                         .text_color(color("--text-default"))
-                        .child("Enable Decor to change your avatar decoration."),
+                        .child(dc_intl::tr("Enable Decor to change your avatar decoration.")),
                 )
             })
             .when(started, |this| {
@@ -738,34 +777,30 @@ impl Root {
                         .flex()
                         .gap(px(4.))
                         .child(
-                            small("decor-change", "Change Decoration", true)
+                            small("decor-change", dc_intl::tr("Change Decoration"), true)
                                 .on_click(cx.listener(|this, _, _, cx| this.decor_change(cx))),
                         )
                         .when(can_remove, |this| {
-                            this.child(small("decor-remove", "Remove Decoration", false).on_click(
+                            this.child(small("decor-remove", dc_intl::tr("Remove Decoration"), false).on_click(
                                 cx.listener(|this, _, _, cx| this.decor_select(None, cx)),
                             ))
                         }),
                 )
                 .child(
                     div()
-                        .flex()
-                        .gap(px(4.))
                         .text_size(px(14.))
                         .text_color(color("--text-default"))
-                        .child("You can also access Decor decorations from the")
-                        .child(
-                            div()
-                                .id("decor-profiles-link")
-                                .cursor_pointer()
-                                .text_color(color("--text-link"))
-                                .hover(|style| style.underline())
-                                .child("Profiles")
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.open_profile_editor(cx)),
-                                ),
-                        )
-                        .child("page."),
+                        .child(message_text::linked_message(
+                            "decor-profiles-link",
+                            "plugin.decor.access-from-profiles",
+                            &[],
+                            {
+                                let root = cx.entity().downgrade();
+                                move |_, _, cx| {
+                                    let _ = root.update(cx, |this, cx| this.open_profile_editor(cx));
+                                }
+                            },
+                        )),
                 )
             })
             .into_any_element()
@@ -785,7 +820,7 @@ impl Root {
         let asset = with(|state| state.users.asset(me).map(str::to_owned));
         let can_remove = self.decor_authorized() && with(|state| state.selected.is_some());
         let config = config();
-        let art = asset.as_deref().map(|asset| image_source(&config, asset));
+        let art = asset.as_deref().map(|asset| image_source(&config, asset, true));
         let preview = if art.is_some() {
             self.decor_avatar(72., art, cx).into_any_element()
         } else {
@@ -905,37 +940,29 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--text-default"))
-                    .child(
-                        "By submitting a decoration, you agree to the guidelines. Not reading these guidelines may                          get your account suspended from creating more decorations in the future.",
-                    )
-                    .child(
-                        div()
-                            .id("decor-guidelines-link")
-                            .cursor_pointer()
-                            .text_color(color("--text-link"))
-                            .hover(|style| style.underline())
-                            .child("the guidelines")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.follow_link(api::GUIDELINES_URL, "the guidelines", cx)
-                            })),
-                    )
+                    .child(message_text::linked_message(
+                        "decor-guidelines-link",
+                        "plugin.decor.agree-to-guidelines",
+                        &[],
+                        Self::decor_guidelines(cx),
+                    ))
                     .into_any_element();
-                modal::render_small(
+                modal::render_small_over_popouts(
                     modal::Spec {
                         id: "decor-guidelines",
-                        title: SharedString::from("Hold on"),
+                        title: SharedString::from(dc_intl::tr("Hold on")),
                         subtitle: None,
                         body: Some(body),
                         buttons: vec![
                             modal::button(
                                 "decor-guidelines-cancel",
-                                "Cancel",
+                                dc_intl::tr("Cancel"),
                                 modal::Tone::Secondary,
                                 |this, _, cx| this.decor_back(cx),
                             ),
                             modal::button(
                                 "decor-guidelines-continue",
-                                "Continue",
+                                dc_intl::tr("Continue"),
                                 modal::Tone::Primary,
                                 |this, _, cx| {
                                     crate::plugins::update(|state| {
@@ -961,26 +988,26 @@ impl Root {
                 }
                 self.decor_create_modal(name, file, preview, submitting, error, cx)
             }
-            Shown::LogOut => modal::render_small(
+            Shown::LogOut => modal::render_small_over_popouts(
                 modal::Spec {
                     id: "decor-log-out",
-                    title: SharedString::from("Log Out"),
+                    title: SharedString::from(dc_intl::tr("Log Out")),
                     subtitle: Some(
                         div()
-                            .child("Are you sure you want to log out of Decor?")
+                            .child(dc_intl::tr("Are you sure you want to log out of Decor?"))
                             .into_any_element(),
                     ),
                     body: None,
                     buttons: vec![
                         modal::button(
                             "decor-log-out-cancel",
-                            "Cancel",
+                            dc_intl::tr("Cancel"),
                             modal::Tone::Secondary,
                             |this, _, cx| this.decor_back(cx),
                         ),
                         modal::button(
                             "decor-log-out-confirm",
-                            "Log Out",
+                            dc_intl::tr("Log Out"),
                             modal::Tone::Critical,
                             |this, _, cx| {
                                 if let Some(me) = this.decor_me() {
@@ -1000,26 +1027,26 @@ impl Root {
             ),
             Shown::Delete(decoration) => {
                 let alt = decoration.alt.clone().unwrap_or_default();
-                modal::render_small(
+                modal::render_small_over_popouts(
                     modal::Spec {
                         id: "decor-delete",
-                        title: SharedString::from("Delete Decoration"),
+                        title: SharedString::from(dc_intl::tr("Delete Decoration")),
                         subtitle: Some(
                             div()
-                                .child(format!("Are you sure you want to delete {alt}?"))
+                                .child(dc_intl::msg!("plugin.decor.are-you-sure-you-want-to-2", name = alt))
                                 .into_any_element(),
                         ),
                         body: None,
                         buttons: vec![
                             modal::button(
                                 "decor-delete-cancel",
-                                "Cancel",
+                                dc_intl::tr("Cancel"),
                                 modal::Tone::Secondary,
                                 |this, _, cx| this.decor_back(cx),
                             ),
                             modal::button(
                                 "decor-delete-confirm",
-                                "Delete",
+                                dc_intl::t("oyYWHE"),
                                 modal::Tone::Critical,
                                 move |this, _, cx| this.decor_delete(decoration.clone(), cx),
                             ),
@@ -1097,7 +1124,7 @@ impl Root {
                 .child(text.to_owned())
         };
         let decoration_tile = |decoration: &Decoration, cx: &mut Context<Self>| {
-            let (key, url) = image_source(&config, &decoration.asset());
+            let (key, url) = image_source(&config, &decoration.asset(), false);
             let picture = self.images.get(&key).cloned();
             if picture.is_none() {
                 self.want_image(key, url, cx);
@@ -1178,7 +1205,7 @@ impl Root {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if pending {
                         this.put_app_toast(
-                            "You already have a decoration pending review".to_owned(),
+                            dc_intl::tr("You already have a decoration pending review").to_owned(),
                             false,
                             cx,
                         );
@@ -1189,8 +1216,8 @@ impl Root {
                 .into_any_element(),
         );
         let mut sections = vec![section(
-            "Your Decorations".to_owned(),
-            Some("You can delete your own decorations by right clicking on them.".to_owned()),
+            dc_intl::tr("Your Decorations").to_owned(),
+            Some(dc_intl::tr("You can delete your own decorations by right clicking on them.").to_owned()),
             items,
         )];
         for preset in &presets {
@@ -1218,7 +1245,7 @@ impl Root {
         });
         let art = active
             .as_ref()
-            .map(|one| image_source(&config, &one.asset()));
+            .map(|one| image_source(&config, &one.asset(), true));
         let preview = div()
             .w(px(200.))
             .flex_none()
@@ -1234,7 +1261,7 @@ impl Root {
                     .text_size(px(16.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child(format!("Part of the {} Preset", preset.name))
+                    .child(dc_intl::msg!("plugin.decor.part-of-the-preset", name = preset.name))
             }))
             .children(active.as_ref().and_then(|one| one.alt.clone()).map(|alt| {
                 div()
@@ -1247,18 +1274,18 @@ impl Root {
                 div()
                     .text_size(px(14.))
                     .text_color(color("--text-default"))
-                    .child(format!("Created by @{name}"))
+                    .child(dc_intl::msg!("+3iypQ", username = format!("@{name}")))
             }))
             .children(active_preset.map(|preset| {
                 let id = preset.id.clone();
                 modal::small_footer_button(
                     modal::button(
                         "decor-copy-preset",
-                        "Copy Preset ID",
+                        dc_intl::tr("Copy Preset ID"),
                         modal::Tone::Secondary,
                         move |this, _, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
-                            this.show_success_toast("Copied to clipboard!".to_owned(), cx);
+                            this.show_success_toast(dc_intl::tr("Copied to clipboard!").to_owned(), cx);
                         },
                     ),
                     cx,
@@ -1276,13 +1303,13 @@ impl Root {
                     .text_size(px(14.))
                     .text_color(color("--text-link"))
                     .hover(|style| style.underline())
-                    .child("Discord Server")
+                    .child(dc_intl::tr("Discord Server"))
                     .on_click(cx.listener(|this, _, _, cx| this.decor_server(cx))),
             )
             .child(modal::small_footer_button(
                 modal::button(
                     "decor-log-out",
-                    "Log Out",
+                    dc_intl::tr("Log Out"),
                     modal::Tone::CriticalSecondary,
                     |_, _, cx| {
                         with(|state| state.dialog = Some(Dialog::LogOut));
@@ -1315,22 +1342,22 @@ impl Root {
             .into_any_element();
         let can_apply = trying.is_some() && !applying;
         let apply = trying.clone().flatten();
-        modal::render_large(
+        modal::render_large_over_layers(
             modal::Spec {
                 id: "decor-change",
-                title: SharedString::from("Change Decoration"),
+                title: SharedString::from(dc_intl::tr("Change Decoration")),
                 subtitle: None,
                 body: Some(body),
                 buttons: vec![
                     modal::button(
                         "decor-change-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         modal::Tone::Secondary,
                         |this, _, cx| this.decor_close(cx),
                     ),
                     modal::button(
                         "decor-change-apply",
-                        "Apply",
+                        dc_intl::t("A8t4Nf"),
                         if can_apply {
                             modal::Tone::Primary
                         } else {
@@ -1394,7 +1421,7 @@ impl Root {
             }))
             .child(
                 div()
-                    .child(heading("File"))
+                    .child(heading(dc_intl::tr("File")))
                     .child(
                         div()
                             .flex()
@@ -1417,23 +1444,23 @@ impl Root {
                                     } else {
                                         "--text-muted"
                                     }))
-                                    .child(filename.unwrap_or_else(|| "Choose a file".to_owned())),
+                                    .child(filename.unwrap_or_else(|| dc_intl::tr("Choose a file").to_owned())),
                             )
                             .child(modal::small_footer_button(
                                 modal::button(
                                     "decor-create-browse",
-                                    "Browse",
+                                    dc_intl::tr("Browse"),
                                     modal::Tone::Primary,
                                     |this, _, cx| this.decor_choose_file(cx),
                                 ),
                                 cx,
                             )),
                     )
-                    .child(note("File should be APNG or PNG.")),
+                    .child(note(dc_intl::tr("File should be APNG or PNG."))),
             )
             .child(
                 div()
-                    .child(heading("Name"))
+                    .child(heading(dc_intl::tr("Name")))
                     .child(
                         div()
                             .cursor_text()
@@ -1450,7 +1477,7 @@ impl Root {
                             .child(name),
                     )
                     .child(note(
-                        "This name will be used when referring to this decoration.",
+                        dc_intl::tr("This name will be used when referring to this decoration."),
                     )),
             );
         let card = |id: &'static str, warning: bool| {
@@ -1475,29 +1502,18 @@ impl Root {
                 .flex()
                 .flex_wrap()
         };
-        let link = |id: &'static str, text: &'static str| {
-            div()
-                .id(id)
-                .cursor_pointer()
-                .text_color(color("--text-link"))
-                .hover(|style| style.underline())
-                .child(text)
-        };
         let body = div()
             .flex()
             .flex_col()
             .gap(px(16.))
             .child(
                 card("decor-create-guidelines", true)
-                    .child("Make sure your decoration does not violate\u{a0}")
-                    .child(
-                        link("decor-create-guidelines-link", "the guidelines").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.follow_link(api::GUIDELINES_URL, "the guidelines", cx)
-                            }),
-                        ),
-                    )
-                    .child("\u{a0}before submitting it."),
+                    .child(div().w_full().child(message_text::linked_message(
+                        "decor-create-guidelines-link",
+                        "plugin.decor.does-not-violate",
+                        &[],
+                        Self::decor_guidelines(cx),
+                    ))),
             )
             .child(
                 div().flex().gap(px(24.)).child(form).child(
@@ -1509,30 +1525,35 @@ impl Root {
             )
             .child(
                 card("decor-create-server", false)
-                    .child("To receive updates on your decoration's review, join\u{a0}")
-                    .child(
-                        link("decor-create-server-link", "Decor's Discord server")
-                            .on_click(cx.listener(|this, _, _, cx| this.decor_server(cx))),
-                    )
-                    .child("\u{a0}and allow direct messages."),
+                    .child(div().w_full().child(message_text::linked_message(
+                        "decor-create-server-link",
+                        "plugin.decor.join-the-server",
+                        &[],
+                        {
+                            let root = cx.entity().downgrade();
+                            move |_, _, cx| {
+                                let _ = root.update(cx, |this, cx| this.decor_server(cx));
+                            }
+                        },
+                    ))),
             )
             .into_any_element();
-        modal::render_large(
+        modal::render_large_over_layers(
             modal::Spec {
                 id: "decor-create",
-                title: SharedString::from("Create Decoration"),
+                title: SharedString::from(dc_intl::tr("Create Decoration")),
                 subtitle: None,
                 body: Some(body),
                 buttons: vec![
                     modal::button(
                         "decor-create-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         modal::Tone::Secondary,
                         |this, _, cx| this.decor_back(cx),
                     ),
                     modal::button(
                         "decor-create-submit",
-                        "Submit for Review",
+                        dc_intl::tr("Submit for Review"),
                         if submitting {
                             modal::Tone::PrimaryLoading
                         } else if filled {
@@ -1579,5 +1600,34 @@ impl Root {
     #[cfg(feature = "capture")]
     pub(crate) fn decor_script_open(&mut self, cx: &mut Context<Self>) {
         self.decor_change(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `getDecorAvatarDecorationURL`: `a_` marks the moving file, and only that one can play.
+    #[test]
+    fn an_animated_decoration_keeps_its_moving_file() {
+        let config = Config::new("");
+        assert_eq!(
+            image_source(&config, "a_hash", true),
+            (
+                "decor:a_hash".to_owned(),
+                "https://ugc.decor.fieryflames.dev/a_hash.png".to_owned()
+            )
+        );
+        assert_eq!(
+            image_source(&config, "a_hash", false),
+            (
+                "decor:hash".to_owned(),
+                "https://ugc.decor.fieryflames.dev/hash.png".to_owned()
+            )
+        );
+        assert_eq!(
+            image_source(&config, "hash", true),
+            image_source(&config, "hash", false)
+        );
     }
 }

@@ -14,6 +14,8 @@
 //! Group DM states are not captured from the official client yet; sizes not in a module or its CSS follow the 1:1
 //! DM rows.
 
+use super::friends::RELATIONSHIP_FRIEND;
+use super::member_row::{MemberLine, MemberList, Probes};
 use super::tooltip::{Side, Tip};
 use super::unread_dms::{avatar, group_icon};
 use super::{Root, color, context_menu, editor_style, icon, modal};
@@ -26,6 +28,7 @@ use gpui::{
     Subscription, Window, div, img, prelude::*, px,
 };
 use serde_json::json;
+use std::cell::Cell;
 use std::sync::Arc;
 
 /// `DismissibleContent.INVITE_NONFRIENDS_TO_GDM_COACHMARK` (module 554146).
@@ -40,6 +43,22 @@ static SOLO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0)
 #[cfg(feature = "capture")]
 pub(super) fn set_solo(channel: Id) {
     SOLO.store(channel, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The scroll position of a group's member list. Another group's list opens at its top.
+#[derive(Default)]
+pub(super) struct MembersScroll {
+    channel: Cell<Option<Id>>,
+    handle: gpui::ScrollHandle,
+}
+
+impl MembersScroll {
+    pub(super) fn of(&self, channel: Id) -> gpui::ScrollHandle {
+        if self.channel.replace(Some(channel)) != Some(channel) {
+            self.handle.set_offset(gpui::point(px(0.), px(0.)));
+        }
+        self.handle.clone()
+    }
 }
 
 /// `maxLength` of the name field.
@@ -95,7 +114,7 @@ pub(super) fn set_owner_request(channel: Id, user: Id) -> Request {
 /// `{n} Members`: the group's people with this account.
 fn member_count_text(channel: &PrivateChannel) -> String {
     let count = channel.recipients.len() + 1;
-    format!("{count} Member{}", if count == 1 { "" } else { "s" })
+    dc_intl::format("pAQJsJ", &[("count", dc_intl::Arg::Num(count as f64))])
 }
 
 /// The body of `PATCH /channels/{id}` for the edits: `name` when it changed, `icon` when it was set or removed.
@@ -328,6 +347,12 @@ impl Root {
                 Some((time, false)) => (Some(time), None),
                 None => (None, None),
             };
+        // Someone in the group is online: the dot, or the ring in its place (`status_ring.rs`). The typing dots take
+        // the place of both.
+        let around = (online && !typing)
+            .then(|| super::status_ring::around("online", 10.))
+            .flatten();
+        let dotted = online && !typing && around.is_none();
         div()
             .id(SharedString::from(format!("dm-{id}")))
             .on_mouse_up(
@@ -354,10 +379,11 @@ impl Root {
             .flex_none()
             .relative()
             .h(px(row_height))
+            .child(super::home::dm_pointer_probe(id, cx))
             .pt(px(1.))
             .pl(px(9.))
             .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::keep_input_for_background_tab))
+            .map(|row| Self::middle_click_tab(row, None, Some(id), cx))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                 let mods = event.modifiers();
                 if (mods.control || mods.platform) && this.background_tab(None, Some(id), cx) {
@@ -395,7 +421,7 @@ impl Root {
                             .when(look.dimmed, |avatar| avatar.opacity(0.3))
                             .child({
                                 use super::typing_avatar::{cutout, spec};
-                                let hole = (typing || online)
+                                let hole = (typing || dotted)
                                     .then(|| cutout(spec(32.), if typing { 1. } else { 0. }));
                                 self.group_art(channel, 32., hole)
                             })
@@ -407,7 +433,8 @@ impl Root {
                                     super::typing_avatar::css_dots(&self.stores.experiments),
                                 ))
                             })
-                            .when(online && !typing, |avatar| {
+                            .children(around)
+                            .when(dotted, |avatar| {
                                 let dot = super::typing_avatar::pill(super::typing_avatar::spec(32.), 0.);
                                 avatar.child(
                                     div()
@@ -448,7 +475,7 @@ impl Root {
                                                 super::plugin_hooks::custom_user_colors::dm_list_color_rgb(id),
                                                 |this, rgb| this.text_color(gpui::rgb(rgb)),
                                             )
-                                            .child(self.private_channel_name(channel)),
+                                            .child(crate::emoji_font::name(self.private_channel_name(channel))),
                                     )
                                     .children(peek_inline),
                             )
@@ -575,15 +602,31 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.group_art(channel, size, None)),
+                    .child(self.group_art(channel, size, None))
+                    // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
+                    .when(super::plugin_hooks::view_icons_group(channel), |this| {
+                        this.relative().child(
+                            div()
+                                .id("group-header-icon")
+                                .absolute()
+                                .inset_0()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.tip = None;
+                                    this.view_icons_open_group(id, cx);
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child(name),
+                    .child(crate::emoji_font::name(name)),
             )
             // Laid out only while hovered (`display: none` otherwise), so the pill grows by 8 + 16px.
             .when(hovered, |this| {
@@ -601,7 +644,7 @@ impl Root {
             "group-header-name-tip",
             // The pencil is laid out when the pointer arrives, and the official tooltip is placed against the widened
             // pill; one frame's wait lets the anchor be re-read after that layout.
-            Tip::text("Edit Group", Side::Bottom).after(16),
+            Tip::text(dc_intl::tr("Edit Group"), Side::Bottom).after(16),
             button,
             cx,
         )
@@ -610,9 +653,11 @@ impl Root {
         .into_any_element()
     }
 
-    /// Whether the member list shows beside a group DM (on by default, as in the official client).
+    /// Whether the member list shows beside a group DM (on by default, as in the official client). Search results take
+    /// its place.
     pub(super) fn group_members_shown(&self) -> bool {
         self.group_members
+            && !self.search_results_open()
             && self.current_dm().is_some_and(|channel| channel.kind == 3)
             && self.new_thread.is_none()
     }
@@ -626,14 +671,8 @@ impl Root {
     ) -> AnyElement {
         let id = channel.id;
         let name = self.private_channel_name(channel);
-        let prefix = "Welcome to the beginning of the ";
-        let text = gpui::StyledText::new(format!("{prefix}{name} group.")).with_highlights([(
-            prefix.len()..prefix.len() + name.len(),
-            gpui::HighlightStyle {
-                font_weight: Some(FontWeight(600.)),
-                ..Default::default()
-            },
-        )]);
+        let opens_picture = super::plugin_hooks::view_icons_group(channel);
+        let text = super::message_text::bold_message("MFwcqO", &[("name", name.as_str().into())]);
         let button =
             |key: &'static str, glyph: &'static str, label: &'static str, primary: bool| {
                 let tint = if primary {
@@ -667,7 +706,7 @@ impl Root {
                     .font_weight(FontWeight(500.))
                     .text_color(color(tint))
                     .child(icon(glyph, 20., tint))
-                    .child(label)
+                    .child(div().min_w_0().truncate().child(label))
             };
         div()
             .pt(px(16.))
@@ -684,6 +723,11 @@ impl Root {
                             .size(px(80.))
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
+                                if opens_picture {
+                                    this.view_icons_open_group(id, cx);
+                                    return;
+                                }
                                 this.open_group_edit(id, window, cx);
                             }))
                             .child(self.group_art(channel, 80., None)),
@@ -695,7 +739,7 @@ impl Root {
                             .line_height(px(40.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--text-strong"))
-                            .child(name),
+                            .child(crate::emoji_font::name(name)),
                     )
                     .child(
                         div()
@@ -714,7 +758,7 @@ impl Root {
                                 button(
                                     "group-welcome-invite",
                                     "dm_add",
-                                    "Invite to Group DM",
+                                    dc_intl::tr("Invite to Group DM"),
                                     true,
                                 )
                                 .on_click(cx.listener(
@@ -724,7 +768,7 @@ impl Root {
                                 )),
                             )
                             .child(
-                                button("group-welcome-edit", "pm_edit", "Edit Group", false)
+                                button("group-welcome-edit", "pm_edit", dc_intl::tr("Edit Group"), false)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_group_edit(id, window, cx);
                                     })),
@@ -795,7 +839,7 @@ impl Root {
                         .line_height(px(16.))
                         .font_weight(FontWeight(700.))
                         .text_color(color("--control-primary-text-default"))
-                        .child("NEW"),
+                        .child(dc_intl::tr("NEW")),
                 )
                 .child(
                     div()
@@ -805,7 +849,7 @@ impl Root {
                         .line_height(px(20.))
                         .font_weight(FontWeight(700.))
                         .text_color(color("--text-strong"))
-                        .child("Invite server members to Group DMs"),
+                        .child(dc_intl::tr("Invite server members to Group DMs")),
                 )
                 .child(
                     div()
@@ -815,7 +859,7 @@ impl Root {
                         .line_height(px(18.))
                         .text_color(color("--text-muted"))
                         .child(
-                            "Search to find specific server members. They\u{2019}ll need to accept your invite before they join the group DM.",
+                            dc_intl::tr("Search to find specific server members. They\u{2019}ll need to accept your invite before they join the group DM."),
                         ),
                 )
                 .child(
@@ -835,7 +879,7 @@ impl Root {
                         .line_height(px(18.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--control-primary-text-default"))
-                        .child("Got It")
+                        .child(dc_intl::t("NX+WJN"))
                         .on_click(cx.listener(move |this, _, _, cx| dismiss(this, cx))),
                 )
                 .into_any_element(),
@@ -866,7 +910,7 @@ impl Root {
     }
 
     /// Its own hover state, so a group row never plays the same person's nameplate elsewhere (the DM list).
-    fn group_member_hover(&mut self, user: Id, inside: bool, cx: &mut Context<Self>) {
+    pub(super) fn group_member_hover(&mut self, user: Id, inside: bool, cx: &mut Context<Self>) {
         let old = self.hovered_group_member;
         if inside {
             self.hovered_group_member = Some(user);
@@ -878,13 +922,15 @@ impl Root {
         }
     }
 
-    /// The open group's people as its member list shows them: the account, then the recipients.
+    /// The open group's people as its member list shows them (408593 `rS`): the account among the recipients, by
+    /// lower-case username.
     pub(super) fn group_member_people(&self) -> Vec<&User> {
         let Some(channel) = self.current_dm() else {
             return Vec::new();
         };
         let me = self.stores.current_user.as_ref();
-        me.map(|me| me.id)
+        let mut people: Vec<&User> = me
+            .map(|me| me.id)
             .into_iter()
             .chain(channel.recipients.iter().copied())
             .filter_map(|id| {
@@ -893,7 +939,23 @@ impl Root {
                     .get(&id)
                     .or_else(|| me.filter(|me| me.id == id))
             })
-            .collect()
+            .collect();
+        people.sort_by_cached_key(|user| user.username.to_lowercase());
+        people
+    }
+
+    /// The status a group's member list shows (408593 `rN`): the account's and a friend's own. Anyone else is drawn
+    /// offline, even when a shared server tells their presence.
+    fn group_member_status(&self, user: Id) -> String {
+        let me = self.stores.current_user.as_ref().map(|me| me.id) == Some(user);
+        if me
+            || (self.stores.relationships.get(&user) == Some(&RELATIONSHIP_FRIEND)
+                && self.shows_presence(user))
+        {
+            self.display_status(user, None)
+        } else {
+            "offline".to_owned()
+        }
     }
 
     /// The member list beside a group (`membersWrap_86es0b`): "Members\u{2014}n", a row per person (the owner with a
@@ -904,115 +966,53 @@ impl Root {
         }
         let channel = self.current_dm()?;
         let owner = channel.owner_id;
-        let count = self.stores.current_user.iter().count() + channel.recipients.len();
+        let channel_id = channel.id;
         let people = self.group_member_people();
+        let count = people.len();
         let density = self.ui_density();
-        let row_w = density.member_row_width();
-        let space_xs = density.space_xs();
         let space_md = density.space_md();
-        let mut rows = Vec::with_capacity(people.len());
-        for user in people {
-            let status = self.stores.status(user.id).to_owned();
-            let uid = user.id;
-            let selected = self
-                .profile
-                .as_ref()
-                .is_some_and(|profile| profile.user == uid);
-            let dimmed = super::member_avatars::member_row_dimmed(&status, selected);
-            let avatar_status = super::member_avatars::member_row_avatar_status(&status);
-            // Module 110574 hands the row's avatar `animateOnHover: !(selected || hovered)`, as in a server's list.
-            let decoration_hovered = super::member_avatars::member_row_decoration_hovered(
-                self.hovered_group_member == Some(uid),
-                selected,
-            );
-            rows.push(
-                div()
-                    .flex_none()
-                    .h(px(density.member_row_height(false)))
-                    .pt(px(1.))
-                    .ml(px(8.))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("group-member-{uid}")))
-                            .h(px(density.member_row_height(false) - 2.))
-                            .w(px(row_w))
-                            .pl(px(space_xs))
-                            .rounded(px(8.))
-                            .cursor_pointer()
-                            .when(dimmed, |this| {
-                                this.opacity(super::member_avatars::OFFLINE_MEMBER_OPACITY)
-                            })
-                            .hover(|style| style.opacity(1.0).bg(color("--background-mod-subtle")))
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                                this.group_member_hover(uid, *inside, cx)
-                            }))
-                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                if event.modifiers().shift {
-                                    this.composer.update(cx, |editor, cx| {
-                                        editor.insert(&format!("<@{uid}> "), cx);
-                                    });
-                                    window.focus(&this.composer.read(cx).focus_handle(cx), cx);
-                                } else {
-                                    let pos = event.position();
-                                    let anchor = gpui::Bounds::new(
-                                        gpui::point(pos.x, pos.y),
-                                        gpui::size(px(1.), px(1.)),
-                                    );
-                                    this.open_profile(uid, anchor, true, cx);
-                                }
-                            }))
-                            .on_mouse_up(
-                                gpui::MouseButton::Right,
-                                cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-                                    this.open_context_menu(
-                                        super::context_menu::Target::User {
-                                            user: uid,
-                                            guild: None,
-                                        },
-                                        event.position,
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            // The server list's 32px avatar: status, decoration and its hover animation.
-                            .child(self.member_avatar(
-                                user,
-                                avatar_status,
-                                false,
-                                decoration_hovered,
-                                cx,
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color("--channels-default"))
-                                    .child(self.dm_display_name(user)),
-                            )
-                            .when(owner == Some(user.id), |this| {
-                                this.child(self.with_tip(
-                                    format!("group-owner-{uid}"),
-                                    super::tooltip::Tip::text(
-                                        dc_intl::t!("MRXZ+x"),
-                                        super::tooltip::Side::Top,
-                                    ),
-                                    div().ml(px(-8.)).child(icon(
-                                        "owner_crown",
-                                        14.,
-                                        "--status-warning",
-                                    )),
-                                    cx,
-                                ))
-                            }),
-                    )
-                    .into_any_element(),
-            );
-        }
+        let scroll = self.group_members_scroll.of(channel_id);
+        let typing = self
+            .stores
+            .typing_users(channel_id, std::time::Instant::now());
+        let statuses: Vec<String> = people
+            .iter()
+            .map(|user| self.group_member_status(user.id))
+            .collect();
+        let first_activity = people
+            .iter()
+            .zip(&statuses)
+            .find(|(user, status)| {
+                status.as_str() != "offline" && self.has_presence_line(user, None)
+            })
+            .map(|(user, _)| user.id);
+        let first_nameplate = people
+            .iter()
+            .find(|user| user.nameplate.is_some())
+            .map(|user| user.id);
+        let rows: Vec<AnyElement> = people
+            .iter()
+            .zip(&statuses)
+            .map(|(user, status)| {
+                self.member_row(
+                    MemberLine {
+                        user,
+                        name: self.dm_display_name(user),
+                        status,
+                        owner: (owner == Some(user.id)).then(|| dc_intl::t("MRXZ+x")),
+                        premium_since: None,
+                        typing: typing.contains(&user.id),
+                        probes: Probes {
+                            activity: first_activity == Some(user.id),
+                            nameplate: first_nameplate == Some(user.id),
+                            ..Probes::default()
+                        },
+                        list: MemberList::Group,
+                    },
+                    cx,
+                )
+            })
+            .collect();
         let room = count < super::group_dm::GROUP_LIMIT;
         let coachmark = room.then(|| self.group_coachmark(cx)).flatten();
         let layout = super::theme_layout();
@@ -1045,35 +1045,40 @@ impl Root {
                         .w(px(self.member_list_width()))
                         .h_full()
                         .bg(color("--background-base-lower"))
+                        .relative()
                         .flex()
                         .flex_col()
-                        .child(
-                            div()
-                                .flex_none()
-                                .h(px(density.member_group_height()))
-                                .pl(px(space_md))
-                                .pt(px(density.space_lg()))
-                                .text_size(px(14.))
-                                .line_height(px(18.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--channels-default"))
-                                .child(format!("Members\u{2014}{count}")),
-                        )
                         .child(
                             div()
                                 .id("group-members-scroll")
                                 .flex_1()
                                 .min_h(px(0.))
                                 .overflow_y_scroll()
+                                .track_scroll(&scroll)
+                                .pb(px(10.))
                                 .flex()
                                 .flex_col()
+                                // The heading is the list's first row and scrolls with it.
+                                .child(
+                                    div()
+                                        .debug_selector(|| "group-members-heading".into())
+                                        .flex_none()
+                                        .h(px(density.member_group_height()))
+                                        .pl(px(space_md))
+                                        .pt(px(density.space_lg()))
+                                        .text_size(px(14.))
+                                        .line_height(px(18.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--channels-default"))
+                                        .child(format!("{}\u{2014}{count}", dc_intl::t("9Oq93m"))),
+                                )
                                 .children(rows)
                                 .when(room, |this| {
                                     this.child(
                                         div().flex_none().h(px(56.)).pl(px(space_md)).pt(px(16.)).child(
                                             div()
                                                 .id("group-members-invite")
-                                                .w(px(density.member_list_width() - 32.))
+                                                .w(px(self.member_list_width() - 32.))
                                                 .h(px(40.))
                                                 .rounded(px(8.))
                                                 .flex()
@@ -1081,6 +1086,8 @@ impl Root {
                                                 .justify_center()
                                                 .gap(px(4.))
                                                 .cursor_pointer()
+                                                .border_1()
+                                                .border_color(color("--control-secondary-border-default"))
                                                 .bg(color("--control-secondary-background-default"))
                                                 .hover(|style| {
                                                     style.bg(color("--control-secondary-background-hover"))
@@ -1094,15 +1101,22 @@ impl Root {
                                                     20.,
                                                     "--control-secondary-text-default",
                                                 ))
-                                                .child("Invite to Group DM")
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .child(dc_intl::t("NB5DFD")),
+                                                )
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.open_add_to_dm(window, cx);
                                                 })),
                                         ),
                                     )
                                 }),
-                        ),
+                        )
+                        .child(super::scrollbar::thin_vertical_fade(scroll)),
                 )
+                .child(self.member_width_handle(cx))
                 .into_any_element(),
         )
     }
@@ -1352,7 +1366,7 @@ impl Root {
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-feedback-critical"))
                 .hover(|style| style.bg(color("--background-mod-subtle")))
-                .child("Remove Icon")
+                .child(dc_intl::t("uY+Nk/"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(open) = this.group_edit.as_mut() {
                         open.icon = Some(None);
@@ -1405,7 +1419,7 @@ impl Root {
         let changed = self.group_edit_changes(cx).is_some();
         let mut save = modal::button(
             "group-edit-save",
-            "Save",
+            dc_intl::t("R3BPH+"),
             if changed {
                 modal::Tone::Primary
             } else {
@@ -1417,13 +1431,13 @@ impl Root {
         Some(modal::render(
             modal::Spec {
                 id: "group-edit-modal",
-                title: "Edit Group".into(),
+                title: dc_intl::tr("Edit Group").into(),
                 subtitle: None,
                 body: Some(body.into_any_element()),
                 buttons: vec![
                     modal::button(
                         "group-edit-cancel",
-                        "Cancel",
+                        dc_intl::t("ETE/oC"),
                         modal::Tone::Secondary,
                         |this, _, cx| this.request_close_group_edit(cx),
                     ),
@@ -1458,17 +1472,7 @@ impl Root {
         let name = self.private_channel_name(channel);
         let silent = open.silent;
         let id = open.channel;
-        let prefix = "Are you sure you want to leave ";
-        let text = gpui::StyledText::new(format!(
-            "{prefix}{name}? You won\u{2019}t be able to re-join this group unless you are re-invited."
-        ))
-        .with_highlights(Some((
-            prefix.len()..prefix.len() + name.len(),
-            gpui::HighlightStyle {
-                font_weight: Some(FontWeight(600.)),
-                ..Default::default()
-            },
-        )));
+        let text = super::message_text::bold_message("SSIVOu", &[("name", name.as_str().into())]);
         let check = div()
             .id("group-leave-silent")
             .mt(px(16.))
@@ -1499,7 +1503,7 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-default"))
-                    .child("Leave without notifying other members"),
+                    .child(dc_intl::tr("Leave without notifying other members")),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(open) = this.group_leave.as_mut() {
@@ -1516,19 +1520,19 @@ impl Root {
         Some(modal::render_small(
             modal::Spec {
                 id: "group-leave-modal",
-                title: format!("Leave '{name}'").into(),
+                title: dc_intl::msg!("hJ5Ap4", name = name).into(),
                 subtitle: None,
                 body: Some(body.into_any_element()),
                 buttons: vec![
                     modal::button(
                         "group-leave-cancel",
-                        "Cancel",
+                        dc_intl::t("ETE/oC"),
                         modal::Tone::Secondary,
                         |this, _, _| this.group_leave = None,
                     ),
                     modal::button(
                         "group-leave-confirm",
-                        "Leave Group",
+                        dc_intl::tr("Leave Group"),
                         modal::Tone::Critical,
                         move |this, _, cx| {
                             let silent = this.group_leave.take().is_some_and(|open| open.silent);

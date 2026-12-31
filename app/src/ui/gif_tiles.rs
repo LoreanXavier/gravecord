@@ -156,6 +156,15 @@ pub(super) fn should_play(visible: bool, focused: bool, wanted: bool) -> bool {
     visible && focused && wanted
 }
 
+/// The pixels of the screen a box of `size` covers.
+fn box_pixels(size: (f32, f32), window: &Window) -> (u32, u32) {
+    let scale = window.scale_factor().max(1.);
+    (
+        (size.0 * scale).round() as u32,
+        (size.1 * scale).round() as u32,
+    )
+}
+
 /// Whether `bytes` is a picture with more than one frame: an animated WebP (`VP8X` with its animation flag), a GIF,
 /// or an animated PNG (an `acTL` chunk before the first `IDAT`).
 pub(crate) fn animated(bytes: &[u8]) -> bool {
@@ -264,7 +273,7 @@ pub(super) fn plays(bytes: &[u8]) -> Option<u32> {
 
 /// Counts encoded frames without decoding pixels so we can decide upfront whether a looping tile fits in
 /// the bounded [`CachedLoop`] budget.
-fn frame_count(bytes: &[u8]) -> Option<usize> {
+pub(crate) fn frame_count(bytes: &[u8]) -> Option<usize> {
     if bytes.starts_with(b"GIF8") {
         if bytes.len() < 13 {
             return None;
@@ -1587,7 +1596,7 @@ pub(super) struct StreamJob {
     sender: Sender<Decoded>,
 }
 
-type Frames = Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>;
+pub(super) type Frames = Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>;
 
 /// Zero-copy `AsRef<[u8]>` adapter over a shared `gpui::Image` so animated decoders read compressed bytes directly
 /// without cloning the entire buffer on poster decode or loop wraparound.
@@ -1619,7 +1628,7 @@ fn past_damaged(
     })
 }
 
-fn frames_of(image: &Arc<gpui::Image>) -> Option<Frames> {
+pub(super) fn frames_of(image: &Arc<gpui::Image>) -> Option<Frames> {
     let bytes = image.bytes();
     let cursor = Cursor::new(ImageBytes(Arc::clone(image)));
     if bytes.starts_with(b"GIF8") {
@@ -1848,7 +1857,7 @@ pub(crate) fn hold_still(still: bool) {
     HELD_STILL.store(still, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn held_still() -> bool {
+pub(super) fn held_still() -> bool {
     HELD_STILL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -2013,6 +2022,22 @@ impl super::Root {
         self.gif_art_rounded(key, image, size, 5., window, cx)
     }
 
+    /// Keeps what `gif_art` of the same picture and size has decoded while it is too far from the view to be built.
+    pub(super) fn keep_gif_art(
+        &self,
+        key: &str,
+        image: &Arc<gpui::Image>,
+        size: (f32, f32),
+        window: &Window,
+    ) {
+        if animated(image.bytes()) {
+            let pixels = box_pixels(size, window);
+            self.gif_tiles
+                .borrow_mut()
+                .register(key, image, pixels, true, None, true);
+        }
+    }
+
     /// `gif_art` with the corner radius of the box it fills (an avatar's is half its side).
     pub(super) fn gif_art_rounded(
         &self,
@@ -2023,12 +2048,7 @@ impl super::Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let scale = window.scale_factor().max(1.);
-        let pixels = (
-            (size.0 * scale).round() as u32,
-            (size.1 * scale).round() as u32,
-        );
-        self.gif_art_pixels(key, image, pixels, radius, None, cx)
+        self.gif_art_pixels(key, image, box_pixels(size, window), radius, None, cx)
     }
 
     /// A tile that always wants to play: `pixels` is the box the frames are decoded to, `post` what is done to each
@@ -2074,9 +2094,21 @@ impl super::Root {
         image: Arc<gpui::Image>,
         look: TileLook,
     ) -> AnyElement {
+        let corners = Corners::all(px(look.radius));
+        self.media_tile_cornered(key, image, look, corners)
+    }
+
+    /// The tile with a radius for each corner, in place of the look's one (a mosaic's cell).
+    pub(super) fn media_tile_cornered(
+        &self,
+        key: &str,
+        image: Arc<gpui::Image>,
+        look: TileLook,
+        corners: Corners<gpui::Pixels>,
+    ) -> AnyElement {
         let TileLook {
             pixels,
-            radius,
+            radius: _,
             cover: cover_fit,
             post,
             wanted,
@@ -2086,7 +2118,10 @@ impl super::Root {
                 .id(gpui::SharedString::from(format!("{key}:still")))
                 .absolute()
                 .size_full()
-                .rounded(px(radius))
+                .rounded_tl(corners.top_left)
+                .rounded_tr(corners.top_right)
+                .rounded_br(corners.bottom_right)
+                .rounded_bl(corners.bottom_left)
                 .when(cover_fit, |this| this.object_fit(gpui::ObjectFit::Cover))
                 .into_any_element();
         }
@@ -2143,7 +2178,7 @@ impl super::Root {
                             let painted = window.paint_image(
                                 bounds,
                                 bounds,
-                                Corners::all(px(radius)),
+                                corners,
                                 image,
                                 0,
                                 false,

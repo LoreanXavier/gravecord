@@ -222,7 +222,7 @@ impl Root {
                 if let Some(url) = self.menu_url() {
                     log_effect("Copy Link", "clipboard text", url.len());
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
-                    self.show_success_toast("Link Copied!".into(), cx);
+                    self.show_success_toast(dc_intl::tr("Link Copied!").into(), cx);
                 }
             }
             // `^(tel|sms|mailto):([^?;]+)`: what follows the scheme, up to a query or a parameter.
@@ -233,7 +233,7 @@ impl Root {
                     let address = rest.split(['?', ';']).next().unwrap_or(rest).to_owned();
                     log_effect("Copy Contact", "clipboard text", address.len());
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(address));
-                    self.show_success_toast("Link Copied!".into(), cx);
+                    self.show_success_toast(dc_intl::tr("Link Copied!").into(), cx);
                 }
             }
             Action::SendSms => {
@@ -273,7 +273,7 @@ impl Root {
                     }
                     self.copy_picture_with_source(key, url, image, cx);
                 } else {
-                    self.show_app_toast("Unable to copy image", cx);
+                    self.show_app_toast(dc_intl::tr("Unable to copy image"), cx);
                 }
             }
             Action::SaveImage => self.save_menu_image(cx),
@@ -319,21 +319,17 @@ impl Root {
             Action::Thread => self.open_new_thread_from(message, window, cx),
             Action::ViewReactions => self.open_view_reactions(message, cx),
             Action::AddReaction => {
-                if let Some(super::menu::OpenMenu { anchor, .. }) = self.last_menu {
+                if let Some(super::menu::OpenMenu { anchor, view, .. }) = self.last_menu {
                     let at = match anchor {
                         super::menu::Anchor::Pointer(at) | super::menu::Anchor::MoreButton(at) => {
                             at
                         }
                     };
-                    self.open_picker(
-                        super::picker::Target::Reaction {
-                            channel: message.channel_id,
-                            message: message.id,
-                        },
-                        at,
-                        window,
-                        cx,
-                    );
+                    let target = super::picker::Target::Reaction {
+                        channel: message.channel_id,
+                        message: message.id,
+                    };
+                    self.in_view(view, |this| this.open_picker(target, at, window, cx));
                 }
             }
             _ => {
@@ -376,10 +372,10 @@ impl Root {
                 }
             });
         match written {
-            Ok(()) => self.show_success_toast("Image Copied!".into(), cx),
+            Ok(()) => self.show_success_toast(dc_intl::tr("Image Copied!").into(), cx),
             Err(reason) => {
                 tracing::warn!(reason, "copy image failed");
-                self.show_app_toast("Unable to copy image", cx);
+                self.show_app_toast(dc_intl::tr("Unable to copy image"), cx);
             }
         }
     }
@@ -392,7 +388,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if picture.bytes().is_empty() {
-            self.show_app_toast("Unable to copy image", cx);
+            self.show_app_toast(dc_intl::tr("Unable to copy image"), cx);
             return;
         }
         let decode = cx
@@ -405,9 +401,47 @@ impl Root {
         .detach();
     }
 
+    /// Copies the picture as it was uploaded: `picture` is only as large as it is shown. That one is copied when the
+    /// original does not come or cannot be decoded.
+    pub(super) fn copy_picture_with_source(
+        &mut self,
+        key: Option<String>,
+        url: Option<String>,
+        picture: std::sync::Arc<gpui::Image>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(original) = self.original_source(key.as_deref(), url.as_deref()) else {
+            self.copy_shown_picture(key, url, picture, cx);
+            return;
+        };
+        let fetched = cx.background_executor().spawn(async move {
+            crate::sounds::fetch_url_limited(&original, MAX_COPIED_BYTES)
+                .and_then(|bytes| {
+                    crate::clipboard_image::decode(&bytes)
+                        .ok_or_else(|| "the original could not be decoded".to_owned())
+                })
+        });
+        cx.spawn(async move |this, cx| {
+            let fetched = fetched.await;
+            let _ = this.update(cx, |this, cx| match fetched {
+                Ok(decoded) => this.finish_copy_decoded(Some(decoded), cx),
+                Err(reason) => {
+                    tracing::warn!(reason, "copy image: the shown size is copied");
+                    this.copy_shown_picture(key, url, picture, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Where the picture shown under `key` is as it was uploaded, when what is shown is a copy of it.
+    pub(super) fn original_source(&self, key: Option<&str>, url: Option<&str>) -> Option<String> {
+        super::media_image::original_url(key.and_then(|key| self.images.remembered_url(key)).or(url)?)
+    }
+
     /// Like [`Self::copy_picture`], transparently reloading bytes from disk cache when `picture` was thinned
     /// while on screen, and triggering a background refetch if the disk entry is gone.
-    pub(super) fn copy_picture_with_source(
+    fn copy_shown_picture(
         &mut self,
         key: Option<String>,
         url: Option<String>,
@@ -419,7 +453,7 @@ impl Root {
             return;
         }
         let Some(source) = self.resolve_image_source(key.as_deref(), url) else {
-            self.show_app_toast("Unable to copy image", cx);
+            self.show_app_toast(dc_intl::tr("Unable to copy image"), cx);
             return;
         };
         let is_shop = key.as_deref().is_some_and(|k| k.starts_with("shop:img:"));
@@ -440,7 +474,7 @@ impl Root {
                     if let Some(key) = key {
                         this.refetch_image_key(key, source);
                     }
-                    this.show_app_toast("Unable to copy image", cx);
+                    this.show_app_toast(dc_intl::tr("Unable to copy image"), cx);
                 }
             });
         })
@@ -457,14 +491,14 @@ impl Root {
         }
     }
 
-    fn menu_media_source(&self) -> (Option<String>, Option<String>) {
+    pub(super) fn menu_media_source(&self) -> (Option<String>, Option<String>) {
         match self.menu_extra.hit.as_ref() {
             Some(super::menu::Hit::Media { key, url }) => (Some(key.clone()), Some(url.clone())),
             _ => (None, None),
         }
     }
 
-    fn resolve_image_source(&self, key: Option<&str>, url: Option<String>) -> Option<String> {
+    pub(super) fn resolve_image_source(&self, key: Option<&str>, url: Option<String>) -> Option<String> {
         key.and_then(|k| self.images.remembered_url(k))
             .map(str::to_owned)
             .or(url)
@@ -498,7 +532,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if image.bytes().is_empty() {
-            self.show_app_toast("Unable to save image", cx);
+            self.show_app_toast(dc_intl::tr("Unable to save image"), cx);
             return;
         }
         let name = image_save_name(url);
@@ -515,8 +549,9 @@ impl Root {
         );
     }
 
-    /// Like [`Self::save_picture`], transparently reloading bytes from disk cache when `image` was thinned
-    /// while on screen, and triggering a background refetch if the disk entry is gone.
+    /// Saves the picture as it was uploaded. One that is shown as it is comes from memory like in
+    /// [`Self::save_picture`], or from the disk cache when `image` was thinned while on screen; a background refetch
+    /// starts if the disk entry is gone.
     pub(super) fn save_picture_with_source(
         &mut self,
         key: Option<String>,
@@ -524,12 +559,17 @@ impl Root {
         image: std::sync::Arc<gpui::Image>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(original) = self.original_source(key.as_deref(), Some(url)) {
+            let name = image_save_name(url);
+            self.save_as(original, &name, super::save_as::SaveKind::Image, cx);
+            return;
+        }
         if !image.bytes().is_empty() {
             self.save_picture(image, url, cx);
             return;
         }
         let Some(source) = self.resolve_image_source(key.as_deref(), Some(url.to_owned())) else {
-            self.show_app_toast("Unable to save image", cx);
+            self.show_app_toast(dc_intl::tr("Unable to save image"), cx);
             return;
         };
         let is_shop = key.as_deref().is_some_and(|k| k.starts_with("shop:img:"));
@@ -549,13 +589,16 @@ impl Root {
                     if let Some(key) = key {
                         this.refetch_image_key(key, source);
                     }
-                    this.show_app_toast("Unable to save image", cx);
+                    this.show_app_toast(dc_intl::tr("Unable to save image"), cx);
                 }
             });
         })
         .detach();
     }
 }
+
+/// The largest file whose picture Copy Image fetches; what is shown is copied for a larger one.
+const MAX_COPIED_BYTES: usize = 100 * 1024 * 1024;
 
 fn image_save_name(url: &str) -> String {
     url.split(['?', '#'])

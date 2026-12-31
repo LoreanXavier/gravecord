@@ -104,24 +104,24 @@ enum BadgeTone {
 pub(super) fn failure_toast_message(reason: FailureReason) -> String {
     match reason {
         FailureReason::NoActiveDevice => {
-            "No active Spotify device found — open Spotify and try again.".to_owned()
+            dc_intl::tr("No active Spotify device found — open Spotify and try again.").to_owned()
         }
-        FailureReason::PremiumRequired => "Spotify Premium is required to Listen Along.".to_owned(),
+        FailureReason::PremiumRequired => dc_intl::tr("Spotify Premium is required to Listen Along.").to_owned(),
         FailureReason::Restricted => {
-            "This Spotify device does not allow remote playback control.".to_owned()
+            dc_intl::tr("This Spotify device does not allow remote playback control.").to_owned()
         }
         FailureReason::DeviceIgnored => {
-            "Spotify device did not start playback — try switching devices.".to_owned()
+            dc_intl::tr("Spotify device did not start playback — try switching devices.").to_owned()
         }
         FailureReason::RateLimited(wait) => {
             let secs = wait.as_secs().max(1);
-            format!("Spotify is rate limiting requests — try again in {secs}s.")
+            dc_intl::msg!("listen.limited", secs = secs)
         }
         FailureReason::Revoked => {
-            "Spotify connection expired — reconnect Spotify in Settings.".to_owned()
+            dc_intl::tr("Spotify connection expired — reconnect Spotify in Settings.").to_owned()
         }
         FailureReason::Transport | FailureReason::Status(_) => {
-            "Could not reach Spotify — please try again.".to_owned()
+            dc_intl::tr("Could not reach Spotify — please try again.").to_owned()
         }
     }
 }
@@ -163,7 +163,7 @@ fn resolve_latest_sync_activity(
     fallback: &Value,
 ) -> (Option<Id>, Value) {
     presence
-        .spotify_activity_merged(user)
+        .spotify_activity_for_sync(user)
         .map(|(scope, act)| (scope, act.clone()))
         .unwrap_or_else(|| (None, fallback.clone()))
 }
@@ -173,30 +173,26 @@ fn format_drift_badge(phase: &SyncPhase, last_drift_ms: Option<i64>) -> (String,
         SyncPhase::Synced => match last_drift_ms {
             Some(drift) => {
                 let secs = drift.abs() as f64 / 1000.0;
-                (format!("In sync (±{secs:.1}s)"), BadgeTone::Positive)
+                (dc_intl::msg!("listen.in-sync-by", secs = dc_intl::fixed(secs, 1)), BadgeTone::Positive)
             }
-            None => ("In sync".to_owned(), BadgeTone::Positive),
+            None => (dc_intl::tr("In sync").to_owned(), BadgeTone::Positive),
         },
-        SyncPhase::Starting { .. } => ("Syncing…".to_owned(), BadgeTone::Neutral),
-        SyncPhase::AwaitingNextTrack { .. } => ("Next track…".to_owned(), BadgeTone::Neutral),
-        SyncPhase::HostLocalFile => ("Local file".to_owned(), BadgeTone::Neutral),
+        SyncPhase::Starting { .. } => (dc_intl::tr("Syncing…").to_owned(), BadgeTone::Neutral),
+        SyncPhase::AwaitingNextTrack { .. } => (dc_intl::tr("Next track…").to_owned(), BadgeTone::Neutral),
+        SyncPhase::HostLocalFile => (dc_intl::tr("Local file").to_owned(), BadgeTone::Neutral),
         SyncPhase::HostPaused { offline: true, .. } => {
-            ("Host offline".to_owned(), BadgeTone::Warning)
+            (dc_intl::tr("Host offline").to_owned(), BadgeTone::Warning)
         }
         SyncPhase::HostPaused { offline: false, .. } => {
-            ("Host paused".to_owned(), BadgeTone::Warning)
+            (dc_intl::tr("Host paused").to_owned(), BadgeTone::Warning)
         }
-        SyncPhase::UserDiverged { .. } => ("Paused".to_owned(), BadgeTone::Warning),
+        SyncPhase::UserDiverged { .. } => (dc_intl::tr("Paused").to_owned(), BadgeTone::Warning),
         SyncPhase::Drifted { drift_ms } => {
             let secs = (*drift_ms as f64 / 1000.0).round() as i64;
-            let text = if secs >= 0 {
-                format!("Out of sync (+{secs}s)")
-            } else {
-                format!("Out of sync ({secs}s)")
-            };
+            let text = dc_intl::msg!("listen.out-of-sync", secs = format!("{secs:+}"));
             (text, BadgeTone::Warning)
         }
-        SyncPhase::Reconnecting { .. } => ("Reconnecting…".to_owned(), BadgeTone::Warning),
+        SyncPhase::Reconnecting { .. } => (dc_intl::tr("Reconnecting…").to_owned(), BadgeTone::Warning),
     }
 }
 
@@ -639,7 +635,8 @@ impl Root {
                 self.spotify_actions.held_play = None;
                 let mut hold = false;
                 if let Some(sync) = self.stores.spotify.syncing_with()
-                    && let Some((_, act)) = self.stores.presence.spotify_activity_merged(sync.user_id)
+                    && let Some((_, act)) =
+                        self.stores.presence.spotify_activity_for_sync(sync.user_id)
                 {
                     let wants_context = !plan.expect_advance
                         && sync.follows_context()
@@ -832,7 +829,7 @@ impl Root {
                 self.spotify_perform(0, Operation::RefreshDevices(account));
             }
             self.put_app_toast(
-                "Spotify isn't active on any device. Play something in Spotify, then sync again.".to_owned(),
+                dc_intl::tr("Spotify isn't active on any device. Play something in Spotify, then sync again.").to_owned(),
                 false,
                 cx,
             );
@@ -923,7 +920,7 @@ impl Root {
                         tracing::info!("Spotify playback auto paused");
                         this.spotify_perform(0, Operation::Pause { account, device });
                         this.put_app_toast(
-                            "Spotify playback auto-paused after 30s of speaking.".to_owned(),
+                            dc_intl::tr("Spotify playback auto-paused after 30s of speaking.").to_owned(),
                             false,
                             cx,
                         );
@@ -1411,7 +1408,7 @@ impl Root {
         } else {
             self.spotify_actions.pending.remove(&request);
             self.put_app_toast(
-                "Host is playing a track that cannot be synced.".to_owned(),
+                dc_intl::tr("Host is playing a track that cannot be synced.").to_owned(),
                 false,
                 cx,
             );
@@ -1468,7 +1465,8 @@ impl Root {
                 && let Some(sync) = self.stores.spotify.syncing_with().cloned()
                 && sync.generation == generation
                 && sync.resource == Resource::Track
-                && let Some((scope, act)) = self.stores.presence.spotify_activity_merged(sync.user_id)
+                && let Some((scope, act)) =
+                    self.stores.presence.spotify_activity_for_sync(sync.user_id)
             {
                 let act = act.clone();
                 if let Some(plan) = self.stores.spotify.start_sync_with_metadata(
@@ -1797,7 +1795,7 @@ impl Root {
             );
             let resync_btn = self.with_tip(
                 "listen-along-resync-tip",
-                tooltip::Tip::text("Re-sync playback", tooltip::Side::Top),
+                tooltip::Tip::text(dc_intl::tr("Re-sync playback"), tooltip::Side::Top),
                 panel_btn("listen-along-resync", "overlay_refresh")
                     .when(is_drifted, |button| {
                         button.bg(color("--control-secondary-background-hover"))
@@ -1810,7 +1808,7 @@ impl Root {
             let picker_open = self.spotify_actions.device_picker_open;
             let device_btn = self.with_tip(
                 "listen-along-device-tip",
-                tooltip::Tip::text("Switch Spotify device", tooltip::Side::Top),
+                tooltip::Tip::text(dc_intl::tr("Switch Spotify device"), tooltip::Side::Top),
                 panel_btn(
                     "listen-along-device",
                     playback_device_icon(
@@ -1869,7 +1867,7 @@ impl Root {
                             .py(px(4.))
                             .text_size(px(12.))
                             .text_color(color("--text-muted"))
-                            .child("No available Spotify devices"),
+                            .child(dc_intl::tr("No available Spotify devices")),
                     );
                 } else {
                     for (idx, (acc, dev_id, label, kind, is_active)) in
@@ -2477,6 +2475,8 @@ mod tests {
             "PRESENCE_UPDATE",
             &json!({"guild_id":"88","user":{"id":"2"},"status":"online","activities":[]}),
         );
+        presence.set_hidden_users(std::sync::Arc::new([2].into()));
+        assert!(presence.spotify_activity_merged(2).is_none());
         let (scope, picked) = resolve_latest_sync_activity(&presence, 2, &stale);
         assert_eq!(scope, Some(77));
         assert_eq!(picked["sync_id"], "freshTrack");

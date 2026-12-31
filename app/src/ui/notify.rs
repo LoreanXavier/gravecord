@@ -14,6 +14,9 @@ use gpui::{
 };
 use serde_json::json;
 
+/// How long closed and opened categories wait for more of them before they are saved.
+const CATEGORY_SAVE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// (seconds, label) of `p()` in module 995102.
 const DURATIONS: [(i64, &str); 6] = [
     (900, "For 15 Minutes"),
@@ -26,16 +29,18 @@ const DURATIONS: [(i64, &str); 6] = [
 
 fn level_label(level: u64) -> &'static str {
     match level {
-        ONLY_MENTIONS => "Only @mentions",
-        NO_MESSAGES => "Nothing",
-        _ => "All Messages",
+        ONLY_MENTIONS => dc_intl::tr("Only @mentions"),
+        NO_MESSAGES => dc_intl::tr("Nothing"),
+        _ => dc_intl::tr("All Messages"),
     }
 }
 
 /// `j7h4AJ` with `toLocaleString(en-US, {month, day: numeric, hour: numeric, minute: 2-digit})`: `11/8, 4:46 AM`.
 pub(crate) fn muted_until(end: chrono::DateTime<chrono::Utc>) -> String {
-    let local = end.with_timezone(&chrono::Local);
-    format!("Muted until {}", local.format("%-m/%-d, %-I:%M %p"))
+    dc_intl::msg!(
+        "j7h4AJ",
+        endTime = super::timestamps::intl_format(end.timestamp_millis(), "Mdjm")
+    )
 }
 
 /// Routes DM overrides (`guild == 0`) to `PATCH /users/@me/guilds/@me/settings` (`{"channel_overrides": ...}`,
@@ -110,6 +115,7 @@ impl Root {
                     .map(|time| time.with_timezone(&chrono::Utc));
             }
         }
+        self.data_revision += 1;
         let (is_dm, body) = channel_override_target(guild, channel, settings);
         let request = if is_dm {
             Request::DmSettings { body }
@@ -119,8 +125,10 @@ impl Root {
         let _ = self.requests.send(request);
     }
 
-    /// Collapses or opens a category (`collapsed` in its channel override).
-    pub(super) fn toggle_category(&mut self, guild: Id, category: Id) {
+    /// Collapses or opens a category (`collapsed` in its channel override). As the official client (module 931260)
+    /// all that change within a moment are saved with one request: each answer carries the whole server's settings,
+    /// so the answers of single requests would open and close the categories again.
+    pub(super) fn toggle_category(&mut self, guild: Id, category: Id, cx: &mut Context<Self>) {
         let collapsed = self
             .stores
             .guild_settings
@@ -128,18 +136,19 @@ impl Root {
             .collapsed;
         self.stores
             .guild_settings
-            .guilds
-            .entry(guild)
-            .or_default()
-            .channels
-            .entry(category)
-            .or_insert(dc_state::guild_settings::Override {
-                message_notifications: INHERIT,
-                ..Default::default()
-            })
-            .collapsed = !collapsed;
-        let body = json!({"guilds": {guild.to_string(): {"channel_overrides": {category.to_string(): {"collapsed": !collapsed}}}}});
-        let _ = self.requests.send(Request::GuildSettings { body });
+            .set_collapsed(guild, category, !collapsed);
+        self.category_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CATEGORY_SAVE_WAIT).await;
+            let _ = this.update(cx, |this, _| this.save_categories());
+        }));
+    }
+
+    pub(super) fn save_categories(&mut self) {
+        if let Some(guilds) = self.stores.guild_settings.take_unsaved_collapses() {
+            let _ = self.requests.send(Request::GuildSettings {
+                body: json!({"guilds": guilds}),
+            });
+        }
     }
 
     pub(super) fn channel_muted_now(&self) -> bool {
@@ -253,6 +262,7 @@ impl Root {
             .items_center()
             .child(
                 div()
+                    .min_w_0()
                     .flex_1()
                     .flex()
                     .flex_col()
@@ -391,7 +401,7 @@ impl Root {
         let mute_row = if muted {
             self.notify_row(
                 "notify-unmute",
-                Self::label("Unmute Channel"),
+                Self::label(dc_intl::tr("Unmute Channel")),
                 own.mute_end.map(muted_until),
                 None,
             )
@@ -405,7 +415,7 @@ impl Root {
         } else {
             self.notify_row(
                 "notify-mute",
-                Self::label("Mute Channel"),
+                Self::label(dc_intl::tr("Mute Channel")),
                 None,
                 Some(
                     svg()
@@ -444,9 +454,9 @@ impl Root {
                 let (label, subtext) = match value {
                     INHERIT => (
                         Self::label(if category.is_some() {
-                            "Use Category Default"
+                            dc_intl::tr("Use Category Default")
                         } else {
-                            "Use Server Default"
+                            dc_intl::tr("Use Server Default")
                         }),
                         Some(level_label(inherited).to_owned()),
                     ),
@@ -457,8 +467,7 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-strong"))
-                            .child("Only\u{a0}")
-                            .child(div().font_weight(FontWeight(600.)).child("@mentions"))
+                            .child(super::message_text::bold_message("L2hmYy", &[]))
                             .into_any_element(),
                         None,
                     ),
@@ -551,7 +560,7 @@ impl Root {
         let mut top: Vec<AnyElement> = Vec::new();
         if !joined {
             top.push(
-                self.notify_row("thread-join", Self::label("Join Thread"), None, None)
+                self.notify_row("thread-join", Self::label(dc_intl::tr("Join Thread")), None, None)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.join_thread(id);
                         this.notify_open = false;
@@ -563,7 +572,7 @@ impl Root {
         let mute = if !joined {
             self.notify_row(
                 "thread-mute-disabled",
-                Self::label("Mute Thread"),
+                Self::label(dc_intl::tr("Mute Thread")),
                 None,
                 None,
             )
@@ -573,7 +582,7 @@ impl Root {
         } else if thread.muted {
             self.notify_row(
                 "thread-unmute",
-                Self::label("Unmute Thread"),
+                Self::label(dc_intl::tr("Unmute Thread")),
                 thread.mute_end.map(muted_until),
                 None,
             )
@@ -586,7 +595,7 @@ impl Root {
             // `mute-channel` (module 57907): the row mutes until it is turned back on, its children are the durations.
             self.notify_row(
                 "thread-mute",
-                Self::label("Mute Thread"),
+                Self::label(dc_intl::tr("Mute Thread")),
                 None,
                 Some(
                     svg()
@@ -612,13 +621,13 @@ impl Root {
         };
         top.push(mute);
         let levels: [(&'static str, &'static str, u64); 3] = [
-            ("thread-all", "All Messages", dc_state::THREAD_ALL_MESSAGES),
+            ("thread-all", dc_intl::tr("All Messages"), dc_state::THREAD_ALL_MESSAGES),
             (
                 "thread-mentions",
-                "Only @mentions",
+                dc_intl::tr("Only @mentions"),
                 dc_state::THREAD_ONLY_MENTIONS,
             ),
-            ("thread-nothing", "Nothing", dc_state::THREAD_NO_MESSAGES),
+            ("thread-nothing", dc_intl::tr("Nothing"), dc_state::THREAD_NO_MESSAGES),
         ];
         let level_rows: Vec<AnyElement> = levels
             .into_iter()
@@ -638,7 +647,7 @@ impl Root {
             })
             .collect();
         let leave = joined.then(|| {
-            self.notify_row("thread-leave", Self::label("Leave Thread"), None, None)
+            self.notify_row("thread-leave", Self::label(dc_intl::tr("Leave Thread")), None, None)
                 .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                     if *inside && this.notify_submenu.is_some() {
                         this.notify_submenu = None;
@@ -749,7 +758,7 @@ impl Root {
                     self.submenu_item(
                         SharedString::from(format!("mute-for-{index}")),
                         None,
-                        label.to_owned(),
+                        dc_intl::tr(label).to_owned(),
                         34.,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -777,6 +786,91 @@ impl Root {
             })
             .collect();
         Some(self.submenu_frame(rows, row, window))
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod category_tests {
+    use super::*;
+    use crate::net::request_channel;
+    use crate::ui::context_menu::{Act, Target};
+    use gpui::{AppContext, TestAppContext};
+
+    const GUILD: Id = 10;
+
+    #[gpui::test]
+    fn categories_closed_together_are_saved_together(cx: &mut TestAppContext) {
+        let (requests, mut queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let cx = cx.add_empty_window();
+        let root = cx.update(|_, cx| cx.new(|cx| Root::new(requests, updates, cx)));
+        root.update(cx, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &json!({
+                    "user": {"id": "1", "username": "me"},
+                    "guilds": [{"id": "10", "properties": {"name": "fixture", "owner_id": "1"}, "channels": [
+                        {"id": "11", "type": 4, "name": "one", "position": 0},
+                        {"id": "12", "type": 4, "name": "two", "position": 1},
+                        {"id": "13", "type": 0, "name": "chat", "position": 0, "parent_id": "11"},
+                        {"id": "14", "type": 0, "name": "alone", "position": 0}
+                    ]}],
+                    "user_guild_settings": {"entries": [{"guild_id": "10", "message_notifications": 1,
+                        "channel_overrides": [{"channel_id": "12", "message_notifications": 2}]}]}
+                }),
+            );
+            root.toggle_category(GUILD, 11, cx);
+            root.toggle_category(GUILD, 12, cx);
+            // The answer to an older save.
+            root.stores.dispatch(
+                "USER_GUILD_SETTINGS_UPDATE",
+                &json!({"guild_id": "10", "message_notifications": 1, "channel_overrides": [
+                    {"channel_id": "11", "collapsed": false},
+                    {"channel_id": "12", "message_notifications": 2, "collapsed": false}
+                ]}),
+            );
+            assert!(root.stores.guild_settings.channel(GUILD, 11).collapsed);
+            assert!(root.stores.guild_settings.channel(GUILD, 12).collapsed);
+        });
+        let mut saves = || {
+            std::iter::from_fn(|| queue.try_recv())
+                .filter_map(|request| match request {
+                    Request::GuildSettings { body } => Some(body),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(saves().is_empty());
+        cx.executor().advance_clock(CATEGORY_SAVE_WAIT);
+        cx.run_until_parked();
+        assert_eq!(
+            saves(),
+            [json!({"guilds": {"10": {"channel_overrides": {
+                "11": {"collapsed": true}, "12": {"collapsed": true}}}}})]
+        );
+        root.read_with(cx, |root, _| {
+            let picked = |target| {
+                let rows = root.context_sub_rows(Act::Notifications, target);
+                assert_eq!(rows.len(), 4);
+                let on: Vec<_> = rows.iter().filter(|row| row.on).collect();
+                assert_eq!(on.len(), 1);
+                (rows[0].label.clone(), on[0].label.clone())
+            };
+            let text = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+            assert_eq!(picked(Target::Category(12)), text("Use Server Default", "Nothing"));
+            assert_eq!(
+                picked(Target::Category(11)),
+                text("Use Server Default", "Use Server Default")
+            );
+            assert_eq!(
+                picked(Target::Channel(13)),
+                text("Use Category Default", "Use Category Default")
+            );
+            assert_eq!(
+                picked(Target::Channel(14)),
+                text("Use Server Default", "Use Server Default")
+            );
+        });
     }
 }
 

@@ -238,8 +238,9 @@ impl Root {
         if gift {
             let filter_editor = cx.new(|cx| {
                 let mut editor = Editor::new(editor_style(), cx);
+                editor.set_keeps_text(true);
                 editor.set_scrolling_single_line();
-                editor.set_placeholder(dc_intl::t("R0vK0N").to_owned());
+                editor.set_placeholder_key("R0vK0N");
                 editor
             });
             let filter_sub = cx.subscribe(&filter_editor, |this, _, event: &EditorEvent, cx| {
@@ -255,6 +256,7 @@ impl Root {
                 let mut style = editor_style();
                 style.text = "--text-strong".into();
                 let mut editor = Editor::new(style, cx);
+                editor.set_keeps_text(true);
                 editor.set_max_height(px(92.));
                 editor.set_max_utf16(GIFT_MESSAGE_LIMIT);
                 editor.set_text(dc_intl::t("ZkOo1U"));
@@ -383,7 +385,7 @@ impl Root {
         if source.invalid {
             if let Some(checkout) = self.shop.fiat_checkout.as_mut() {
                 checkout.error = Some(
-                    "Selected payment method is invalid. Please select or add another payment method."
+                    dc_intl::tr("Selected payment method is invalid. Please select or add another payment method.")
                         .to_owned(),
                 );
             }
@@ -855,17 +857,18 @@ impl Root {
         let holder = target_user
             .cloned()
             .or_else(|| self.stores.current_user.clone());
-        let user_avatar = holder
-            .as_ref()
-            .and_then(|u| self.shop_user_avatar_image(u, 160));
         let display_name = holder.as_ref().map(user_display).unwrap_or_default();
-        let avatar_circle = |avatar_px: f32, fallback_name: &str| -> AnyElement {
-            let inner: AnyElement = match user_avatar.clone() {
-                Some(image) => img(image)
-                    .size_full()
-                    .rounded_full()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .into_any_element(),
+        let avatar_circle = |this: &mut Self,
+                             avatar_px: f32,
+                             highlighted: bool,
+                             fallback_name: &str,
+                             cx: &mut Context<Self>|
+         -> AnyElement {
+            let picture = holder
+                .as_ref()
+                .and_then(|u| this.shop_avatar_art(u, avatar_px, 160, highlighted, cx));
+            let inner = match picture {
+                Some(picture) => picture,
                 None => text(avatar_px * 0.44, avatar_px * 0.55, 700., "--white")
                     .child(
                         fallback_name
@@ -916,7 +919,7 @@ impl Root {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(avatar_circle(avatar_px, &display_name))
+                            .child(avatar_circle(self, avatar_px, true, &display_name, cx))
                             .children(deco_art),
                     )
                     .into_any_element()
@@ -1004,7 +1007,7 @@ impl Root {
                                     .p(px(3.))
                                     .rounded_full()
                                     .bg(color("--background-surface-high"))
-                                    .child(avatar_circle(size * 0.22, &display_name)),
+                                    .child(avatar_circle(self, size * 0.22, false, &display_name, cx)),
                             )
                             .when(!display_name.is_empty(), |card| {
                                 card.child(
@@ -1375,7 +1378,7 @@ impl Root {
                                                 .py(px(10.))
                                                 .child(
                                                     text(13., 18., 400., "--text-muted")
-                                                        .child("No matching friends found."),
+                                                        .child(dc_intl::tr("No matching friends found.")),
                                                 ),
                                         )
                                     })
@@ -1527,7 +1530,7 @@ impl Root {
             .when(validity == RecipientValidity::Checking, |col| {
                 col.child(
                     text(12., 16., 500., "--text-muted")
-                        .child("Checking recipient eligibility..."),
+                        .child(dc_intl::tr("Checking recipient eligibility...")),
                 )
             });
 
@@ -1657,7 +1660,7 @@ impl Root {
                                         cx.notify();
                                     }))
                                     .child(
-                                        text(12., 16., 500., "--text-link").child("Clear sound"),
+                                        text(12., 16., 500., "--text-link").child(dc_intl::tr("Clear sound")),
                                     ),
                             )
                         })
@@ -1673,7 +1676,7 @@ impl Root {
                                         cx.notify();
                                     }))
                                     .child(
-                                        text(12., 16., 500., "--text-link").child("Clear confetti"),
+                                        text(12., 16., 500., "--text-link").child(dc_intl::tr("Clear confetti")),
                                     ),
                             )
                         }),
@@ -2287,7 +2290,7 @@ impl Root {
                                     )
                                     .child(text(15., 20., 700., "--text-strong").child(
                                         if invoice_loading {
-                                            "Calculating...".to_owned()
+                                            dc_intl::tr("Calculating...").to_owned()
                                         } else {
                                             total_text
                                         },
@@ -2612,7 +2615,7 @@ impl Root {
                     .border_color(color("--border-subtle"))
                     .child(
                         text(13., 18., 500., "--text-muted")
-                            .child("After saving your payment method in Discord Billing, click Refresh below to return to checkout."),
+                            .child(dc_intl::tr("After saving your payment method in Discord Billing, click Refresh below to return to checkout.")),
                     ),
             )
             .into_any_element();
@@ -2685,13 +2688,13 @@ impl Root {
             .gap(px(12.))
             .child(
                 text(14., 20., 400., "--text-default").child(
-                    "We just sent a verification email to confirm this purchase. Click the link in your email, then return here to complete your order.",
+                    dc_intl::tr("We just sent a verification email to confirm this purchase. Click the link in your email, then return here to complete your order."),
                 ),
             )
             .when(resent, |col| {
                 col.child(
                     text(13., 18., 600., "--text-feedback-positive")
-                        .child("Verification email resent."),
+                        .child(dc_intl::tr("Verification email resent.")),
                 )
             })
             .when_some(error, |col, err| {
@@ -2843,7 +2846,7 @@ impl Root {
         let recipient = recipient_user
             .as_ref()
             .map(user_display)
-            .unwrap_or_else(|| "your friend".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("your friend").to_owned());
         let direct_sent = recipient_user.is_some() && gift_code.is_none();
         let art = self.shop_checkout_gift_preview(
             product,
@@ -2878,12 +2881,12 @@ impl Root {
                     .child(art),
             )
             .child(text(18., 24., 700., "--text-strong").child(if direct_sent {
-                format!("Gift sent to {recipient}!")
+                dc_intl::msg!("gift.sent-to", name = recipient)
             } else {
                 format!("{} {recipient}!", dc_intl::t("zOmK9N"))
             }))
             .child(text(13., 18., 500., "--text-muted").child(if direct_sent {
-                format!("Sent directly to {recipient}'s DM.")
+                dc_intl::msg!("gift.sent-dm", name = recipient)
             } else {
                 dc_intl::t("/s1xR7").to_owned()
             }))
@@ -2948,9 +2951,9 @@ impl Root {
 
         let dm_btn = recipient_id.map(|uid| {
             let label = if link_for_dm.is_some() {
-                "Send in DM"
+                dc_intl::tr("Send in DM")
             } else {
-                "View DM"
+                dc_intl::tr("View DM")
             };
             small_button(
                 "shop-checkout-gift-dm",

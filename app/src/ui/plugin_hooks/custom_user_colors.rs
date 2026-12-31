@@ -17,7 +17,7 @@ use std::cell::RefCell;
 
 const ID: &str = "CustomUserColors";
 
-const SWATCHES: [&str; 12] = [
+pub(super) const SWATCHES: [&str; 12] = [
     "#1abc9c", "#2ecc71", "#3498db", "#9b59b6", "#e91e63", "#f1c40f", "#e67e22", "#e74c3c",
     "#95a5a6", "#607d8b", "#5865f2", "#ffffff",
 ];
@@ -32,6 +32,10 @@ struct ColorDialog {
 
 thread_local! {
     static DIALOG: RefCell<Option<ColorDialog>> = const { RefCell::new(None) };
+}
+
+pub(super) fn is_open() -> bool {
+    DIALOG.with_borrow(Option::is_some)
 }
 
 fn on_in(state: &State) -> bool {
@@ -205,6 +209,7 @@ impl Root {
                     .gap(px(10.))
                     .child(
                         div()
+                            .flex_none()
                             .size(px(28.))
                             .rounded(px(6.))
                             .border_1()
@@ -213,6 +218,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(15.))
                             .font_weight(FontWeight(600.))
                             .text_color(rgb(preview_rgb))
@@ -234,28 +240,28 @@ impl Root {
         Some(modal::render(
             modal::Spec {
                 id: "custom-user-colors-modal",
-                title: "Set Custom Color".into(),
+                title: dc_intl::tr("Set Custom Color").into(),
                 subtitle: Some(
                     div()
                         .text_color(color("--text-muted"))
-                        .child(format!("Pick a hex color for {title}"))
+                        .child(dc_intl::msg!("plugin.custom-user-colors.pick-a-hex-color-for", title = title))
                         .into_any_element(),
                 ),
                 body: Some(body.into_any_element()),
                 buttons: vec![
                     modal::button(
                         "custom-color-clear",
-                        "Reset Color",
+                        dc_intl::tr("Reset Color"),
                         Tone::CriticalSecondary,
                         move |this, _, cx| {
                             set_color_hex(target_id, None);
                             close();
-                            this.put_app_toast("Custom color cleared.".to_owned(), true, cx);
+                            this.put_app_toast(dc_intl::tr("Custom color cleared.").to_owned(), true, cx);
                         },
                     ),
                     modal::button(
                         "custom-color-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         Tone::Secondary,
                         |_, _, cx| {
                             close();
@@ -264,7 +270,7 @@ impl Root {
                     ),
                     modal::button(
                         "custom-color-save",
-                        "Save Color",
+                        dc_intl::tr("Save Color"),
                         if valid {
                             Tone::Primary
                         } else {
@@ -280,7 +286,7 @@ impl Root {
                                 && set_color_hex(target_id, Some(&raw)).is_some()
                             {
                                 close();
-                                this.put_app_toast("Saved custom color.".to_owned(), true, cx);
+                                this.put_app_toast(dc_intl::tr("Saved custom color.").to_owned(), true, cx);
                             }
                         },
                     ),
@@ -304,5 +310,71 @@ mod tests {
         let state = State::default();
         assert!(!on_in(&state));
         assert!(!dm_list_in(&state));
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    /// Someone with a gradient role in the open server, whose custom colour takes the gradient's place.
+    #[test]
+    fn a_custom_colour_takes_the_place_of_the_role_gradient() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| custom_over_gradient(&mut TestAppContext::single()))
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn custom_over_gradient(cx: &mut TestAppContext) {
+        const PERSON: Id = 910_011;
+        let (requests, _queue) = crate::net::request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
+        let user = json!({"id": PERSON.to_string(), "username": "ann", "discriminator": "0"});
+        root.update(cx, |root, _| {
+            root.stores.dispatch(
+                "READY",
+                &json!({
+                    "user": {"id": "1", "username": "me", "discriminator": "0"},
+                    "guilds": [{
+                        "id": "100", "name": "fixture", "channels": [],
+                        "features": ["ENHANCED_ROLE_COLORS"],
+                        "roles": [{"id": "101", "name": "pair", "position": 3, "color": 1,
+                            "colors": {"primary_color": 1, "secondary_color": 2, "tertiary_color": null}}],
+                        "members": [{"user": user.clone(), "roles": ["101"]}],
+                    }],
+                    "private_channels": [],
+                }),
+            );
+            root.stores.dispatch(
+                "GUILD_MEMBER_ADD",
+                &json!({"guild_id": "100", "user": user.clone(), "roles": ["101"]}),
+            );
+            root.guild = Some(100);
+        });
+        let gradient = |cx: &mut gpui::VisualTestContext, member_list| {
+            root.read_with(cx, |root, _| {
+                let user = root.stores.users.get(&PERSON).unwrap().clone();
+                root.name_gradient_of(&user, member_list).is_some()
+            })
+        };
+        set_color_hex(PERSON, Some("#00ff00"));
+        assert!(gradient(cx, false) && gradient(cx, true), "the plugin is off");
+        crate::plugins::update(|state| state.set_enabled(ID, true));
+        let custom = (gradient(cx, false), gradient(cx, true));
+        crate::plugins::update(|state| state.set_enabled(ID, false));
+        set_color_hex(PERSON, None);
+        assert_eq!(custom, (false, false));
+        // The inbox names a message's author by the message's own server, whichever is open.
+        root.update(cx, |root, _| {
+            root.guild = None;
+            assert!(root.name_gradient_in(Some(100), PERSON, false).is_some());
+            assert!(root.name_gradient_in(None, PERSON, false).is_none());
+        });
     }
 }
