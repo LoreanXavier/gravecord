@@ -76,7 +76,7 @@ pub(super) const WIDTH: f32 = 480.;
 /// The narrowest the resize handle takes the panel.
 const MIN_WIDTH: f32 = 400.;
 /// The chat column keeps at least this much before the panel floats over it instead (the same capture leaves 417).
-const CHAT_MIN: f32 = 400.;
+pub(super) const CHAT_MIN: f32 = 400.;
 /// `--chat-resize-handle-width`: the gap between the chat column and the panel.
 pub(super) const HANDLE: f32 = 8.;
 

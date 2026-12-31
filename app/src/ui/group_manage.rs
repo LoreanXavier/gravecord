@@ -1071,7 +1071,7 @@ impl Root {
                                         div().flex_none().h(px(56.)).pl(px(space_md)).pt(px(16.)).child(
                                             div()
                                                 .id("group-members-invite")
-                                                .w(px(density.member_list_width() - 32.))
+                                                .w(px(self.member_list_width() - 32.))
                                                 .h(px(40.))
                                                 .rounded(px(8.))
                                                 .flex()
@@ -1109,6 +1109,7 @@ impl Root {
                         )
                         .child(super::scrollbar::thin_vertical_fade(scroll)),
                 )
+                .child(self.member_width_handle(cx))
                 .into_any_element(),
         )
     }
