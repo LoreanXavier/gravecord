@@ -80,6 +80,8 @@ mod outbound_loss;
 mod outbound_watch;
 mod playout;
 mod process;
+mod ready_speaker;
+pub use ready_speaker::keep_ready;
 pub mod reconnect;
 pub mod recorder;
 pub mod rtc_stats;

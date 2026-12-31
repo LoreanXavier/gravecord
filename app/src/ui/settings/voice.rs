@@ -2042,29 +2042,31 @@ impl Root {
         self.ptt_held_changed();
     }
 
-    /// A source of push to talk changed (the window's keys, the hook or a keybind): the sound of the state all of
-    /// them make, inside a call.
+    /// A source of push to talk changed (the window's keys, the hook or a keybind). Its sound was played by
+    /// [`set_push_to_talk_held`].
     pub(in crate::ui) fn ptt_held_changed(&mut self) {
         if self.voice.recording {
             release_push_to_talk();
             self.ptt_down = false;
             return;
         }
-        let held = push_to_talk_held();
-        if std::mem::replace(&mut self.ptt_down, held) == held || self.call.is_none() {
-            return;
-        }
-        let push_to_talk = self.voice.stored.effective().push_to_talk;
-        if let Some(sound) =
-            crate::ui::voice_sounds::ptt_sound(held, push_to_talk, self.self_mute || self.self_deaf)
-        {
-            crate::sounds::play_event(sound);
-        }
+        self.ptt_down = push_to_talk_held();
+    }
+
+    /// Tells the threads that see the keys whether push to talk makes a sound now. In a call with push to talk the
+    /// speaker stays open for it, muted or not.
+    pub(in crate::ui) fn sync_ptt_sounds(&self) {
+        let talk = self.call.is_some()
+            && !self.voice.recording
+            && self.voice.stored.effective().push_to_talk;
+        crate::ui::voice_sounds::set_ptt_sounds(talk && !(self.self_mute || self.self_deaf));
+        crate::sounds::keep_speaker_ready(talk);
     }
 
     /// The system-wide hook runs only while connected to voice in push to talk mode with a keybind, and not while the
     /// keybind is being recorded. It never runs in harness runs (nothing there may read the real keyboard).
     pub(in crate::ui) fn sync_ptt_hook(&mut self) {
+        self.sync_ptt_sounds();
         let stored = &self.voice.stored;
         let wanted = !storage::is_capture_run()
             && !self.voice.recording
@@ -3508,9 +3510,16 @@ static TALK: TalkSources = TalkSources::new();
 /// The app-level push to talk switch (`PUSH_TO_TALK_STATE_CHANGE`): `source` holds it or lets go, and the engine is
 /// held while any source holds it. Returns whether push to talk is held now.
 pub(in crate::ui) fn set_push_to_talk_held(source: Talk, held: bool) -> bool {
-    TALK.set(source, held, |any| {
-        dc_voice::prefs().processing.set_push_to_talk_held(any);
-    })
+    let processing = &dc_voice::prefs().processing;
+    let mut moved = false;
+    let any = TALK.set(source, held, |any| {
+        moved = processing.push_to_talk_held() != any;
+        processing.set_push_to_talk_held(any);
+    });
+    if moved {
+        crate::ui::voice_sounds::ptt_moved(any);
+    }
+    any
 }
 
 /// Every source lets go of push to talk.

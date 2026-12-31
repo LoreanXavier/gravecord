@@ -942,6 +942,8 @@ pub fn prefetch_call_sounds() {
             "unmute",
             "deafen",
             "undeafen",
+            "ptt_start",
+            "ptt_stop",
             "disconnect",
         ];
         let _ = std::thread::Builder::new()
@@ -977,6 +979,11 @@ pub fn play_event(sound: &str) -> Option<Handle> {
         return None;
     }
     Some(play_with(sound, EVENT_VOLUME, Output::Default))
+}
+
+/// Keeps a speaker open for short sounds while `on` ([`dc_voice::keep_ready`]).
+pub fn keep_speaker_ready(on: bool) {
+    dc_voice::keep_ready(on && !silenced());
 }
 
 /// The sound heard when a microphone or speaker is picked (`setInputDevice` / `setOutputDevice`, module 827343):

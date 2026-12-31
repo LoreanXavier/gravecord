@@ -730,6 +730,7 @@ impl Root {
     /// long as the microphone's permission is not known (`audioPermissionReady`), which it is here from the start.
     fn after_voice_toggle(&mut self, before: (bool, bool), cx: &mut Context<Self>) {
         super::local_audio::save_self_voice(self.self_mute, self.self_deaf);
+        self.sync_ptt_sounds();
         self.clips_sync_mic_muted();
         // Deafened, nothing the soundboard plays is heard.
         if self.self_deaf {

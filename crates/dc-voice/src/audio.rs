@@ -279,7 +279,7 @@ pub fn default_output_device() -> Option<String> {
     })
 }
 
-fn id_of(device: &cpal::Device) -> Option<String> {
+pub(crate) fn id_of(device: &cpal::Device) -> Option<String> {
     device.id().ok().map(|id| id.id().to_owned())
 }
 pub(crate) fn default_input_id() -> Option<String> {
@@ -440,7 +440,7 @@ impl Follow {
 }
 
 /// Tells a dead stream by its device callback, which counts its calls.
-struct Beat {
+pub(crate) struct Beat {
     seen: u64,
     since: Instant,
     checked: Instant,
@@ -448,7 +448,7 @@ struct Beat {
 }
 
 impl Beat {
-    fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant) -> Self {
         Self {
             seen: 0,
             since: now,
@@ -464,7 +464,7 @@ impl Beat {
     }
 
     /// Whether the open stream has made no call for too long. Said once; each time in a row it takes twice as long.
-    fn stalled(&mut self, calls: u64, now: Instant) -> bool {
+    pub(crate) fn stalled(&mut self, calls: u64, now: Instant) -> bool {
         // This thread stood still too (the PC slept): that says nothing about the device.
         let paused = now.saturating_duration_since(self.checked) > Duration::from_millis(500);
         self.checked = now;
@@ -1375,7 +1375,7 @@ pub(crate) fn output_config(
         .ok_or("Speaker format is unsupported")
 }
 
-fn is_fatal(error: &cpal::Error) -> bool {
+pub(crate) fn is_fatal(error: &cpal::Error) -> bool {
     !matches!(
         error.kind(),
         cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::DeviceChanged
