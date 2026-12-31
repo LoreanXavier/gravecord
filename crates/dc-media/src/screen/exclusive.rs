@@ -29,7 +29,8 @@ use windows::Win32::{
         Shell::{QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState},
         WindowsAndMessaging::{
             GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongW,
-            IsIconic, IsWindowVisible, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
+            IsIconic, IsWindowVisible, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_EX_TRANSPARENT,
         },
     },
 };
@@ -335,7 +336,8 @@ fn above(target: HWND, screen: ScreenRect) -> Above {
                     return Above::Unknown;
                 };
                 if rect.intersects(screen) {
-                    if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 == 0 {
+                    let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                    if style & WS_EX_TRANSPARENT.0 == 0 && !own_overlay(hwnd, style) {
                         return Above::Covered;
                     }
                     found = Above::ClickThrough;
@@ -345,6 +347,13 @@ fn above(target: HWND, screen: ScreenRect) -> Above {
         }
     }
     Above::Unknown
+}
+
+/// The game overlay of this program takes clicks while the pointer is over one of its buttons.
+fn own_overlay(hwnd: HWND, style: u32) -> bool {
+    let overlay = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0;
+    style & overlay == overlay
+        && gdi::window_identity(hwnd).is_some_and(|identity| identity.pid == std::process::id())
 }
 
 /// The performance counter `DXGI_OUTDUPL_FRAME_INFO::LastPresentTime` is measured with.
@@ -490,6 +499,8 @@ pub(crate) struct ExclusiveWatch {
     confirmed: bool,
     /// Another window was above it at the last look ([`Owned::covered`]).
     covered: bool,
+    /// The game stayed black for [`BLACK_SAMPLES_COVERED`] once, so it is no loading screen.
+    stays_black: bool,
     /// The method to go back to.
     before: Method,
     /// When the monitor was last taken, while it is in use.
@@ -515,6 +526,7 @@ impl ExclusiveWatch {
             game: false,
             confirmed: false,
             covered: false,
+            stays_black: false,
             before: Method::GraphicsCapture,
             entered: None,
             monitor_samples: 0,
@@ -566,6 +578,11 @@ impl ExclusiveWatch {
             FrameClass::Real => 0,
             FrameClass::Black | FrameClass::BlackWithCursor => self.black.saturating_add(1),
         };
+        if class == FrameClass::Real {
+            self.stays_black = false;
+        } else if self.black >= BLACK_SAMPLES_COVERED {
+            self.stays_black = true;
+        }
     }
 
     /// Counts the pictures of the current method, once per turn of the worker. `held` is a share that is paused.
@@ -599,7 +616,12 @@ impl ExclusiveWatch {
     /// exclusive may really be black, or let the desktop through, which looks black: there only the rate counts.
     fn blind(&self, exclusive: bool) -> bool {
         if self.covered {
-            self.starved || self.black >= BLACK_SAMPLES_COVERED
+            let enough = if self.stays_black {
+                BLACK_SAMPLES
+            } else {
+                BLACK_SAMPLES_COVERED
+            };
+            self.starved || self.black >= enough
         } else if exclusive || self.game {
             self.confirmed || self.starved || self.black >= BLACK_SAMPLES
         } else {
@@ -1034,7 +1056,15 @@ mod tests {
         share.steps(60_000, covered, FrameClass::Real);
         assert_eq!(share.method, Method::GraphicsCapture);
         // The game itself is black.
-        share.steps(12_000, covered, FrameClass::Black);
+        share.steps(8_000, covered, FrameClass::Black);
+        assert_eq!(share.method, Method::GraphicsCapture);
+        share.steps(4_000, covered, FrameClass::Black);
+        assert_eq!(share.method, Method::ExclusiveWindow);
+        // Known by now: the next window above it costs a moment only.
+        share.steps(5_000, Ok(BUSY), FrameClass::Real);
+        share.step(covered, FrameClass::Real, Some(lost));
+        assert_eq!(share.method, Method::GraphicsCapture);
+        share.steps(3_000, covered, FrameClass::Black);
         assert_eq!(share.method, Method::ExclusiveWindow);
     }
 
