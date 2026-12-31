@@ -14,6 +14,7 @@ use crate::layout::{
     expand_box_shorthand, guilds_overlay_top_bar, guilds_rotated_horizontal, icon_box_of_class,
     panel_of_class, parse_css_content, parse_font_weight,
 };
+use crate::old_names;
 use cssparser::{Parser, ParserInput, Token};
 use dc_tokens::Theme;
 use serde::{Deserialize, Serialize};
@@ -667,7 +668,7 @@ fn parse_rule_list(
                 if !hit_block {
                     continue;
                 }
-                let selector = parser.slice(prelude_start..prelude_end).trim().to_owned();
+                let written = parser.slice(prelude_start..prelude_end).trim();
                 if imports_only {
                     let _ = parser.parse_nested_block(|nested| {
                         skip_block(nested);
@@ -676,11 +677,12 @@ fn parse_rule_list(
                     continue;
                 }
                 state.total_rules += 1;
+                let selector = old_names::current(written);
                 // The text before the block holds the comments written above it as well.
                 let bare = if selector.contains("/*") {
                     Cow::Owned(strip_css_comments(&selector))
                 } else {
-                    Cow::Borrowed(selector.as_str())
+                    Cow::Borrowed(&*selector)
                 };
                 let emoji = crate::emoji::Collector::names_emoji(&bare);
                 if emoji || crate::emoji::Collector::names_button(&bare) {
@@ -873,8 +875,8 @@ fn parse_rule_list(
                             state.matched_rules += 1;
                         } else {
                             state.unsupported_rules += 1;
-                            if state.unsupported_samples.len() < 12 && !selector.is_empty() {
-                                let compact = selector.split_whitespace().collect::<Vec<_>>().join(" ");
+                            if state.unsupported_samples.len() < 12 && !written.is_empty() {
+                                let compact = written.split_whitespace().collect::<Vec<_>>().join(" ");
                                 let clipped = if compact.len() > 72 {
                                     format!("{}...", &compact[..compact.floor_char_boundary(69)])
                                 } else {
@@ -1175,7 +1177,7 @@ fn parse_declaration_block_inner(
                     }
                 }
                 if hit_block {
-                    let sel = parser.slice(start..sel_end).trim().to_owned();
+                    let sel = old_names::current(parser.slice(start..sel_end).trim()).into_owned();
                     let _ = parser.parse_nested_block(|nested| {
                         let decls = parse_declaration_block(nested);
                         if !decls.is_empty() {
@@ -2646,7 +2648,7 @@ fn match_compounds(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
                         saw_root_or_theme = true;
                         specificity = specificity.saturating_add(12);
                     }
-                    // The pinned build's own classes only: a retired hash such as `bg__960e4` matches nothing there.
+                    // The pinned build's own classes; `old_names` has put them in place of the older ones by now.
                     "appmount_gekntr" | "app_yrxzu0" | "app_qbt-jy" | "bg_fd0feh" | "app" => {
                         saw_root_or_theme = true;
                         allow_bg = true;
@@ -3526,8 +3528,8 @@ const WALLPAPER_VARS: [&str; 5] = [
     "--backdrop-image",
 ];
 
-/// Whether `selector` names a class in a hash format the pinned build no longer uses (`bg__960e4`,
-/// `container-2cd8Mz`): such a rule matches nothing on official.
+/// Whether `selector` names a class in a hash format the pinned build no longer uses (`base__01234`,
+/// `card-2cd8Mz`) that `old_names` knows no class for: what the rule styles is not known.
 fn names_a_retired_class(selector: &str) -> bool {
     selector.split('.').skip(1).any(|rest| {
         let class: &str = rest
@@ -3725,8 +3727,8 @@ fn extract_background(
         .flatten()
         .filter(|color| color & 0xff == 0xff);
 
-    // 2. A wallpaper variable the boxes never read, when no box carries a picture: it counts only if a live rule
-    //    elsewhere reads it (Frosted Glass's only reader is the retired `.bg__960e4`, so official shows none).
+    // 2. A wallpaper variable the boxes never read, when no box carries a picture: it counts only if a rule
+    //    elsewhere reads it whose classes are all known.
     if !any_picture {
         for key in WALLPAPER_VARS.into_iter().filter(|key| wallpaper_reads.contains(*key)) {
             if let Some((url, gradient)) = vars.get(key).and_then(|value| background_picture(value)) {
@@ -4796,9 +4798,9 @@ body {
         );
         assert_eq!(res.frame.guilds.background, Some(0x0000_0080));
 
-        // A wallpaper is not a fill, and a class the pinned build no longer has matches nothing.
+        // A wallpaper is not a fill, and the old name of another part's class matches nothing.
         let css = ".guilds_pog62O { background: url(https://example.com/a.png) center; }
-#app-mount .panels__5e434 { background: red; border: none; }";
+#app-mount .panels_f8dc5f { background: red; border: none; }";
         assert_eq!(compile_stylesheets(&[css], Theme::Darker).frame, ThemeFrame::default());
     }
 
@@ -5149,18 +5151,102 @@ body {
         // ClearVision: on the top box, through the attribute form too.
         assert_eq!(shown(".bg_Fd0FEH { background: url('https://example.com/a.png') center/cover; }"), url);
         assert_eq!(shown("[class*=\"bg_\"] { background-image: url('https://example.com/a.png'); }"), url);
-        // Frosted Glass: its only reader is a retired class, and so are the boxes it clears.
+        // Frosted Glass: its reader and the boxes it clears go by their old names.
         let frosted = ":root { --background-image: url('https://example.com/a.png'); }
             #app-mount .bg__960e4 { background: var(--background-image); }
             .app__160d8, .appMount__51fd7, body { background: transparent; }
             .container-2cd8Mz { background: var(--background-image); }";
-        assert_eq!(shown(frosted), None);
+        assert_eq!(shown(frosted), url);
+        // A reader with an old name no class is known for leaves the wallpaper out.
+        let unknown = ":root { --background-image: url('https://example.com/a.png'); }
+            .chat_z_gUBg .base__01234 { background: var(--background-image); }
+            .card-2cd8Mz { background: var(--background-image); }";
+        assert_eq!(shown(unknown), None);
         // A live rule off the boxes that reads the variable keeps it as the wallpaper.
         let read = ":root { --background-image: url('https://example.com/a.png'); }
             .chat_z_gUBg { background: var(--background-image); }";
         assert_eq!(shown(read), url);
         assert!(!super::names_a_retired_class(".theme-darker .visual-refresh .bg_Fd0FEH .app_QbT-Jy"));
-        assert!(super::names_a_retired_class("body .bg__960e4::before"));
+        assert!(super::names_a_retired_class("body .base__01234::before"));
+    }
+
+    #[test]
+    fn a_theme_in_old_class_names_compiles_as_one_in_todays() {
+        let theme = |names: [&str; 14]| {
+            let [app, bg, sidebar, chat, content, header, themed, members, ..] = names;
+            let [.., message, text, time, icon, item, column] = names;
+            let css = format!(
+                ".{app} {{ background: url('https://example.com/a.png') center/cover; }}
+                /* the box above */ .visual-refresh .{bg} {{ background-color: transparent; }}
+                #app-mount :is(.visual-refresh, .theme-dark) .{sidebar}, .{chat} {{ background-color: #102030; }}
+                .{chat} .{content}, .{members} {{ background: #203040 !important; }}
+                .{header}.{themed} {{ background-color: #304050; }}
+                .{members} {{ border-radius: 9px; &::before {{ content: \"Members\"; color: #405060; }} }}
+                .theme-dark .{message}.{text} .{time} {{ color: #506070; }}
+                .{icon} svg {{ color: #607080; }}
+                .{column} {{ .{sidebar} {{ border-radius: 5px; }} }}
+                .{item}:hover {{ background-color: #708090; }}"
+            );
+            compile_stylesheets(&[&css], Theme::Darker)
+        };
+        let today = theme([
+            "app_QbT-Jy",
+            "bg_Fd0FEH",
+            "sidebarList_pog62O",
+            "chat_z_gUBg",
+            "chatContent_z_gUBg",
+            "container_ybUK7Z",
+            "themed_ybUK7Z",
+            "container_86es0b",
+            "wrapper_2i8Bfm",
+            "cozy_2i8Bfm",
+            "timestamp_2i8Bfm",
+            "iconWrapper_ybUK7Z",
+            "channel_zln_tS",
+            "sidebar_pog62O",
+        ]);
+        assert_eq!(today.background.image_url.as_deref(), Some("https://example.com/a.png"));
+        assert_eq!(today.surfaces.timestamp_color, Some(0x5060_70ff));
+        assert_eq!(today.icons.header_bar, Some(0x6070_80ff));
+        assert_eq!(today.frame.sidebar_list.radius, Some(5.));
+        assert_eq!(today.diagnostics.unsupported_rules, 0);
+        let old = theme([
+            "app__160d8",
+            "bg__960e4",
+            "sidebarList_c48ade",
+            "chat_f75fb0",
+            "chatContent_f75fb0",
+            "container__9293f",
+            "themed__9293f",
+            "container_c8ffbb",
+            "wrapper_c19a55",
+            "cozy_c19a55",
+            "timestamp_c19a55",
+            "iconWrapper__9293f",
+            "channel__972a0",
+            "sidebar_c48ade",
+        ]);
+        assert_eq!(old, today);
+        // The same words with the hashes of other parts reach none of these.
+        let other = theme([
+            "app__01234",
+            "bg_67c5da",
+            "sidebarList",
+            "chat__01234",
+            "chatContent",
+            "container_a4d4d9",
+            "themed__01234",
+            "container_a4d4d9",
+            "wrapper__01234",
+            "cozy__01234",
+            "timestamp__01234",
+            "iconWrapper__01234",
+            "channel__01234",
+            "sidebar__01234",
+        ]);
+        assert_eq!(other.background.image_url, None);
+        assert_eq!((other.surfaces, other.frame, other.icons), Default::default());
+        assert_eq!(other.diagnostics.matched_rules, 0);
     }
 
     #[test]

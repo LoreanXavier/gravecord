@@ -11,6 +11,7 @@ pub mod emoji;
 pub mod layout;
 pub mod loader;
 pub mod meta;
+mod old_names;
 pub mod parser;
 pub mod settings;
 
