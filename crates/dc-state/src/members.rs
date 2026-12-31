@@ -209,6 +209,11 @@ impl GuildMembers {
         self.guilds.get(&guild).map_or(&[], Vec::as_slice)
     }
 
+    /// `of` for a reader that shows none of them: the members do not count as asked for.
+    pub fn known(&self, guild: Id) -> &[Member] {
+        self.guilds.get(&guild).map_or(&[], Vec::as_slice)
+    }
+
     /// The member, remembered as asked for whether known or not (`revision`).
     pub fn get(&self, guild: Id, user: Id) -> Option<&Member> {
         self.asked.members().insert((guild, user));

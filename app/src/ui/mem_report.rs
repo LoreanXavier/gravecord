@@ -268,6 +268,15 @@ impl Root {
         for (name, (items, bytes)) in [("plugins.message_log", log), ("plugins.messages_seen", seen)] {
             rows.push(row(name, Size { items, bytes }, Accuracy::Estimate));
         }
+        // Not in the pinned client: the people IRememberYou saved, and MusicControls' lyrics.
+        let people = super::plugin_hooks::i_remember_you::i_remember_you_counts();
+        let people = Size {
+            items: people.users,
+            bytes: people.bytes,
+        };
+        rows.push(row("plugins.remembered_people", people, Accuracy::Estimate));
+        let (items, bytes) = crate::plugins::music_controls::lyrics_size();
+        rows.push(row("plugins.lyrics", Size { items, bytes }, Accuracy::Estimate));
 
         let stores = &self.stores;
         rows.push(row(

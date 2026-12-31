@@ -355,8 +355,6 @@ hidden ui/plugin_hooks/dialogs.rs Dialog.id
 hidden ui/plugin_hooks/edit_users.rs const TAGS
 hidden ui/plugin_hooks/greet_sticker_picker.rs const NAMES
 hidden ui/plugin_hooks/greet_sticker_picker.rs fn greet_picker_run
-hidden ui/plugin_hooks/i_remember_you.rs fn i_remember_you_record_channel
-hidden ui/plugin_hooks/i_remember_you.rs fn i_remember_you_sync_all
 hidden ui/plugin_hooks/remix_revived.rs const SWATCHES
 hidden ui/plugin_hooks/title.rs const ID
 hidden ui/plugin_hooks/translate.rs const ID
@@ -392,6 +390,7 @@ hidden updater.rs .error
 hidden bug_report.rs *
 hidden bug_report/memory.rs *
 hidden mem_report.rs *
+hidden plugins/i_remember_you.rs *
 hidden plugins/message_logger_enhanced/log.rs *
 hidden date_words#1
 drawn ui/settings/actions.rs fn title

@@ -47,6 +47,7 @@ const PARTS: &[&str] = &[
     "global-badges.v1.bin",
     "img-cache",
     "intl",
+    "irememberyou.json",
     "latency",
     "login-art",
     "logs",

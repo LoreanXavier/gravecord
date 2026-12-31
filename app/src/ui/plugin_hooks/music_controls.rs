@@ -8,7 +8,7 @@ use super::action_chip;
 use crate::net::Request;
 use crate::plugins::music_controls::{
     SyncedLyric, TidalSnapshot, active_lyric_index, clear_lyrics_cache, format_duration_ms,
-    get_cached_lyrics, lyrics_cache_count, next_spotify_repeat, parse_tidal_update,
+    get_cached_lyrics, lyrics_are_read, lyrics_cache_count, next_spotify_repeat, parse_tidal_update,
     should_restart_on_previous, spotify_open_url, store_cached_lyrics, store_translated_lyrics,
 };
 use crate::spotify::{Command, Operation};
@@ -371,7 +371,8 @@ impl Root {
                 return;
             }
         }
-        if FAILED_LYRICS.with(|f| f.borrow().contains(track_key)) {
+        // Until the kept lyrics are read nobody knows whether these are among them.
+        if !lyrics_are_read() || FAILED_LYRICS.with(|f| f.borrow().contains(track_key)) {
             return;
         }
         let req_key = format!("{LYRICS_PREFIX}{track_key}");

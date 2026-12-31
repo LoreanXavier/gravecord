@@ -364,6 +364,13 @@ pub(crate) fn snapshot() -> State {
     (*current_cached().state).clone()
 }
 
+/// Writes what plugins still have to write to files of their own, before the program ends. Any thread may call it.
+pub(crate) fn flush_files() {
+    message_logger_enhanced::log::flush_all();
+    i_remember_you::flush_all();
+    music_controls::flush_lyrics();
+}
+
 /// Reads the state without copying it (the settings pages copy it with [`snapshot`]).
 pub(crate) fn with<R>(read: impl FnOnce(&State) -> R) -> R {
     read(&current_cached().state)

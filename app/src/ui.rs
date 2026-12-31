@@ -3182,7 +3182,7 @@ impl Root {
             this.each_chat(|this| this.flush_draft(cx));
             this.flush_audio_sync();
             crate::storage::flush();
-            crate::plugins::message_logger_enhanced::log::flush_all();
+            crate::plugins::flush_files();
             let requests = this.requests.clone();
             let executor = cx.background_executor().clone();
             async move {
@@ -10298,7 +10298,7 @@ impl Root {
         }
         if let Some(ch) = self.channel {
             self.ghosted_on_message(ch);
-            self.i_remember_you_record_channel(ch);
+            self.i_remember_you_record_channel(ch, &content);
         }
         // Built-in plugins that rewrite outgoing text (ClearURLs, TextReplace, WriteUpperCase, AtSomeone).
         let content = crate::plugins::outgoing_send(&content, self.channel);
@@ -22884,6 +22884,8 @@ impl Render for Root {
         // Not in the pinned client: MessageLoggerEnhanced's log opens and closes with it
         // (`plugin_hooks/message_logger_enhanced.rs`).
         self.message_logger_enhanced_prepare(cx);
+        // Not in the pinned client: IRememberYou's list opens and closes with it (`plugin_hooks/i_remember_you.rs`).
+        self.i_remember_you_prepare();
         // Not in the pinned client: MessagePeek drops cached DM previews once it is off
         // (`plugin_hooks/message_peek.rs`).
         self.message_peek_prepare();
