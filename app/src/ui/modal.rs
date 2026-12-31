@@ -1173,8 +1173,7 @@ mod stacking_tests {
             });
             cx.run_until_parked();
         }
-        let shown = shown.borrow().clone();
-        shown
+        shown.take()
     }
 
     #[gpui::test]
