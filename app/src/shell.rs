@@ -138,12 +138,6 @@ impl Shell {
                 }
             }
         }
-        #[cfg(target_os = "linux")]
-        if hidden {
-            if let Screen::Main(root) = &this.screen {
-                root.update(cx, |root, _| root.set_tray_hidden(true));
-            }
-        }
         this
     }
 
@@ -388,6 +382,9 @@ impl Shell {
                 }
             }),
         ];
+        // A main view that opens while the window is hidden (a start in the tray, another account) says so in its menu.
+        #[cfg(target_os = "linux")]
+        root.update(cx, |root, _| root.set_tray_hidden(self.window_hidden));
         self.screen = Screen::Main(root);
         self._pump = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(first) = update_rx.recv().await {
