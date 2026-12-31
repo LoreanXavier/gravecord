@@ -888,6 +888,21 @@ fn theme_text_surfaces() -> dc_themes::ThemeSurfaces {
     held_surfaces()
 }
 
+/// The fill of a channel's row in one of its states, `state` picking it: the theme's for the link and the row behind it
+/// in one colour, with the `stock` token where it names none for the link.
+fn channel_fill(
+    surfaces: &dc_themes::ThemeSurfaces,
+    state: fn(dc_themes::RowFills) -> Option<u32>,
+    stock: Option<&str>,
+) -> Option<gpui::Rgba> {
+    let (link, row) = (state(surfaces.channel_link), state(surfaces.channel_row));
+    if link.is_none() && row.is_none() {
+        return stock.map(color);
+    }
+    let link = link.or_else(|| Some(u32::from(color(stock?)))).unwrap_or(0);
+    Some(rgba(dc_themes::color::over(link, row.unwrap_or(0))))
+}
+
 /// Whether the active CSS theme hides the decorations round avatars, or with `message` those round messages' avatars.
 fn theme_hides_decorations(message: bool) -> bool {
     let surfaces = theme_text_surfaces();
@@ -8679,12 +8694,30 @@ impl Root {
                 }
                 MemberRow::Group { id, count } => {
                     let density = self.ui_density();
-                    let label_style = theme_text_surfaces().member_group_label;
+                    let surfaces = theme_text_surfaces();
+                    let (label_style, filled) = (surfaces.member_group_label, surfaces.member_group_box);
+                    let (mut top, mut left) = (density.space_lg(), density.space_md());
+                    if let Some(filled) = filled {
+                        top = filled.margin[0] + filled.padding[0].unwrap_or(top);
+                        left = filled.margin[2] + filled.padding[1].unwrap_or(left);
+                    }
                     div()
                     .flex_none()
                     .h(px(density.member_group_height()))
-                    .pt(px(density.space_lg()))
-                    .pl(px(density.space_md()))
+                    .pt(px(top))
+                    .pl(px(left))
+                    .children(filled.map(|filled| {
+                        let [top, right, left] = filled.margin;
+                        let most = density.member_group_height() - top;
+                        div()
+                            .absolute()
+                            .top(px(top))
+                            .right(px(right))
+                            .left(px(left))
+                            .h(px(filled.height.map_or(most, |height| height.min(most))))
+                            .rounded(px(filled.radius.unwrap_or(0.)))
+                            .bg(rgba(filled.background))
+                    }))
                     .flex()
                     .flex_row()
                     // `container_kRH1UI` (module 485947): `white-space: nowrap; text-overflow: ellipsis` with no
@@ -8694,7 +8727,9 @@ impl Root {
                     .text_size(px(label_style.size.unwrap_or(14.)))
                     .line_height(px(18.))
                     .font_weight(FontWeight(label_style.weight.map_or(500., f32::from)))
-                    .text_color(color("--channels-default"))
+                    .text_color(
+                        filled.and_then(|filled| filled.color).map_or_else(|| color("--channels-default"), rgba),
+                    )
                     // 282006: the role's icon, 16px with 4px after it (`roleIcon_86es0b`), before the group name.
                     .children(
                         id.parse::<Id>()
@@ -12018,7 +12053,8 @@ impl Root {
                     .collapsed
             });
             let (guild, category) = (self.guild, channel.id);
-            let label_style = theme_text_surfaces().category_label;
+            let surfaces = theme_text_surfaces();
+            let label_style = surfaces.category_label;
             return self
                 .group_stop_hollow(
                     div().id(SharedString::from(format!("category-{}", channel.id))),
@@ -12049,6 +12085,9 @@ impl Root {
                 .h(px(24.))
                 .pl(px(space_md))
                 .pr(px(space_md - space_xs + 9.))
+                .when_some(surfaces.category_box, |row, filled| {
+                    row.bg(rgba(filled.background)).rounded(px(filled.radius.unwrap_or(0.)))
+                })
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(guild) = guild {
@@ -12553,15 +12592,23 @@ impl Root {
                 .flex_col()
                 // `.modeSelected .link`, `.wrapper:hover .link` and `.wrapper:active .link`: the pressed look wins over
                 // the selected one (f4b2f93f8f92b7).
-                .when(selected, |this| {
-                    this.parity("channel-selected")
-                        .bg(color("--interactive-background-selected"))
-                })
+                .when_some(
+                    if selected {
+                        channel_fill(&names, |fills| fills.selected, Some("--interactive-background-selected"))
+                    } else {
+                        channel_fill(&names, |fills| fills.rest, None)
+                    },
+                    |this, fill| this.bg(fill),
+                )
+                .when(selected, |this| this.parity("channel-selected"))
                 .when(!selected && !voice, |this| this.parity("channel-row"))
                 .when(!selected && voice, |this| this.parity("voice-channel-row"))
-                .when(!selected, |this| {
-                    this.hover(|style| style.bg(color("--interactive-background-hover")))
-                })
+                .when_some(
+                    (!selected)
+                        .then(|| channel_fill(&names, |fills| fills.hover, Some("--interactive-background-hover")))
+                        .flatten(),
+                    |this, fill| this.hover(|style| style.bg(fill)),
+                )
                 .active(|style| style.bg(color("--interactive-background-active")))
                 .child(
                     div()
@@ -18770,6 +18817,8 @@ impl Root {
                     .unwrap_or(1.);
                 let unread = matches!(self.rows.get(row_ix + 1), Some(Row::NewDivider { .. }));
                 let red = self.new_line_color();
+                let surfaces = theme_text_surfaces();
+                let filled = if unread { surfaces.date_box_unread } else { surfaces.date_box };
                 // Keep the existing row height when widening the date separator. `margin-inline: 1rem .875rem` sits
                 // inside the scroller's content, which leaves out its 16px scrollbar: 16px in, 30px from the right.
                 div()
@@ -18797,20 +18846,31 @@ impl Root {
                             .child(
                                 div()
                                     .relative()
-                                    .px(px(4.))
+                                    .px(px(filled.and_then(|filled| filled.padding[1]).unwrap_or(4.)))
                                     // `.content_4TfzT5`: the chat's surface, opaque. Its 8px radius does not show on
-                                    // that same surface, and rounded corners would leave a lighter edge.
-                                    .when_some(settings::client_theme::over_chat_fill(), |pill, fill| {
-                                        pill.bg(fill)
+                                    // that same surface, and rounded corners would leave a lighter edge. A theme's
+                                    // own fill has both that radius and the 2px above and below.
+                                    .map(|pill| match filled {
+                                        Some(filled) => pill
+                                            .py(px(filled.padding[0].unwrap_or(2.)))
+                                            .rounded(px(filled.radius.unwrap_or(8.)))
+                                            .bg(rgba(filled.background)),
+                                        None => pill
+                                            .when_some(settings::client_theme::over_chat_fill(), |pill, fill| {
+                                                pill.bg(fill)
+                                            })
+                                            .children(settings::client_theme::token_cover(
+                                                "--background-base-lower",
+                                                0.,
+                                            )),
                                     })
-                                    .children(settings::client_theme::token_cover(
-                                        "--background-base-lower",
-                                        0.,
-                                    ))
                                     .text_size(px(12.))
                                     .line_height(px(13.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(if unread { red } else { color("--text-muted") })
+                                    .text_color(filled.and_then(|filled| filled.color).map_or_else(
+                                        || if unread { red } else { color("--text-muted") },
+                                        rgba,
+                                    ))
                                     .child(date.clone()),
                             ),
                     )
@@ -24562,6 +24622,12 @@ impl Render for Root {
                                         .flex_1()
                                         .min_w(px(0.))
                                         .h_full()
+                                        // `.chat_z_gUBg` holds the header, the messages and the member list, so a
+                                        // theme's fill for it lies behind all three. A chat card has it itself.
+                                        .when_some(
+                                            theme_chat_bg().filter(|_| theme_chat_card().is_none()),
+                                            |chat, fill| chat.bg(fill),
+                                        )
                                         .when(plugin_hooks::dragify::allow_chat_body_drop(), |chat| {
                                             plugin_hooks::dragify::attach_drop_handlers(self, chat, cx)
                                         })
@@ -26984,6 +27050,21 @@ mod tests {
             images.take_wants(),
             vec![("custom:99".to_owned(), missing_url)]
         );
+    }
+
+    #[test]
+    fn a_channel_row_shows_the_links_fill_over_the_rows() {
+        use gpui::rgba;
+        let fills = |hover| dc_themes::RowFills { hover, ..Default::default() };
+        let hovered = |link, row| {
+            let surfaces =
+                dc_themes::ThemeSurfaces { channel_link: fills(link), channel_row: fills(row), ..Default::default() };
+            super::channel_fill(&surfaces, |fills| fills.hover, None)
+        };
+        assert_eq!(hovered(None, None), None);
+        assert_eq!(hovered(Some(0), Some(0x3232_3280)), Some(rgba(0x3232_3280)));
+        assert_eq!(hovered(Some(0x6400_00ff), Some(0x3232_3280)), Some(rgba(0x6400_00ff)));
+        assert_eq!(hovered(None, Some(0x3232_3280)), Some(rgba(0x3232_3280)));
     }
 
     #[test]

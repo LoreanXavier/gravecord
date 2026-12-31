@@ -11,6 +11,7 @@ pub mod emoji;
 pub mod layout;
 pub mod loader;
 pub mod meta;
+mod old_names;
 pub mod parser;
 pub mod settings;
 
@@ -24,12 +25,12 @@ pub(crate) const MAX_EXPANDED: usize = 8 << 20;
 
 pub use emoji::EmojiRules;
 pub use layout::{
-    ChatCard, ComposerBubbles, FrameBox, IconBox, IconTints, LabelStyle, MentionLook, MessageCard, PanelLabel, PanelLabelSlot, PanelLabels,
-    ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, UserDock,
+    ChatCard, ComposerBubbles, FrameBox, IconBox, IconTints, LabelBox, LabelStyle, MentionLook, MessageCard, PanelLabel, PanelLabelSlot,
+    PanelLabels, RowFills, ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, UserDock,
 };
 pub use loader::{LoaderArt, LoaderFont, LoaderShine, ThemeLoader};
 pub use meta::{ThemeMeta, parse_meta};
 pub use parser::{
     FontFaceSpec, GradientSpec, LetterSpacing, ResolvedTheme, ThemeBackground, ThemeDiagnostics, UnderColourTheme,
-    compile_stylesheets, extract_css_url, extract_imports, parse_linear_gradient,
+    compile_stylesheets, compile_themes, extract_css_url, extract_imports, parse_linear_gradient,
 };

@@ -7,7 +7,7 @@
 use dc_themes::settings::ThemeCustomisation;
 use dc_themes::{
     FontFaceSpec, GradientSpec, PanelLabel, PanelLabelSlot, ResolvedTheme, ThemeBackground,
-    ThemeDiagnostics, ThemeLayout, ThemeMeta, ThemeRadii, ThemeSurfaces, compile_stylesheets,
+    ThemeDiagnostics, ThemeLayout, ThemeMeta, ThemeRadii, ThemeSurfaces, compile_themes,
     extract_imports, parse_meta,
 };
 use dc_tokens::Theme;
@@ -1098,6 +1098,8 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
     }
 
     let mut sources: Vec<String> = Vec::new();
+    // Where in `sources` each theme ends.
+    let mut theme_ends: Vec<usize> = Vec::new();
     let mut walk = ImportWalk::default();
     let mut pending: Vec<PendingFetch> = Vec::new();
     let mut value_sheets: Vec<String> = Vec::new();
@@ -1118,6 +1120,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
                         &mut pending,
                         &rt.failed_urls,
                     );
+                    theme_ends.push(sources.len());
                 }
             }
         }
@@ -1139,6 +1142,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
                     &mut pending,
                     &rt.failed_urls,
                 );
+                theme_ends.push(sources.len());
             } else if !rt.failed_urls.contains_key(url) && walk.reserve_fetch() {
                 pending.push(PendingFetch {
                     kind: FetchKind::Css,
@@ -1150,6 +1154,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
         // 3. The values stored for the enabled themes' settings and variables: after every theme, as BetterDiscord
         // puts `bd-theme-settings` after `bd-themes`, and before QuickCSS, as its `customcss` comes last.
         sources.append(&mut value_sheets);
+        theme_ends.push(sources.len());
 
         // 4. QuickCSS (always last so it overrides any enabled theme!)
         if rt.config.quick_css_enabled && !rt.config.quick_css.trim().is_empty() {
@@ -1166,7 +1171,10 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
     }
 
     let refs: Vec<&str> = sources.iter().map(String::as_str).collect();
-    let resolved = Arc::new(compile_stylesheets(&refs, base_theme));
+    theme_ends.push(refs.len());
+    let mut start = 0;
+    let themes: Vec<&[&str]> = theme_ends.iter().map(|&end| &refs[std::mem::replace(&mut start, end)..end]).collect();
+    let resolved = Arc::new(compile_themes(&themes, base_theme));
     crate::ui::emoji_sets::set_theme(&resolved.emoji);
 
     // Queue missing `@font-face` files (Phase 4) and wallpaper images (Phase 5)
@@ -2591,6 +2599,7 @@ impl Drop for TestQuickCssGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dc_themes::compile_stylesheets;
 
     /// Deletes a file a test wrote when the test ends, passed or failed.
     struct RemoveOnDrop(PathBuf);
