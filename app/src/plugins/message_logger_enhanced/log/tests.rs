@@ -176,7 +176,13 @@ fn a_file_that_cannot_be_read_is_not_written_over() {
     wait_read(&log);
     assert!(!log.is_read());
     log.add(&record(2, 7, Status::Deleted), 0, None);
-    log.0.flush();
+    // The save that comes by itself, not a flush: one asked for while that one runs starts another, which could find
+    // no file at all between the two steps below. After a failed save the next one is a long time off.
+    let begun = Instant::now();
+    while log.0.lock().failures == 0 {
+        assert!(begun.elapsed() < Duration::from_secs(30), "no save was tried");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(std::fs::read(dir.file().join("inside")).unwrap(), b"stays");
     assert_eq!(log.len(), 1);
     // Once it can be read, the next save has both.
