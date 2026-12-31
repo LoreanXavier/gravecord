@@ -2390,6 +2390,23 @@ mod root_tests {
     }
 
     #[test]
+    fn the_report_counts_the_log_the_servers_and_the_plugins() {
+        test_root::run(ID, |root, cx| {
+            root.message_logger_enhanced_before("MESSAGE_CREATE", &message(100, "soon gone"));
+            root.message_logger_enhanced_before(
+                "MESSAGE_DELETE",
+                &json!({"id": "100", "channel_id": CHANNEL.to_string()}),
+            );
+            let held = root.held_memory(cx);
+            let counts = held.counts;
+            assert_eq!((counts.logged_messages, counts.servers, counts.channels), (1, 1, 0));
+            assert!(counts.plugins > 0 && !counts.plugins_held_off);
+            let log = held.rows.iter().find(|row| row.name == "plugins.message_log").unwrap();
+            assert!(log.size.items == 1 && log.size.bytes > 0);
+        });
+    }
+
+    #[test]
     fn turned_off_it_lets_go_of_the_log_and_of_the_seen_messages() {
         test_root::run(ID, |root, cx| {
             root.message_logger_enhanced_prepare(cx);

@@ -63,6 +63,31 @@ fn shallow<T>(count: usize) -> Size {
 }
 
 impl Root {
+    /// What the report file of Report a Bug says of the main view.
+    pub(crate) fn held_memory(&self, cx: &App) -> crate::bug_report::memory::Held {
+        let began = std::time::Instant::now();
+        let rows = self.mem_report_rows(cx);
+        let themes = crate::themes::in_use();
+        let (plugins, held_off) = crate::plugins::with(|state| (state.on_ids().len(), !state.master));
+        let [(logged_messages, _), _] =
+            super::plugin_hooks::message_logger_enhanced::message_logger_enhanced_size();
+        crate::bug_report::memory::Held {
+            rows,
+            unfocused: super::voice_video::client_unfocused(cx),
+            counts: crate::bug_report::memory::Counts {
+                plugins,
+                plugins_held_off: held_off,
+                themes: themes.themes,
+                quick_css: themes.quick_css,
+                wallpaper: themes.wallpaper,
+                logged_messages,
+                servers: self.stores.guilds.len(),
+                channels: self.stores.messages.len(),
+            },
+            took: began.elapsed(),
+        }
+    }
+
     /// One row per cache and store. Caches count the pixels or bytes they hold; stores count their elements at their
     /// own size, which leaves out the strings and lists those point to.
     pub(crate) fn mem_report_rows(&self, cx: &App) -> Vec<Row> {
@@ -124,6 +149,15 @@ impl Root {
         ));
         rows.push(row("images.without_bytes", thin, Accuracy::Count));
         let (items, bytes) = super::emoji_sets::size();
+        let wallpaper = crate::themes::in_use().wallpaper;
+        rows.push(row(
+            "images.wallpaper",
+            Size {
+                items: usize::from(wallpaper.is_some()),
+                bytes: wallpaper.unwrap_or(0),
+            },
+            Accuracy::Exact,
+        ));
         rows.push(row("emoji_sets", Size { items, bytes }, Accuracy::Exact));
         let (items, bytes) = super::emoji_names::size_held();
         rows.push(row("emoji_names", Size { items, bytes }, Accuracy::Exact));
@@ -214,7 +248,7 @@ impl Root {
         ));
         let mut fetched = Size::default();
         for body in self.fetched.values() {
-            fetched.add(1, body.to_string().len());
+            fetched.add(1, crate::mem_size::json_len(body));
         }
         rows.push(row("http.fetched_json", fetched, Accuracy::Estimate));
         // Not in the pinned client: MessageLoggerEnhanced's log and the messages it has seen

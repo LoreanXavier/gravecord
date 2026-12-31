@@ -505,6 +505,32 @@ pub fn config_snapshot() -> ThemesConfig {
     rt.config.clone()
 }
 
+/// What is in use of the themes, for the memory report.
+#[derive(Default)]
+pub(crate) struct InUse {
+    pub themes: usize,
+    /// Bytes of Quick CSS.
+    pub quick_css: usize,
+    /// Bytes of the decoded wallpaper, when there is one.
+    pub wallpaper: Option<usize>,
+}
+
+pub(crate) fn in_use() -> InUse {
+    let rt = lock_rt();
+    let config = &rt.config;
+    if !config.enabled {
+        return InUse::default();
+    }
+    InUse {
+        themes: config.enabled_files.len() + config.online_urls.len(),
+        quick_css: if config.quick_css_enabled { config.quick_css.len() } else { 0 },
+        wallpaper: rt
+            .backdrop_cache
+            .as_ref()
+            .map(|cache| cache.image.as_ref().map_or(0, |image| crate::mem_size::render_bytes(image))),
+    }
+}
+
 pub fn local_themes_snapshot() -> Vec<LocalTheme> {
     let mut rt = lock_rt();
     ensure_loaded_locked(&mut rt);
