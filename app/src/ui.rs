@@ -18793,7 +18793,8 @@ impl Root {
                     .unwrap_or(1.);
                 let unread = matches!(self.rows.get(row_ix + 1), Some(Row::NewDivider { .. }));
                 let red = self.new_line_color();
-                let filled = theme_text_surfaces().date_box;
+                let surfaces = theme_text_surfaces();
+                let filled = if unread { surfaces.date_box_unread } else { surfaces.date_box };
                 // Keep the existing row height when widening the date separator. `margin-inline: 1rem .875rem` sits
                 // inside the scroller's content, which leaves out its 16px scrollbar: 16px in, 30px from the right.
                 div()
@@ -18842,13 +18843,10 @@ impl Root {
                                     .text_size(px(12.))
                                     .line_height(px(13.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(if unread {
-                                        red
-                                    } else {
-                                        filled
-                                            .and_then(|filled| filled.color)
-                                            .map_or_else(|| color("--text-muted"), rgba)
-                                    })
+                                    .text_color(filled.and_then(|filled| filled.color).map_or_else(
+                                        || if unread { red } else { color("--text-muted") },
+                                        rgba,
+                                    ))
                                     .child(date.clone()),
                             ),
                     )

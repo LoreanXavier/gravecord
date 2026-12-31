@@ -164,6 +164,8 @@ pub(crate) enum Panel {
     CategoryRow,
     /// `.content_4TfzT5`: the date on the line between two days (560338).
     DateLabel,
+    /// `.isUnread_4TfzT5 .content_4TfzT5`: the date the unread messages start under.
+    DateLabelUnread,
     /// `.wrapper_TNyK-N`: a channel's row in the channel list (f4b2f93f).
     ChannelRow(RowState),
     /// `.link_TNyK-N`: the box in that row official fills when it is hovered or selected.
@@ -749,6 +751,7 @@ pub struct ThemeSurfaces {
     pub member_group_box: Option<LabelBox>,
     pub category_box: Option<LabelBox>,
     pub date_box: Option<LabelBox>,
+    pub date_box_unread: Option<LabelBox>,
 }
 
 /// The fills a theme gives a row at rest, hovered and selected.
@@ -1008,6 +1011,7 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         member_group_box: label_box(Panel::MemberGroupLabel),
         category_box: label_box(Panel::CategoryRow),
         date_box: label_box(Panel::DateLabel),
+        date_box_unread: label_box(Panel::DateLabelUnread),
     }
 }
 

@@ -1314,6 +1314,8 @@ fn push_panel_decls(
                     // .link_TNyK-N` (f4b2f93f).
                     Panel::ChannelLink(RowState::Hover) if specificity < 30 && !important => continue,
                     Panel::ChannelLink(RowState::Selected) if specificity < 20 && !important => continue,
+                    // Official's `.isUnread_4TfzT5 .content_4TfzT5` has a colour alone (560338).
+                    Panel::DateLabelUnread if longhand == "color" && specificity < 20 && !important => continue,
                     panel => panel,
                 };
                 state.order_seq += 1;
@@ -1355,6 +1357,7 @@ fn push_panel_decls(
                             | Panel::MembersInner
                             | Panel::CategoryRow
                             | Panel::DateLabel
+                            | Panel::DateLabelUnread
                     )
                         && !side.to_ascii_lowercase().contains("url(")
                         && !side.to_ascii_lowercase().contains("gradient(");
@@ -1647,6 +1650,7 @@ fn interaction_selector(parts: &[&str]) -> Option<(Panel, usize)> {
             ".vc-switch-slider",
             "rect[fill='white']" | "rect[fill=\"white\"]",
         ] => (Panel::PluginThumbOn, 3),
+        [.., ".isUnread_4TfzT5" | ".divider_4TfzT5.isUnread_4TfzT5", ".content_4TfzT5"] => (Panel::DateLabelUnread, 2),
         [.., ".svg_hqZPsU", "mask"] => (Panel::GuildIconMask, 2),
         [.., ".wrapper_XpIUHy", "svg", "foreignObject"] => (Panel::Avatar, 3),
         [.., ".svg_SZ8p4i", "foreignObject"] => (Panel::MaskedArt, 2),
@@ -2276,9 +2280,12 @@ fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, 
             panel = Panel::HeaderBar;
         }
         specificity = specificity.saturating_add(scope_specificity);
-        match out.iter_mut().find(|(p, _)| *p == panel) {
-            Some(entry) => entry.1 = entry.1.max(specificity),
-            None => out.push((panel, specificity)),
+        let unread = (panel == Panel::DateLabel).then_some(Panel::DateLabelUnread);
+        for panel in std::iter::once(panel).chain(unread) {
+            match out.iter_mut().find(|(p, _)| *p == panel) {
+                Some(entry) => entry.1 = entry.1.max(specificity),
+                None => out.push((panel, specificity)),
+            }
         }
     }
     out
@@ -5866,6 +5873,19 @@ body {
         assert_eq!((category.background, category.radius), (0x6400_00ff, Some(10.)));
         let date = surfaces.date_box.unwrap();
         assert_eq!((date.background, date.color, date.padding), (0x61a5_d8ff, Some(0xffff_ffff), [Some(5.), Some(8.)]));
+        assert_eq!(surfaces.date_box_unread, Some(date));
+        // Official's colour for the date over unread messages is stronger than one class.
+        let dates = |css: &str| {
+            let surfaces = compile_stylesheets(&[css], Theme::Darker).surfaces;
+            [surfaces.date_box, surfaces.date_box_unread].map(|date| date.map(|date| (date.background, date.color)))
+        };
+        let label = ".content_4TfzT5 { color: white; background: #61a5d8; }";
+        assert_eq!(dates(label), [Some((0x61a5_d8ff, Some(0xffff_ffff))), Some((0x61a5_d8ff, None))]);
+        // Old Akame: a box of its own.
+        assert_eq!(
+            dates(&format!("{label} .isUnread_4TfzT5 .content_4TfzT5 {{ color: black; background: #9b2742; }}")),
+            [Some((0x61a5_d8ff, Some(0xffff_ffff))), Some((0x9b27_42ff, Some(0x0000_00ff)))]
+        );
         // A cleared box keeps the stock look.
         let clear = compile_stylesheets(&[".content_4TfzT5 { background: transparent; }"], Theme::Darker).surfaces;
         assert_eq!(clear, Default::default());
