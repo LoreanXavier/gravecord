@@ -176,6 +176,17 @@ fn the_old_key_is_taken_over_once() {
     assert!(saved["users"]["2"].get("kept").is_none());
 }
 
+/// With the plugin off the store is closed as soon as it is open: the old list still goes to the file, all of it.
+#[test]
+fn closed_at_once_it_still_takes_the_old_key_over() {
+    const KEY: &str = "test-people-only-moved";
+    let folder = Folder::new("moved");
+    crate::storage::set(KEY, old_people(30));
+    end(folder.open(KEY));
+    assert!(crate::storage::shared(KEY).is_none());
+    assert_eq!(on_disk(&folder.file())["users"].as_object().unwrap().len(), 30);
+}
+
 #[test]
 fn the_old_key_stays_when_the_file_cannot_be_written() {
     const KEY: &str = "test-people-not-taken-over";

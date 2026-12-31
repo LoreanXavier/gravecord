@@ -34,6 +34,8 @@ struct Kept {
     /// The rows shown, with the text and the revision they were found for; `None` before the first search is done.
     rows: Option<(String, u64, Vec<Match>)>,
     searching: bool,
+    /// What an earlier version kept in `storage.json` was looked for while the plugin was off.
+    moved: bool,
 }
 
 thread_local! {
@@ -56,14 +58,16 @@ fn writes() -> bool {
             || std::env::var("GRAVECORD_STORAGE_WRITE").as_deref() == Ok("1"))
 }
 
+fn open(after: Option<JoinHandle<()>>) -> Store {
+    let path = crate::storage::data_dir().map(|dir| dir.join(FILE));
+    Store::open(path.filter(|_| !cfg!(test)), writes(), OLD_KEY, after)
+}
+
 /// Runs `f` with the store, which opens with its first use. Not for a plugin that is off.
 fn with_store<R>(f: impl FnOnce(&Store) -> R) -> R {
     KEPT.with_borrow_mut(|kept| {
         let closing = &mut kept.closing;
-        f(kept.store.get_or_insert_with(|| {
-            let path = crate::storage::data_dir().map(|dir| dir.join(FILE));
-            Store::open(path.filter(|_| !cfg!(test)), writes(), OLD_KEY, closing.take())
-        }))
+        f(kept.store.get_or_insert_with(|| open(closing.take())))
     })
 }
 
@@ -170,7 +174,8 @@ impl Root {
     }
 
     /// Each frame: turned on in a session, the plugin records what the account has (the original's `start`); turned
-    /// off, what it kept is let go.
+    /// off, what it kept is let go. A list an earlier version left in `storage.json`, which is held whole in memory,
+    /// goes to its file once, with the plugin off too.
     pub(in crate::ui) fn i_remember_you_prepare(&self) {
         let holds = KEPT.with_borrow(|kept| kept.store.is_some());
         if on() {
@@ -183,8 +188,18 @@ impl Root {
                 let closing = kept.store.take().and_then(Store::close);
                 *kept = Kept {
                     closing,
+                    moved: kept.moved,
                     ..Kept::default()
                 };
+            });
+        } else {
+            KEPT.with_borrow_mut(|kept| {
+                if !std::mem::replace(&mut kept.moved, true)
+                    && writes()
+                    && crate::storage::shared(OLD_KEY).is_some()
+                {
+                    kept.closing = open(kept.closing.take()).close();
+                }
             });
         }
     }
