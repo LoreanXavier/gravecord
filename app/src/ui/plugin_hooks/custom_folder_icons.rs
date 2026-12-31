@@ -7,8 +7,9 @@ use crate::editor::{Editor, EditorEvent};
 use crate::plugins::State;
 use crate::plugins::custom_folder_icons::{FolderIconsMap, MAX_SIZE, MIN_SIZE, data_image};
 use gpui::{
-    AnyElement, Context, Entity, Image, ImageFormat, ParentElement, PathPromptOptions,
-    StatefulInteractiveElement, Styled, Subscription, div, prelude::*, px,
+    AnyElement, Bounds, Context, Corners, DevicePixels, Entity, Image, ImageFormat, ObjectFit,
+    ParentElement, PathPromptOptions, Pixels, Size, StatefulInteractiveElement, Styled,
+    Subscription, canvas, div, prelude::*, px, size,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -114,6 +115,50 @@ fn format_for_path(path: &str) -> ImageFormat {
     } else {
         ImageFormat::Png
     }
+}
+
+/// Where a folder's picture goes in its `tile`: the part of the tile it shows in, and the whole picture around that. At
+/// 100% it fills the tile, as the original's `width: 100%; height: 100%` does; one that is not square is cropped, where
+/// the original squeezes it.
+fn place(
+    tile: Bounds<Pixels>,
+    size_pct: u32,
+    picture: Size<DevicePixels>,
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let side = tile.size.width * (size_pct as f32 / 100.);
+    let area = Bounds::centered_at(tile.center(), size(side, side));
+    (tile.intersect(&area), ObjectFit::Cover.get_bounds(area, picture))
+}
+
+/// A folder's own picture over its whole tile, whose corners are `radius` round; a smaller picture's corners run along
+/// them.
+pub(in crate::ui) fn folder_picture(
+    image: Arc<Image>,
+    size_pct: u32,
+    radius: f32,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |tile, _, window, cx| {
+            // An open folder keeps its picture above its tile, out of sight.
+            if !window.content_mask().bounds.intersects(&tile) {
+                return;
+            }
+            let Some(data) = image.clone().use_render_image(window, cx) else {
+                return;
+            };
+            if data.frame_count() == 0 {
+                return;
+            }
+            gpui::note_painted_image(window, &image, &data);
+            let (shown, picture) = place(tile, size_pct, data.size(0));
+            let inset = f32::from(tile.size.width - shown.size.width) / 2.;
+            let corners = Corners::all(px((radius - inset).max(radius.min(4.))));
+            let frame = super::super::frame_clock::frame_index(&data, window, cx);
+            let _ = window.paint_image(shown, picture, corners, data, frame, false);
+        },
+    )
+    .size_full()
 }
 
 impl Root {
@@ -389,6 +434,22 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_fills_the_folder_at_its_full_size() {
+        let at = |x: f32, y: f32, width: f32, height: f32| {
+            Bounds::new(gpui::point(px(x), px(y)), size(px(width), px(height)))
+        };
+        let picture = |width: i32, height: i32| size(DevicePixels(width), DevicePixels(height));
+        let tile = at(12., 100., 48., 48.);
+        assert_eq!(place(tile, 100, picture(256, 256)), (tile, tile));
+        let half = at(24., 112., 24., 24.);
+        assert_eq!(place(tile, 50, picture(256, 256)), (half, half));
+        // Larger than the folder: only the part over it shows.
+        assert_eq!(place(tile, 200, picture(256, 256)), (tile, at(-12., 76., 96., 96.)));
+        // Twice as wide as high: its sides are cropped, no gap stays above and below.
+        assert_eq!(place(tile, 100, picture(512, 256)), (tile, at(-12., 100., 96., 48.)));
+    }
 
     #[test]
     fn off_by_default_and_reads_solid_icon() {

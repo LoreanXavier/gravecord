@@ -5,6 +5,7 @@
 
 use super::motion::{self, Ease, css};
 use super::tooltip::{Active, Body, Tip};
+use super::plugin_hooks::custom_folder_icons::folder_picture;
 use super::{Root, color, icon, unread_badges};
 use dc_state::Id;
 use dc_state::folders::{Folder, Item};
@@ -1268,26 +1269,14 @@ impl Root {
         let minis = folder.guilds.iter().take(4).enumerate();
         let preview = mini_grid(minis.map(|(index, id)| self.mini(*id, 19., index, 13.)));
         let preview_half = if let Some((image, size_pct, solid)) = self.custom_folder_icon(id, cx) {
-            let icon_px = AVATAR * (size_pct as f32 / 100.0);
             div()
                 .flex_none()
                 .size(px(FOLDER))
-                .p(px(4.))
                 .rounded(px(folder_outer_radius))
-                // An icon may be up to twice the tile.
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .justify_center()
                 .bg(tint.map_or_else(|| color(motion::rail::tile_token()), |tint| {
                     if solid { tint } else { with_alpha(tint, 0.4) }
                 }))
-                .child(
-                    img(image)
-                        .flex_none()
-                        .size(px(icon_px))
-                        .rounded(px(folder_radius_or(8.))),
-                )
+                .child(folder_picture(image, size_pct, folder_outer_radius))
         } else {
             div()
                 .flex_none()
