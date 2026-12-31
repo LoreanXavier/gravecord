@@ -736,7 +736,7 @@ fn run(
                     ..
                 } => {
                     let (reader, tap) = playout.open_reader();
-                    match Streams::open_call(gate, reader, failures % 2 == 0) {
+                    match Streams::open_call(gate, reader, failures.is_multiple_of(2)) {
                         Ok(s) => {
                             *render_tap = Some(tap);
                             *loopback_send = Some(playout.open_loopback());
@@ -745,7 +745,7 @@ fn run(
                         Err(e) => Err(e),
                     }
                 }
-                PlaybackDriver::Preview { .. } => Streams::open_loopback(gate, failures % 2 == 0),
+                PlaybackDriver::Preview { .. } => Streams::open_loopback(gate, failures.is_multiple_of(2)),
             };
             match opened {
                 Ok(opened) => {
