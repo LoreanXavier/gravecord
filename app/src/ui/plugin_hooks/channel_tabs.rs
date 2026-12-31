@@ -2298,12 +2298,12 @@ mod window_tests {
             cx.run_until_parked();
             open_channel_in_new_tab(ME, Some(GUILD), SECOND, false);
             assert_eq!(selected(), Some(GENERAL));
-            let place = gpui::ListOffset {
-                item_ix: 12,
-                offset_in_item: px(5.),
-            };
+            // Counted from the end: the loading placeholders above the page are a random number of rows.
             root.update(cx, |root, cx| {
-                root.list.scroll_to(place);
+                root.list.scroll_to(gpui::ListOffset {
+                    item_ix: root.list.item_count() - 48,
+                    offset_in_item: px(5.),
+                });
                 cx.notify();
             });
             cx.run_until_parked();
@@ -2313,8 +2313,13 @@ mod window_tests {
                 cx.run_until_parked();
                 assert_eq!(root.read_with(cx, |root, _| root.channel), Some(channel));
             }
-            let top = root.read_with(cx, |root, _| root.list.logical_scroll_top());
-            assert_eq!((top.item_ix, top.offset_in_item), (12, px(5.)));
+            root.read_with(cx, |root, _| {
+                let top = root.list.logical_scroll_top();
+                assert_eq!(
+                    (root.list.item_count() - top.item_ix, top.offset_in_item),
+                    (48, px(5.))
+                );
+            });
         });
     }
 

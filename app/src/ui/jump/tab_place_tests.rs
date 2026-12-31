@@ -48,10 +48,12 @@ fn two_tabs(root: &Entity<Root>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn scroll(root: &Entity<Root>, cx: &mut VisualTestContext, row: usize) {
+/// Scrolls to `row`, counted from the first message: the loading placeholders above it are a random number of rows.
+fn scroll(root: &Entity<Root>, cx: &mut VisualTestContext, row: isize) {
     root.update(cx, |root, cx| {
+        let first = root.first_message_row().unwrap();
         root.list.scroll_to(ListOffset {
-            item_ix: row,
+            item_ix: first.checked_add_signed(row).unwrap(),
             offset_in_item: px(7.),
         });
         cx.notify();
@@ -68,10 +70,12 @@ fn next_tab(root: &Entity<Root>, cx: &mut VisualTestContext, channel: Id) {
     cx.run_until_parked();
 }
 
-fn top(root: &Entity<Root>, cx: &mut VisualTestContext) -> (usize, gpui::Pixels) {
+/// The row at the top of the view, counted as [`scroll`] does, and how far into it the view starts.
+fn top(root: &Entity<Root>, cx: &mut VisualTestContext) -> (isize, gpui::Pixels) {
     root.read_with(cx, |root, _| {
         let top = root.list.logical_scroll_top();
-        (top.item_ix, top.offset_in_item)
+        let first = root.first_message_row().unwrap();
+        (top.item_ix as isize - first as isize, top.offset_in_item)
     })
 }
 
@@ -87,8 +91,8 @@ fn a_tab_opens_where_it_was_left() {
     with_window(|cx| {
         let (root, _queue, cx) = root(cx);
         two_tabs(&root, cx);
-        // Row 0 stands above the first message and asks for an older page, which never comes here.
-        for row in [12, 0] {
+        // The row above the first message asks for an older page, which never comes here.
+        for row in [12, -1] {
             scroll(&root, cx, row);
             assert_eq!(top(&root, cx), (row, px(7.)));
             next_tab(&root, cx, CHAT);
@@ -103,7 +107,7 @@ fn a_tab_opens_where_it_was_left() {
             }
         });
         cx.run_until_parked();
-        assert_eq!(top(&root, cx), (0, px(7.)));
+        assert_eq!(top(&root, cx), (-1, px(7.)));
     });
 }
 
