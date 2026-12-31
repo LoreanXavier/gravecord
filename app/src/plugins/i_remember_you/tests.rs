@@ -285,6 +285,42 @@ fn cleared_nobody_is_left_in_the_file() {
     assert_eq!(on_disk(&folder.file())["users"], json!({}));
 }
 
+/// The first time the limit applies the list with everyone in it is kept beside the file, until it is cleared.
+#[test]
+fn the_whole_list_is_kept_once_before_anyone_goes() {
+    let folder = Folder::new("whole");
+    let whole = folder.0.join(WHOLE_FILE);
+    let count = MEMBER_LIMIT as u64 + 5;
+    let old: Value = old_people(count);
+    std::fs::write(folder.file(), serde_json::to_vec(&old).unwrap()).unwrap();
+    let store = folder.open("test-people-whole");
+    store.see(batch(count as i64 + 1, vec![person(1, "name1", "Seven")]));
+    store.reached().blocking_recv().unwrap();
+    // The session has not named the people who stay.
+    assert!(!whole.exists());
+    let session = |at_ms| Batch {
+        at_ms,
+        whole: true,
+        ..Batch::default()
+    };
+    store.see(session(count as i64 + 2));
+    store.reached().blocking_recv().unwrap();
+    // The owner of the server stays beside the limit.
+    assert_eq!(store.counts().users, MEMBER_LIMIT + 1);
+    assert_eq!(on_disk(&whole)["users"].as_object().unwrap().len(), MEMBER_LIMIT + 5);
+    // Somebody new pushes the next one out; the first copy stays.
+    let mut more = session(count as i64 + 3);
+    more.people.push(person(count + 1, "new", "Seven"));
+    store.see(more);
+    store.reached().blocking_recv().unwrap();
+    assert_eq!(store.counts().users, MEMBER_LIMIT + 1);
+    assert!(on_disk(&whole)["users"].get((count + 1).to_string()).is_none());
+    store.clear();
+    store.reached().blocking_recv().unwrap();
+    assert!(!whole.exists());
+    end(store);
+}
+
 /// A run that may not write leaves the file and the old key.
 #[test]
 fn a_run_that_may_not_write_leaves_everything() {

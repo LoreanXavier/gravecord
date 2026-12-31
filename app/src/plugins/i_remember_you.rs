@@ -7,7 +7,8 @@
 //! is written at most once a day.
 //!
 //! The original never lets anyone go. Here the members of servers do past [`MEMBER_LIMIT`], those seen longest ago
-//! first. DM partners, friends, server owners and the people who were answered or mentioned stay.
+//! first. DM partners, friends, server owners and the people who were answered or mentioned stay. Before the first of
+//! them goes, the whole list is kept in [`WHOLE_FILE`] beside the file.
 
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
@@ -24,6 +25,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 pub(crate) const FILE: &str = "irememberyou.json";
+/// The list as it was before anyone was let go. Written once, gone with [`Store::clear`].
+const WHOLE_FILE: &str = "irememberyou.all.json";
 /// Where earlier versions kept everything: a key of `storage.json`.
 pub(crate) const OLD_KEY: &str = "plugin-irememberyou-data";
 /// What a DM partner is saved as.
@@ -231,6 +234,11 @@ impl People {
             change = Change::New;
         }
         change
+    }
+
+    /// The people who are only members of a server.
+    fn plain_members(&self) -> usize {
+        self.users.values().filter(|person| !person.kept).count()
     }
 
     /// Lets the members of servers past `limit` go, those seen longest ago first; whether there were any.
@@ -718,6 +726,12 @@ impl Worker {
                 Ok(Job::Clear) => {
                     self.people = People::default();
                     self.cleared = self.unread;
+                    if let Some(path) = self.path.as_deref().filter(|_| self.write) {
+                        let _ = crate::storage::retry(|| match std::fs::remove_file(path.with_file_name(WHOLE_FILE)) {
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                            result => result,
+                        });
+                    }
                     self.schedule();
                     self.publish();
                 }
@@ -750,7 +764,8 @@ impl Worker {
         self.whole |= batch.whole;
         let at_ms = batch.at_ms;
         let mut change = self.people.see(batch);
-        if self.whole && self.people.trim(MEMBER_LIMIT) {
+        if self.whole && self.people.plain_members() > MEMBER_LIMIT && self.keep_whole_list() {
+            self.people.trim(MEMBER_LIMIT);
             change = Change::New;
         }
         match change {
@@ -759,6 +774,26 @@ impl Worker {
             Change::SeenAgain | Change::New => self.schedule(),
         }
         self.publish();
+    }
+
+    /// Keeps the list with everyone in it beside the file unless that was done before; whether people may go now.
+    fn keep_whole_list(&self) -> bool {
+        let Some(path) = self.path.as_deref().filter(|_| self.write) else {
+            return true;
+        };
+        // What the file holds is not in the list yet.
+        if self.unread {
+            return false;
+        }
+        let copy = path.with_file_name(WHOLE_FILE);
+        if copy.exists() {
+            return true;
+        }
+        let kept = crate::storage::replace_file(&copy, |out| Ok(serde_json::to_writer(out, &self.people)?));
+        if let Err(error) = &kept {
+            tracing::warn!(%error, "the whole list of saved people could not be kept; nobody is let go");
+        }
+        kept.is_ok()
     }
 
     fn schedule(&mut self) {
