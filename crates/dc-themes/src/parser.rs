@@ -677,15 +677,12 @@ fn parse_rule_list(
                     continue;
                 }
                 state.total_rules += 1;
-                let selector = old_names::current(written);
                 // The text before the block holds the comments written above it as well.
-                let bare = if selector.contains("/*") {
-                    Cow::Owned(strip_css_comments(&selector))
-                } else {
-                    Cow::Borrowed(&*selector)
-                };
+                let bare = without_comments(written);
                 let emoji = crate::emoji::Collector::names_emoji(&bare);
-                if emoji || crate::emoji::Collector::names_button(&bare) {
+                // An emoji goes by its file, and a theme of them has megabytes of selectors.
+                let selector = if emoji { Cow::Borrowed(written) } else { old_names::current(written) };
+                if emoji || crate::emoji::Collector::names_button(&without_comments(&selector)) {
                     state.matched_rules += 1;
                     let _ = parser.parse_nested_block(|nested| {
                         let decls = parse_declaration_block(nested);
@@ -1465,6 +1462,10 @@ fn match_nested_label_pseudo(selector_list: &str) -> Option<bool> {
         }
     }
     None
+}
+
+fn without_comments(s: &str) -> Cow<'_, str> {
+    if s.contains("/*") { Cow::Owned(strip_css_comments(s)) } else { Cow::Borrowed(s) }
 }
 
 fn strip_css_comments(s: &str) -> String {

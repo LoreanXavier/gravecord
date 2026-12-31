@@ -111,28 +111,41 @@ const CLASSES: &[(&str, &str)] = &[
     ("wrapper_XpIUHy", "-3Un6-K __3ed10 __44b0c _c51b4e _edb6e0"),
 ];
 
+/// The bytes a class name is made of.
+const NAME: [bool; 256] = {
+    let mut name = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        name[byte] = (byte as u8).is_ascii_alphanumeric() || byte as u8 == b'_' || byte as u8 == b'-';
+        byte += 1;
+    }
+    name
+};
+
 /// `selector` with the old names in it, as classes or in quotes in an attribute, replaced by the ones of the pinned
 /// build.
 pub(crate) fn current(selector: &str) -> Cow<'_, str> {
     let bytes = selector.as_bytes();
     let mut out = String::new();
-    let (mut copied, mut at) = (0, 0);
-    while at < bytes.len() {
-        if !is_name(bytes[at]) {
-            at += 1;
+    let (mut copied, mut start) = (0, 0);
+    for end in 0..=bytes.len() {
+        if bytes.get(end).is_some_and(|b| NAME[usize::from(*b)]) {
             continue;
         }
-        let start = at;
-        while at < bytes.len() && is_name(bytes[at]) {
-            at += 1;
-        }
-        if start == 0 || !matches!(bytes[start - 1], b'.' | b'"' | b'\'' | b'=' | b' ') {
+        let from = start;
+        start = end + 1;
+        // The one look at a hash's separator leaves out nearly every name.
+        if end - from <= HASH
+            || !matches!(bytes[end - HASH], b'_' | b'-')
+            || from == 0
+            || !matches!(bytes[from - 1], b'.' | b'"' | b'\'' | b'=' | b' ')
+        {
             continue;
         }
-        if let Some(class) = class_of(&selector[start..at]) {
-            out.push_str(&selector[copied..start]);
+        if let Some(class) = class_of(&selector[from..end]) {
+            out.push_str(&selector[copied..from]);
             out.push_str(class);
-            copied = at;
+            copied = end;
         }
     }
     if copied == 0 {
@@ -140,10 +153,6 @@ pub(crate) fn current(selector: &str) -> Cow<'_, str> {
     }
     out.push_str(&selector[copied..]);
     Cow::Owned(out)
-}
-
-fn is_name(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
 
 /// The class of the pinned build an old name stands for.

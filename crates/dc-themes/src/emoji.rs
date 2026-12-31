@@ -316,6 +316,8 @@ mod tests {
             Some("https://pictures.test/picker.png")
         );
         assert!(!read.is_empty());
+        // The name the button had before.
+        assert_eq!(rules(&[&sheet.replace("sprite_SjG8Ug", "sprite__04eed")]), read);
     }
 
     /// `GRAVECORD_TEST_EMOJI_SHEETS` names a folder with the sheets of one set: how many rules are read, how many
