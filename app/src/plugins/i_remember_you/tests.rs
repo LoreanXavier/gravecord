@@ -145,8 +145,9 @@ fn the_search_finds_names_ids_and_places_with_the_newest_first() {
     let ids = |query: &str, most: usize| -> Vec<u64> {
         people.search(query, most).iter().map(|found| found.id).collect()
     };
-    assert_eq!(ids("", 9), [13, 12, 11]);
-    assert_eq!(ids("", 2), [13, 12]);
+    // Seen at the same moment, they are in the order of their names.
+    assert_eq!(ids("", 9), [12, 13, 11]);
+    assert_eq!(ids("", 2), [12, 13]);
     assert_eq!(ids(" ZO ", 9), [13, 11]);
     assert_eq!(ids("member in", 9), [12, 11]);
     assert_eq!(ids("12", 9), [12]);
