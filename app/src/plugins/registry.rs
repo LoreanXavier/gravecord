@@ -4394,6 +4394,12 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: true },
             },
             Setting {
+                key: "usernameWithStatus",
+                label: "Username Beside Status",
+                description: "Show your username and your status together in the account panel, without hovering. Goes before Always Show Username.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
                 key: "removeShopAboveDms",
                 label: "Remove Shop Above DMs",
                 description: "Remove shops above DMs list.",

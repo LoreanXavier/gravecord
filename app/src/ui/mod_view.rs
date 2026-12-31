@@ -492,7 +492,11 @@ fn tone((r, g, b): (u8, u8, u8)) -> Rgba {
 
 /// The status of the member card's 48px avatar (`memberAvatar_ebzPvR`, the 57px mask): a 12px dot at its corner in a
 /// 16px hole of the card's colour; the dnd bar, the offline hole and the idle bite are cut in the same colour.
-fn card_status_dot(status: &str) -> impl IntoElement {
+pub(super) fn card_status_dot(status: &str) -> AnyElement {
+    // Not in the pinned client: the status as a ring around the avatar.
+    if let Some(around) = super::status_ring::around(status, 12.) {
+        return around;
+    }
     let tint = match status {
         "dnd" => "--red-new-46",
         "idle" => "--yellow-new-30",
@@ -537,6 +541,7 @@ fn card_status_dot(status: &str) -> impl IntoElement {
                     )
                 }),
         )
+        .into_any_element()
 }
 
 /// The words and icon of a join source (`v` of module 589935 over `getEnhancedMember`, mapped by module 11541 `h`):

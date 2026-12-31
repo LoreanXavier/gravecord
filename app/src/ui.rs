@@ -122,6 +122,8 @@ mod popout_member_tests;
 #[cfg(all(test, feature = "capture"))]
 mod status_form_tests;
 #[cfg(all(test, feature = "capture"))]
+mod status_ring_tests;
+#[cfg(all(test, feature = "capture"))]
 mod watched;
 mod desktop_tabs;
 #[cfg(feature = "capture")]
@@ -457,6 +459,7 @@ mod soundmoji;
 mod splash;
 pub(crate) mod start_cache;
 mod status_menu;
+mod status_ring;
 mod stream_failed;
 mod stream_viewers;
 mod third_party_promos;
@@ -11947,7 +11950,16 @@ impl Root {
                                 .text_size(px(11.))
                                 .line_height(px(13.))
                                 .text_color(color("--interactive-text-default"))
-                                .child(status_label(self.live_status())),
+                                .child({
+                                    let status = status_label(self.live_status()).into_any_element();
+                                    // Not in the pinned client: Declutter's `usernameWithStatus`.
+                                    if plugin_hooks::declutter::shows_username_with_status() {
+                                        plugin_hooks::declutter::username_with_status(&user, status)
+                                            .into_any_element()
+                                    } else {
+                                        status
+                                    }
+                                }),
                         )
                     }),
             )
@@ -14441,80 +14453,92 @@ impl Root {
                             )),
                     )
                     .child({
-                        // `renderStatus` of module 993382: every status line is a `hoverRoll_Dq3ch1` whose hover text is
-                        // the username (`userTag`), forced while the avatar wrapper is hovered. The resting line leaves
-                        // up (opacity 0, translate 0 -107%) as the username comes up from below, `all .22s ease`.
-                        let roll = if plugin_hooks::declutter::always_shows_username() {
-                            1.
+                        // `activityStatus` (module 342312): running activities lead with `+N` counting the call
+                        // alongside extra activities; `In a call` / `In voice` / `In a stage` shows when no
+                        // higher-priority activity leads.
+                        let own_voice = in_voice.then_some(if dm_call {
+                            presence::VoiceStatus::Call
+                        } else if stage_call {
+                            presence::VoiceStatus::Stage
                         } else {
-                            motion::value(
-                                motion::key("panel-who-roll-value"),
-                                if account_hovered { 1. } else { 0. },
-                                motion::css(220., motion::Ease::Ease),
+                            presence::VoiceStatus::Voice
+                        });
+                        let sharing = in_voice && self.own_stream().is_some();
+                        let status = self
+                            .account_presence_line(
+                                &user,
+                                own_voice,
+                                sharing,
+                                13.,
+                                "--interactive-text-default",
                             )
-                        };
-                        div()
-                            .relative()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .mt(px(2.))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .w_full()
-                                    .top(px(13. * 1.07 * (1. - roll)))
-                                    .opacity(roll)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.))
-                                    .line_height(px(13.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color(if account_hovered {
-                                        "--interactive-text-hover"
-                                    } else {
-                                        "--interactive-text-default"
-                                    }))
-                                    .child(user.username.clone()),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .top(px(-13. * 1.07 * roll))
-                                    .opacity(1. - roll)
-                                    .min_w_0()
-                                    // `default_Dq3ch1`: one line cut with an ellipsis.
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .line_height(px(13.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color("--interactive-text-default"))
-                                    // `activityStatus` (module 342312): running activities lead with `+N`
-                                    // counting the call alongside extra activities; `In a call` / `In voice` /
-                                    // `In a stage` shows when no higher-priority activity leads.
-                                    .child({
-                                        let own_voice = in_voice.then_some(if dm_call {
-                                            presence::VoiceStatus::Call
-                                        } else if stage_call {
-                                            presence::VoiceStatus::Stage
+                            .unwrap_or_else(|| status_label(self.live_status()).into_any_element());
+                        // Not in the pinned client: Declutter's `usernameWithStatus` shows both and never rolls
+                        // (`plugin_hooks/declutter.rs`).
+                        if plugin_hooks::declutter::shows_username_with_status() {
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .mt(px(2.))
+                                .text_size(px(12.))
+                                .line_height(px(13.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--interactive-text-default"))
+                                .child(plugin_hooks::declutter::username_with_status(&user, status))
+                        } else {
+                            // `renderStatus` of module 993382: every status line is a `hoverRoll_Dq3ch1` whose hover
+                            // text is the username (`userTag`), forced while the avatar wrapper is hovered. The
+                            // resting line leaves up (opacity 0, translate 0 -107%) as the username comes up from
+                            // below, `all .22s ease`.
+                            let roll = if plugin_hooks::declutter::always_shows_username() {
+                                1.
+                            } else {
+                                motion::value(
+                                    motion::key("panel-who-roll-value"),
+                                    if account_hovered { 1. } else { 0. },
+                                    motion::css(220., motion::Ease::Ease),
+                                )
+                            };
+                            div()
+                                .relative()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .mt(px(2.))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .w_full()
+                                        .top(px(13. * 1.07 * (1. - roll)))
+                                        .opacity(roll)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(px(12.))
+                                        .line_height(px(13.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color(if account_hovered {
+                                            "--interactive-text-hover"
                                         } else {
-                                            presence::VoiceStatus::Voice
-                                        });
-                                        let sharing = in_voice && self.own_stream().is_some();
-                                        match self.account_presence_line(
-                                            &user,
-                                            own_voice,
-                                            sharing,
-                                            13.,
-                                            "--interactive-text-default",
-                                        ) {
-                                            Some(line) => line,
-                                            None => status_label(self.live_status())
-                                                .into_any_element(),
-                                        }
-                                    }),
-                            )
+                                            "--interactive-text-default"
+                                        }))
+                                        .child(user.username.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .top(px(-13. * 1.07 * roll))
+                                        .opacity(1. - roll)
+                                        .min_w_0()
+                                        // `default_Dq3ch1`: one line cut with an ellipsis.
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .line_height(px(13.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--interactive-text-default"))
+                                        .child(status),
+                                )
+                        }
                     }),
             )
             .children(random_voice_btn)
@@ -22650,6 +22674,7 @@ impl Render for Root {
         motion::begin_view(cx.entity_id());
         motion::side_panel::sync_context((self.guild, self.channel));
         smooth_scroll::begin_frame(self.pref_on(smooth_scroll::SETTING, true));
+        status_ring::begin_frame(self.pref_on(status_ring::SETTING, false));
         self.regions.ensure(&cx.entity(), cx);
         regions::begin_frame(window.window_handle().window_id().as_u64());
         let side_messages = self.thread_side.as_ref().and_then(|side| self.stores.messages.get(&side.channel));
@@ -25564,6 +25589,21 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
         )
 }
 
+/// The colour of `status`, its raw token (module 935154, the same in every theme), and the token a CSS theme names it
+/// by.
+fn status_tokens(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "dnd" => ("--red-new-46", "--icon-status-dnd"),
+        "idle" => ("--yellow-new-30", "--icon-status-idle"),
+        "invisible" | "offline" => ("--neutral-34", "--icon-status-offline"),
+        // `PLATFORM_TWITCH` (module 935154).
+        "streaming" => ("--platform-twitch", "--streaming"),
+        _ => ("--green-new-38", "--icon-status-online"),
+    }
+}
+
+/// The status of a 32px avatar. While "Status ring around avatars" is on, this and the other dots here are the ring
+/// (`status_ring.rs`).
 fn status_dot(status: &str, ring: &str) -> impl IntoElement {
     status_dot_sized(status, ring, 10., 3.)
 }
@@ -25574,15 +25614,22 @@ fn status_dot_40(status: &str, ring: &str) -> impl IntoElement {
 }
 
 /// 40px avatar status badge with mobile-online phone silhouette when `status == "online" && mobile`
-/// (module 503062 / `svg-mask-status-online-mobile`).
-pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> AnyElement {
+/// (module 503062 / `svg-mask-status-online-mobile`). `corners` is the avatar's radius, for the ring around it
+/// (`status_ring.rs`), which the phone is drawn over.
+pub(super) fn status_dot_40_mobile(
+    status: &str,
+    mobile: bool,
+    ring: &str,
+    corners: f32,
+) -> AnyElement {
+    let around = status_ring::around_corners(status, 12., Some(corners));
     if mobile && matches!(status, "online" | "idle" | "dnd") {
         let tint = match status {
             "idle" => "--yellow-new-30",
             "dnd" => "--red-new-46",
             _ => "--green-new-38",
         };
-        div()
+        let phone = div()
             .absolute()
             .right(px(-2.))
             .bottom(px(-2.))
@@ -25598,7 +25645,7 @@ pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> An
                     .w(px(10.))
                     .h(px(14.))
                     .rounded(px(2.))
-                    .bg(color(tint))
+                    .bg(status_ring::corner_tint(status, tint))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -25606,10 +25653,18 @@ pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> An
                     .py(px(2.))
                     .child(div().w(px(6.)).h(px(7.)).rounded(px(1.)).bg(color(ring)))
                     .child(div().size(px(2.)).rounded_full().bg(color(ring))),
-            )
-            .into_any_element()
+            );
+        match around {
+            Some(around) => div()
+                .absolute()
+                .inset_0()
+                .child(around)
+                .child(phone)
+                .into_any_element(),
+            None => phone.into_any_element(),
+        }
     } else {
-        status_dot_40(status, ring).into_any_element()
+        around.unwrap_or_else(|| status_dot_40(status, ring).into_any_element())
     }
 }
 
@@ -25636,7 +25691,10 @@ fn status_dot_over(
     cover: &dyn Fn(f32) -> Option<AnyElement>,
     dot: f32,
     out: f32,
-) -> impl IntoElement + use<> {
+) -> AnyElement {
+    if let Some(around) = status_ring::around(status, dot) {
+        return around;
+    }
     let square = theme_radii().square_status;
     let hole = dot + if dot >= 12. { 4. } else { 6. };
     div()
@@ -25651,6 +25709,7 @@ fn status_dot_over(
         .justify_center()
         .children(cover(if square { 0. } else { hole / 2. }))
         .child(status_dot_inner(status, ring, cover, dot))
+        .into_any_element()
 }
 
 /// The dot itself, `dot` px: the dnd bar, offline hole and idle bite cut in the ring colour.
@@ -25661,21 +25720,7 @@ fn status_dot_inner(
     dot: f32,
 ) -> gpui::Div {
     let square = theme_radii().square_status;
-    let tint = match status {
-        "dnd" => "--red-new-46",
-        "idle" => "--yellow-new-30",
-        "invisible" | "offline" => "--neutral-34",
-        // `PLATFORM_TWITCH` (module 935154).
-        "streaming" => "--platform-twitch",
-        _ => "--green-new-38",
-    };
-    let themed_token = match status {
-        "dnd" => "--icon-status-dnd",
-        "idle" => "--icon-status-idle",
-        "invisible" | "offline" => "--icon-status-offline",
-        "streaming" => "--streaming",
-        _ => "--icon-status-online",
-    };
+    let (tint, themed_token) = status_tokens(status);
     let dot_color = if square {
         crate::themes::color_override(themed_token, theme()).unwrap_or_else(|| color(tint))
     } else {
@@ -25798,13 +25843,11 @@ fn header_time(
 }
 
 /// The status of an 80px avatar (`svg-mask-avatar-status-round-80`): a 16px dot at (60, 60) in a 24px hole.
-fn status_dot_large(status: &str, ring: &str) -> impl IntoElement {
-    let tint = match status {
-        "dnd" => "--red-new-46",
-        "idle" => "--yellow-new-30",
-        "invisible" | "offline" => "--neutral-34",
-        _ => "--green-new-38",
-    };
+fn status_dot_large(status: &str, ring: &str) -> AnyElement {
+    if let Some(around) = status_ring::around(status, 16.) {
+        return around;
+    }
+    let (tint, _) = status_tokens(status);
     div()
         .absolute()
         .left(px(56.))
@@ -25833,6 +25876,7 @@ fn status_dot_large(status: &str, ring: &str) -> impl IntoElement {
                 16.,
             )
         })
+        .into_any_element()
 }
 
 #[cfg(feature = "capture")]

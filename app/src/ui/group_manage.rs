@@ -347,6 +347,12 @@ impl Root {
                 Some((time, false)) => (Some(time), None),
                 None => (None, None),
             };
+        // Someone in the group is online: the dot, or the ring in its place (`status_ring.rs`). The typing dots take
+        // the place of both.
+        let around = (online && !typing)
+            .then(|| super::status_ring::around("online", 10.))
+            .flatten();
+        let dotted = online && !typing && around.is_none();
         div()
             .id(SharedString::from(format!("dm-{id}")))
             .on_mouse_up(
@@ -415,7 +421,7 @@ impl Root {
                             .when(look.dimmed, |avatar| avatar.opacity(0.3))
                             .child({
                                 use super::typing_avatar::{cutout, spec};
-                                let hole = (typing || online)
+                                let hole = (typing || dotted)
                                     .then(|| cutout(spec(32.), if typing { 1. } else { 0. }));
                                 self.group_art(channel, 32., hole)
                             })
@@ -427,7 +433,8 @@ impl Root {
                                     super::typing_avatar::css_dots(&self.stores.experiments),
                                 ))
                             })
-                            .when(online && !typing, |avatar| {
+                            .children(around)
+                            .when(dotted, |avatar| {
                                 let dot = super::typing_avatar::pill(super::typing_avatar::spec(32.), 0.);
                                 avatar.child(
                                     div()
