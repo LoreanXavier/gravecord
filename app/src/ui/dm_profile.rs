@@ -1591,6 +1591,7 @@ impl Root {
         } else {
             None
         };
+        let has_tag = tag_kind.is_some();
         let strong = palette.token("--text-strong");
         let default = palette.token("--text-default");
         div()
@@ -1644,13 +1645,13 @@ impl Root {
             )
             .child(
                 div()
-                    .when(tag_kind.is_some(), |this| this.mt(px(8.)))
+                    .when(has_tag, |this| this.mt(px(8.)))
                     .min_h(px(24.))
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_y(px(if large { 4. } else { 2. }))
-                    .gap_x(px(if has_pronouns || tag_kind.is_some() {
+                    .gap_x(px(if has_pronouns || has_tag {
                         6.
                     } else {
                         9.33

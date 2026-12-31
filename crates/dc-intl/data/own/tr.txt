@@ -4415,6 +4415,7 @@ plugin.edit-users.banner-url = İsteğe bağlı afiş URL'si
 plugin.edit-users.picture-here = Bu bilgisayardan bir görsel
 plugin.edit-users.tag = Mesaj Etiketi
 plugin.edit-users.tag-none = Etiketi gizle
+plugin.edit-users.tag-text = Etiketin metni
 plugin.edit-users.saved = Kullanıcı düzenlemeleri kaydedildi.
 plugin.edit-users.bad-url = Görsel URL'leri http:// veya https:// ile başlamalıdır.
 plugin.edit-users.bad-color = Renkler altı onaltılık basamaktır, örneğin #5865F2.

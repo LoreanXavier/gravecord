@@ -111,7 +111,7 @@ pub(crate) fn resolve_author_popout(
 }
 
 /// Which app-style tag a message author gets (module 812299 `k`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AppTag {
     /// A bot's messages: `APP`, with the tick when the bot is verified (`isVerifiedBot`: public flag 1 << 16).
     App { verified: bool },
@@ -122,6 +122,27 @@ pub(super) enum AppTag {
     /// A message of the system account (`message.isSystemDM()`, module 383233: its author is `system`): `SYSTEM_DM`,
     /// drawn like `OFFICIAL` with the tick forced on (`OFFICIAL`, "Official Discord Message" on the tick).
     Official,
+    /// Not in the pinned client: a text EditUsers gives someone (`plugin_hooks/edit_users.rs`), in the box of `APP`.
+    Custom(SharedString),
+}
+
+impl AppTag {
+    /// `9RNkeF`, `fyE8sH`, `PuJGuM` and `lKQ7Wt`.
+    fn label(&self) -> SharedString {
+        match self {
+            Self::OriginalPoster => dc_intl::tr("OP").into(),
+            Self::Server => dc_intl::tr("SERVER").into(),
+            Self::App { .. } => {
+                if super::plugin_hooks::more_user_tags_replaces_app() {
+                    dc_intl::tr("BOT").into()
+                } else {
+                    dc_intl::tr("APP").into()
+                }
+            }
+            Self::Official => dc_intl::t("lKQ7Wt").into(),
+            Self::Custom(text) => text.clone(),
+        }
+    }
 }
 
 /// Module 943667: a plain message flagged `IS_CROSSPOST` that references another message and is not a forward.
@@ -710,6 +731,7 @@ impl Root {
         let official = kind == AppTag::Official;
         let verified = official || matches!(kind, AppTag::App { verified: true });
         let tag = div()
+            .debug_selector(|| format!("message-app-tag-{message}"))
             .ml(px(4.))
             // `.botTag { top: .1rem }` and `.rem { margin-top: .2em }` / `.botTagOP { margin-top: .25em }` at 10px.
             .mt(px(if op { 4.1 } else { 3.6 }))
@@ -761,19 +783,8 @@ impl Root {
                     .text_size(px(12.8))
                     .line_height(px(15.))
                     .font_weight(FontWeight(600.))
-                    // `9RNkeF`, `fyE8sH`, `PuJGuM` and `lKQ7Wt`.
-                    .child(match kind {
-                        AppTag::OriginalPoster => dc_intl::tr("OP"),
-                        AppTag::Server => dc_intl::tr("SERVER"),
-                        AppTag::App { .. } => {
-                            if super::plugin_hooks::more_user_tags_replaces_app() {
-                                dc_intl::tr("BOT")
-                            } else {
-                                dc_intl::tr("APP")
-                            }
-                        }
-                        AppTag::Official => dc_intl::t("lKQ7Wt"),
-                    }),
+                    .whitespace_nowrap()
+                    .child(crate::emoji_font::name(kind.label())),
             );
         if op && let Some(cx) = cx {
             // `uN6Emt`.
@@ -838,18 +849,7 @@ impl Root {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .font_weight(FontWeight(600.))
-                    .child(match kind {
-                        AppTag::Official => dc_intl::t("lKQ7Wt"),
-                        AppTag::OriginalPoster => dc_intl::tr("OP"),
-                        AppTag::Server => dc_intl::tr("SERVER"),
-                        AppTag::App { .. } => {
-                            if super::plugin_hooks::more_user_tags_replaces_app() {
-                                dc_intl::tr("BOT")
-                            } else {
-                                dc_intl::tr("APP")
-                            }
-                        }
-                    }),
+                    .child(kind.label()),
             )
     }
 
@@ -1882,9 +1882,15 @@ mod tests {
     #[test]
     fn the_system_account_is_official_before_a_crosspost_or_an_app() {
         let app = app_tag(true, 0, false);
-        assert_eq!(message_tag(true, true, app), Some(AppTag::Official));
-        assert_eq!(message_tag(false, true, app), Some(AppTag::Server));
-        assert_eq!(message_tag(false, false, app), app);
+        assert_eq!(
+            message_tag(true, true, app.clone()),
+            Some(AppTag::Official)
+        );
+        assert_eq!(
+            message_tag(false, true, app.clone()),
+            Some(AppTag::Server)
+        );
+        assert_eq!(message_tag(false, false, app.clone()), app);
         assert_eq!(message_tag(false, false, None), None);
     }
 
