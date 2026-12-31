@@ -964,6 +964,17 @@ pub fn reduced() -> bool {
     with(|motion| motion.reduced)
 }
 
+/// The number of the draw going on, or of the last one.
+pub fn frame() -> u64 {
+    with(|motion| motion.frame)
+}
+
+/// Whether something last drawn in the draw `frame` was left out of the last render of the view being built, so that it
+/// is mounting again now.
+pub fn mounts_after(frame: u64) -> bool {
+    with(|motion| frame < motion.gap_floor())
+}
+
 /// Forces the reduced-motion decision (capture harness).
 pub fn force_reduced(value: Option<bool>) {
     with(|motion| motion.reduced_override = value);

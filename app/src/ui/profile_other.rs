@@ -580,22 +580,23 @@ impl Root {
                             ),
                     ),
             )
-            // The custom status bubble beside the avatar, placed against it as this account's popout places its own
-            // (`outer_rmCN9_` 95px right of and 43px below the avatar's ring).
-            .children(self.status_bubble_at(
-                id,
-                self.guild,
-                &palette,
-                (
-                    "popout-status-bubble",
-                    8. + 95.,
-                    53. + 43.,
-                    crate::inline::PROFILE_POPOUT,
-                ),
-                window,
-                cx,
-            ))
             .into_any_element();
+        // The custom status bubble beside the avatar, placed against it as this account's popout places its own
+        // (`outer_rmCN9_` 95px right of and 43px below the avatar's ring). It is drawn after the names, which an open one
+        // lies on, 32px down when the private heading precedes the header.
+        let bubble = self.status_bubble_at(
+            id,
+            self.guild,
+            &palette,
+            (
+                "popout-status-bubble",
+                8. + 95.,
+                53. + 43. + if private { 32. } else { 0. },
+                crate::inline::PROFILE_POPOUT,
+            ),
+            window,
+            cx,
+        );
         // The buttons on the banner sit on the top layer, above the profile effect (z-index 3 against its 2), so they
         // are drawn after it as children of the card body: 32px down when the private heading precedes the header.
         let actions: AnyElement = if bot {
@@ -1140,6 +1141,7 @@ impl Root {
                     .when(bot, |c| {
                         c.children(self.bot_conjure_footer(id, self.guild, &palette, cx))
                     })
+                    .children(bubble)
                     .children(effect)
                     .child(actions),
             )

@@ -1931,6 +1931,12 @@ pub fn row_starts(pieces: &[Piece], width: Pixels, window: &Window) -> Vec<usize
         .collect()
 }
 
+/// The lines `pieces` take when they wrap at `width`, each paragraph in its own direction.
+pub fn line_count(pieces: &[Piece], width: Pixels, window: &Window) -> usize {
+    let direction = Direction::AutoStart;
+    lay_out(pieces, Some(width), false, px(0.), direction, window).lines
+}
+
 /// How wide `pieces` are on one line.
 pub fn width_of(pieces: &[Piece], window: &Window) -> Pixels {
     lay_out(pieces, None, false, px(0.), Direction::Ltr, window).width

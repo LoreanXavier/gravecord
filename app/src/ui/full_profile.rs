@@ -395,6 +395,7 @@ pub(super) struct StatusBubbleShell {
     pub(super) max_width: f32,
     pub(super) editable: bool,
     pub(super) group: &'static str,
+    pub(super) follows: Option<super::status_bubble::Follows>,
 }
 
 /// The platforms of module 573648 (`type`, `name`, `icon.lightPNG`, `icon.lightSVG`, `icon.darkSVG`): `isSupported` is a
@@ -1928,7 +1929,7 @@ impl Root {
             .border_color(bubble_border)
             .shadow(vec![super::shadow_low_in(is_light)]);
 
-        div()
+        let bubble = div()
             .map(super::plugin_hooks::over_banner)
             .when_some(shell.parity, |d, parity| d.parity(parity))
             .when(editable, |d| d.group(group))
@@ -1944,8 +1945,8 @@ impl Root {
             .child(large_dot)
             .child(inner(inner_shell))
             .child(small_dot)
-            .children(actions)
-            .into_any_element()
+            .children(actions);
+        super::status_bubble::followed(bubble, shell.follows, group)
     }
 
     /// Official `e0.A` (`680581.js`, `82171` `.container_rmCN9_` / `.outer_rmCN9_` / `.inner_rmCN9_`) shared by full
@@ -1977,8 +1978,34 @@ impl Root {
         let max_width = opts.max_width.clamp(42., 181.);
         // `.inner_rmCN9_` has 12px horizontal padding + 1px outer frame inset on each side (`181 - 26 = 155px`).
         let content_max_w = (max_width - 26.).max(16.);
-        let actions = (me && status.is_some())
-            .then(|| self.custom_status_actions(group, palette, cx).into_any_element());
+        let surface = opts
+            .parity
+            .strip_suffix("-status-bubble")
+            .unwrap_or(opts.parity);
+        let key = (surface, user);
+        let click_to_edit = opts.click_to_edit && me;
+        let content = status.map(|status| {
+            // `statusText_rmCN9_` can be selected; only the Add Status prompt is `clickable_rmCN9_`
+            // (`user-select: none`, module 804329).
+            self.status_content(
+                key,
+                status,
+                (default, content_max_w),
+                (opts.select.filter(|_| !click_to_edit), click_to_edit),
+                window,
+                cx,
+            )
+        });
+        let unfolds = content.as_ref().is_some_and(|content| content.unfolds);
+        let open = content.as_ref().is_some_and(|content| content.open);
+        let bar = me && content.is_some();
+        let reacts = super::status_bubble::Reacts { unfolds, bar };
+        let follows = self.status_bubble_follows(key, reacts, open, cx);
+        let actions = content
+            .as_ref()
+            .filter(|_| bar)
+            .map(|content| (content.width + 26.).max(42.))
+            .and_then(|width| self.custom_status_actions(key, unfolds, width, palette, cx));
         Some(self.status_bubble_shell(
             palette,
             StatusBubbleShell {
@@ -1989,8 +2016,9 @@ impl Root {
                 max_width,
                 editable,
                 group,
+                follows,
             },
-            |inner_shell| match status {
+            |inner_shell| match content {
                 None => {
                     let prompt = opts.prompt;
                     let (idle_color, hover_color, pad_x, pad_y, italic, label) = match prompt {
@@ -2042,110 +2070,26 @@ impl Root {
                         }))
                         .into_any_element()
                 }
-                Some(status) => {
-                    let emoji_only = status.text.is_empty();
-                    // `statusEmoji_rmCN9_`: 32px alone, 16px and a 4px margin before the text.
-                    let emoji_px = if emoji_only { 32. } else { 16. };
-                    let emoji_el = self.status_emoji(
-                        status.emoji_id.as_deref(),
-                        status.emoji_name.as_deref(),
-                        status.animated,
-                        emoji_px,
-                        cx,
-                    );
-                    let click_to_edit = opts.click_to_edit && me;
-                    // `statusText_rmCN9_` can be selected; only the Add Status prompt is `clickable_rmCN9_`
-                    // (`user-select: none`, module 804329). The text beside the emoji is one field, the lines under it
-                    // the next.
-                    let select = opts
-                        .select
-                        .filter(|_| !click_to_edit)
-                        .map(|surface| (user, surface));
-                    inner_shell
-                        .id(SharedString::from(format!("{}-{user}", opts.parity)))
-                        .when(click_to_edit, |d| d.cursor_pointer())
-                        .map(|d| {
-                            if emoji_only {
-                                d.px(px(12.))
-                                    .py(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .children(emoji_el)
-                            } else {
-                                let text = status.text;
-                                let line = || {
-                                    div()
-                                        .when(!click_to_edit, |d| d.cursor_text())
-                                        .text_size(px(14.))
-                                        .line_height(px(18.))
-                                        .text_color(default)
-                                };
-                                let has_emoji = emoji_el.is_some();
-                                let (first, rest) = if has_emoji {
-                                    super::profile_board::float_first_line(
-                                        &text,
-                                        (content_max_w - 20.).max(16.),
-                                        |part| super::threads::measure_text(window, part, 14., 400.),
-                                    )
-                                } else {
-                                    (String::new(), text)
-                                };
-                                d.px(px(12.))
-                                    .py(px(8.))
-                                    .flex()
-                                    .flex_col()
-                                    .when(has_emoji, |column| {
-                                        column.child(
-                                            div()
-                                                .flex()
-                                                .items_start()
-                                                .when_some(emoji_el, |row, art| {
-                                                    row.child(
-                                                        div()
-                                                            .mr(px(4.))
-                                                            .mt(px(1.))
-                                                            .flex_none()
-                                                            .child(art),
-                                                    )
-                                                })
-                                                .when(!first.is_empty(), |row| {
-                                                    row.child(line().whitespace_nowrap().child(
-                                                        self.profile_text(
-                                                            select,
-                                                            crate::inline::PROFILE_STATUS,
-                                                            first,
-                                                            cx,
-                                                        ),
-                                                    ))
-                                                }),
-                                        )
-                                    })
-                                    .when(!rest.is_empty(), |column| {
-                                        column.child(
-                                            line()
-                                                .max_w(px(content_max_w))
-                                                .line_clamp(if has_emoji { 1 } else { 2 })
-                                                .text_ellipsis()
-                                                .child(self.profile_wrapped_text(
-                                                    select,
-                                                    crate::inline::PROFILE_STATUS + 1,
-                                                    rest,
-                                                    default,
-                                                    Some(if has_emoji { 1 } else { 2 }),
-                                                    cx,
-                                                )),
-                                        )
-                                    })
-                            }
-                        })
-                        .when(click_to_edit, |d| {
-                            d.on_click(cx.listener(|this, _, window, cx| {
-                                this.open_custom_status_with(None, window, cx);
-                            }))
-                        })
-                        .into_any_element()
-                }
+                Some(content) => inner_shell
+                    .id(SharedString::from(format!("{}-{user}", opts.parity)))
+                    .when(click_to_edit, |d| d.cursor_pointer())
+                    .px(px(12.))
+                    .py(px(8.))
+                    .flex()
+                    .map(|d| {
+                        if content.emoji_only {
+                            d.items_center().justify_center()
+                        } else {
+                            d.flex_col()
+                        }
+                    })
+                    .children(content.parts)
+                    .when(click_to_edit, |d| {
+                        d.on_click(cx.listener(|this, _, window, cx| {
+                            this.open_custom_status_with(None, window, cx);
+                        }))
+                    })
+                    .into_any_element(),
             },
             actions,
         ))
@@ -3489,8 +3433,7 @@ impl Root {
                     .top(px(80.))
                     .size(px(120.))
                     .child(self.modal_avatar_button(&user, open_guild, &presence, !me, cx)),
-            )
-            .children(status_bubble);
+            );
         let has_pronouns = pronouns.is_some();
         let has_tag = user.tag.is_some() && !super::plugin_hooks::declutter::hides_clan_tag();
         let bot_names = bot.then(|| {
@@ -4014,7 +3957,9 @@ impl Root {
                             )
                             // `profileBody_s3DB6Y` (`95362.Ip` with `fade: true`, `thin_tqapBM fade_tqapBM`).
                             .child(super::scrollbar::thin_vertical_fade(body_scroll)),
-                    ),
+                    )
+                    // After the names, which an open bubble lies on.
+                    .children(status_bubble),
             )
             .children(effect);
         // `top_6zZYhF`: the tabs over a 1px line, 24px apart, the chosen one underlined.

@@ -948,9 +948,18 @@ impl Root {
         }
     }
 
+    /// `text` in `color` as `profile_wrapped_text` lays it out: body-sm/normal.
+    pub(super) fn profile_piece(&self, text: String, color: Hsla) -> crate::inline::Piece {
+        let span = dc_markdown::Span {
+            text,
+            kind: Default::default(),
+            style: Default::default(),
+        };
+        self.piece(&span, color, 14., 400., 18.)
+    }
+
     /// `text` in `color` on at most `lines` lines, the last one ending in an ellipsis, selectable as `field` of the
-    /// profile `select` names with a right click opening Text Actions over the selection; plain text without one
-    /// (its container then clamps it).
+    /// profile `select` names with a right click opening Text Actions over the selection.
     pub(super) fn profile_wrapped_text(
         &self,
         select: Option<(Id, u32)>,
@@ -960,20 +969,14 @@ impl Root {
         lines: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some((user, surface)) = select else {
-            return text.into_any_element();
-        };
-        let span = dc_markdown::Span {
-            text,
-            kind: Default::default(),
-            style: Default::default(),
-        };
-        let piece = self.piece(&span, color, 14., 400., 18.);
-        let line = crate::inline::inline(vec![piece], px(18.))
+        let line = crate::inline::inline(vec![self.profile_piece(text, color)], px(18.))
             .direction(crate::inline::Direction::AutoStart);
         let line = match lines {
             Some(lines) => line.line_clamp(lines, std::rc::Rc::default()),
             None => line,
+        };
+        let Some((user, surface)) = select else {
+            return line.into_any_element();
         };
         let root = cx.weak_entity();
         line.selectable(
@@ -2994,8 +2997,9 @@ impl Root {
                     // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
                     .children(self.view_icons_banner("dm-profile-banner", user_id, self.guild, cx)),
             )
-            .child(self.sidebar_avatar(user, &palette, left, top, cx))
-            .children(self.sidebar_status_bubble(user, &palette, 105., window, cx));
+            .child(self.sidebar_avatar(user, &palette, left, top, cx));
+        // After the names, which an open bubble lies on.
+        let bubble = self.sidebar_status_bubble(user, &palette, 105., window, cx);
         // `wrapper_xpwejc`: 8px from the top and the end, above the profile effect.
         let banner_buttons = div()
             .map(super::plugin_hooks::over_banner)
@@ -3067,7 +3071,8 @@ impl Root {
                     .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                     .pb(px(16.))
                     .child(header)
-                    .child(body),
+                    .child(body)
+                    .children(bubble),
             )
             .child(super::scrollbar::thin_vertical_fade(scroll))
             .when(fades, |this| {
@@ -3253,8 +3258,9 @@ impl Root {
                     // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
                     .children(self.view_icons_banner("dm-profile-banner", user_id, self.guild, cx)),
             )
-            .child(self.sidebar_avatar(user, &palette, 16., 72., cx))
-            .children(self.sidebar_status_bubble(user, &palette, 120., window, cx));
+            .child(self.sidebar_avatar(user, &palette, 16., 72., cx));
+        // After the names, which an open bubble lies on.
+        let bubble = self.sidebar_status_bubble(user, &palette, 120., window, cx);
         let banner_buttons = div()
             .map(super::plugin_hooks::over_banner)
             .absolute()
@@ -3356,7 +3362,8 @@ impl Root {
                     .rounded(px(8.))
                     .bg(palette.token("--user-profile-overlay-background"))
                     .child(mutuals)
-            }));
+            }))
+            .children(bubble);
         div()
             .id("dm-profile-card")
             .parity("dm-profile")

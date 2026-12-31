@@ -1388,10 +1388,11 @@ impl Root {
                     .flex_none()
                     .child(banner_fill)
                     .child(avatar_ring)
-                    .child(avatar)
-                    .children(bubble),
+                    .child(avatar),
             )
-            .child(body);
+            .child(body)
+            // After the name, which an open bubble lies on.
+            .children(bubble);
         // The frame of module 744808 as the modal draws it on its left card (`profileFrame: tl`, the pending choice
         // first through `profileFrameOverride`, `filterLayer: u5`): the card's box, hanging out of it unclipped.
         if let Some(sku) = frame {
