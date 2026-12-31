@@ -1255,7 +1255,10 @@ fn run(
             }
             let held = state.held.load(Ordering::Acquire);
             if let Some((handle, identity)) = capture.window() {
-                exclusive.set_game(super::last_look::is_game(handle, identity));
+                // A recording is always of a game.
+                exclusive.set_game(
+                    policy.recording || super::last_look::is_game(handle, identity),
+                );
                 if !policy.recording && !held {
                     keep_shown.poll(now, handle, identity);
                 }
@@ -1420,6 +1423,7 @@ fn run(
                             black_ms,
                             samples,
                             kind = last_class.label(),
+                            monitor = exclusive.last_look(),
                             "WGC window picture stayed black; probing fallback"
                         );
                     } else {
@@ -4040,6 +4044,7 @@ mod tests {
                     bottom: 120,
                 },
                 exclusive: true,
+                covered: false,
             });
             simulate_gate(handle, Err(Blocked::NotForeground));
             let source = Source {
