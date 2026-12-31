@@ -5539,6 +5539,7 @@ plugin.zip-preview.only-first = Mostrando só as primeiras {count} entradas.
 tray.restart = Reiniciar o gravecord
 tray.quit = Sair do gravecord
 tray.open = Abrir o gravecord
+tray.hide = Ocultar o gravecord
 notification.new = Nova notificação
 taskbar.unread = Mensagens não lidas
 taskbar.none = Sem notificações

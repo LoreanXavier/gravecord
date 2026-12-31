@@ -1040,7 +1040,9 @@ fn run() -> Result<()> {
                             start_trace::mark("cache_joined");
                             let building = step("main view built");
                             let shell = cx.new(|cx| {
-                                shell::Shell::new(handle, start, cached, session, window, cx)
+                                shell::Shell::new(
+                                    handle, start, cached, session, hidden, window, cx,
+                                )
                             });
                             drop(building);
                             // Ensure core fonts are registered before GPUI's initial paint runs.
