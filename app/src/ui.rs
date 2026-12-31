@@ -3182,6 +3182,7 @@ impl Root {
             this.each_chat(|this| this.flush_draft(cx));
             this.flush_audio_sync();
             crate::storage::flush();
+            crate::plugins::message_logger_enhanced::log::flush_all();
             let requests = this.requests.clone();
             let executor = cx.background_executor().clone();
             async move {
@@ -22880,6 +22881,9 @@ impl Render for Root {
         // Not in the pinned client: MessageLogger lets go of what it kept once it is off
         // (`plugin_hooks/message_logger.rs`).
         self.message_logger_prepare();
+        // Not in the pinned client: MessageLoggerEnhanced's log opens and closes with it
+        // (`plugin_hooks/message_logger_enhanced.rs`).
+        self.message_logger_enhanced_prepare(cx);
         // Not in the pinned client: MessagePeek drops cached DM previews once it is off
         // (`plugin_hooks/message_peek.rs`).
         self.message_peek_prepare();

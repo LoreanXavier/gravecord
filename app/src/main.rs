@@ -881,6 +881,7 @@ fn run() -> Result<()> {
     #[cfg(windows)]
     gpui_platform::set_end_session_flush(|| {
         storage::flush();
+        plugins::message_logger_enhanced::log::flush_all();
         latency::flush();
     });
     icon_pack::warm();
@@ -1252,6 +1253,7 @@ fn run() -> Result<()> {
     drop(instance);
     // Ensure any debounced settings writes hit storage.json before exit.
     storage::flush();
+    plugins::message_logger_enhanced::log::flush_all();
     // The latency report of the last stretch, when it is logged.
     latency::flush();
     // The window closed: whatever Global Attenuation lowered goes back, and the call's recordings are written.

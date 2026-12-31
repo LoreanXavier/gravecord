@@ -146,6 +146,11 @@ fn retry_io<T>(
     }
 }
 
+/// Runs a file operation again for a moment when another program holds the file.
+pub fn retry<T>(op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    retry_io(&IO_RETRY_DELAYS, op)
+}
+
 #[derive(Debug, PartialEq)]
 struct LoadOutcome {
     map: Map<String, Value>,

@@ -217,6 +217,12 @@ impl Root {
             fetched.add(1, body.to_string().len());
         }
         rows.push(row("http.fetched_json", fetched, Accuracy::Estimate));
+        // Not in the pinned client: MessageLoggerEnhanced's log and the messages it has seen
+        // (`plugin_hooks/message_logger_enhanced.rs`).
+        let [log, seen] = super::plugin_hooks::message_logger_enhanced::message_logger_enhanced_size();
+        for (name, (items, bytes)) in [("plugins.message_log", log), ("plugins.messages_seen", seen)] {
+            rows.push(row(name, Size { items, bytes }, Accuracy::Estimate));
+        }
 
         let stores = &self.stores;
         rows.push(row(
