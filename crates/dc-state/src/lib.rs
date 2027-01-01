@@ -5975,7 +5975,10 @@ impl Stores {
         let present = spec.jump.as_ref().is_some_and(|jump| jump.present);
         if window.ready {
             if let (Some(target), Some(jump)) = (target, spec.jump.as_ref()) {
-                if window.jump_plan(list, target) == JumpPlan::InWindow {
+                // A message someone asked to see (`flash`) has to be there. The pinned client takes any stretch around
+                // its time for it and then shows the nearest message it has.
+                let there = !jump.flash || message_window::ChannelWindow::has(list, target);
+                if there && window.jump_plan(list, target) == JumpPlan::InWindow {
                     window.jump_to_message(jump);
                     return false;
                 }
@@ -8219,6 +8222,27 @@ mod tests {
         };
         assert!(!stores.fetch_messages(&inside));
         assert_eq!(stores.window(23).jump_target_id, Some(120));
+    }
+
+    #[test]
+    fn a_message_asked_for_is_fetched_when_only_its_neighbours_are_loaded() {
+        use message_window::{FetchSpec, Jump};
+        let mut stores = Stores::default();
+        let page: Vec<Value> = (100..130u64)
+            .rev()
+            .filter(|id| *id != 117)
+            .map(|id| message(&id.to_string(), "text"))
+            .collect();
+        stores.load_messages(23, &Value::Array(page));
+        let to = |flash| FetchSpec {
+            channel: 23,
+            limit: 30,
+            jump: Some(Jump::to_message(117, flash, None)),
+            ..FetchSpec::default()
+        };
+        // Going back to a place is content with the nearest message; a click on a reply is not.
+        assert!(!stores.fetch_messages(&to(false)));
+        assert!(stores.fetch_messages(&to(true)));
     }
 
     #[test]

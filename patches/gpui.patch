@@ -25244,7 +25244,7 @@ index 5121c41..8eb2964 100644
      }
  }
 diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index 5d8415a..adb606a 100644
+index 5d8415a..2e3f01d 100644
 --- a/crates/gpui_windows/src/window.rs
 +++ b/crates/gpui_windows/src/window.rs
 @@ -55,6 +55,8 @@ pub struct WindowsWindowState {
@@ -25367,6 +25367,15 @@ index 5d8415a..adb606a 100644
      pub(crate) fn is_maximized(&self) -> bool {
          !self.is_fullscreen() && unsafe { IsZoomed(self.hwnd) }.as_bool()
      }
+@@ -303,7 +369,7 @@ impl WindowsWindowInner {
+         }))
+     }
+ 
+-    fn toggle_fullscreen(self: &Rc<Self>) {
++    pub(crate) fn toggle_fullscreen(self: &Rc<Self>) {
+         let this = self.clone();
+         self.executor
+             .spawn(async move {
 @@ -337,7 +403,8 @@ impl WindowsWindowInner {
                                  | WS_SYSMENU
                                  | WS_MAXIMIZEBOX
