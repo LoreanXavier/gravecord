@@ -503,7 +503,8 @@ impl GuildMembers {
             "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => {
                 self.apply_member(guild, data, None);
             }
-            "GUILD_MEMBER_REMOVE" => {
+            // Who may ban is told about a ban; the removal can stay untold for a server that is not open.
+            "GUILD_MEMBER_REMOVE" | "GUILD_BAN_ADD" => {
                 if let Some(user) = id(&data["user"]["id"]) {
                     self.remove(guild, user);
                 }
@@ -657,6 +658,11 @@ mod tests {
             &json!({"guild_id": "9", "user": {"id": "1"}}),
         );
         assert_eq!(store.of(9).len(), 1);
+        store.dispatch(
+            "GUILD_BAN_ADD",
+            &json!({"guild_id": "9", "user": {"id": "2"}}),
+        );
+        assert!(store.of(9).is_empty());
     }
 
     #[test]

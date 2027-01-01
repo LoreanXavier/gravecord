@@ -204,6 +204,9 @@ impl Root {
         self.clear_profile_popout();
         self.close_competing_popouts(super::keyboard::Layer::Profile);
         self.fetch_popout_profile(user);
+        if let Some(guild) = self.guild {
+            self.check_profile_member(guild, user);
+        }
         let message = other.then(|| self.popout_message(user, cx));
         self.profile = Some(Popout {
             user,

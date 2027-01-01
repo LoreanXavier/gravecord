@@ -510,6 +510,7 @@ mod guild_theme_nux;
 mod icymi;
 mod incoming_call;
 mod member_safety;
+mod member_checks;
 mod member_subscriptions;
 mod member_width;
 mod member_window;
@@ -2624,6 +2625,7 @@ pub struct Root {
     /// The avatar surface the pointer is over (a row's or panel's own key), for `animate_on_hover` avatars.
     avatar_over: Option<String>,
     display_member_requests: HashMap<(Id, Id), std::time::Instant>,
+    member_checks: member_checks::MemberChecks,
     selection: SharedSelection,
     selection_scroll_running: bool,
     hovered: Option<Id>,
@@ -3529,6 +3531,7 @@ impl Root {
             ui_scale: std::cell::Cell::new(1.),
             avatar_over: None,
             display_member_requests: HashMap::new(),
+            member_checks: Default::default(),
             selection: SharedSelection::default(),
             selection_scroll_running: false,
             hovered: None,
@@ -4249,6 +4252,7 @@ impl Root {
                     }
                 } else {
                     self.display_member_requests.clear();
+                    self.member_checks.clear();
                     self.guild_subscriptions_closed();
                 }
                 self.tutorial_connection(connected);
@@ -4576,6 +4580,7 @@ impl Root {
                 self.better_backreading_on_dispatch(&name, &data);
                 self.unread_notice_event(&name, &data);
                 self.profile_reads_event(&name, &data);
+                self.member_checks_event(&name, &data);
                 match name.as_str() {
                     "READY" => crate::start_trace::took("dur_ready_dispatch", dispatching),
                     "READY_SUPPLEMENTAL" => {
@@ -8080,6 +8085,7 @@ impl Root {
                     &channel.overwrites,
                 ));
             }
+            self.check_shown_members(id, &users);
             self.request_display_members(id, users);
         }
         self.request_private_access_avatars();
