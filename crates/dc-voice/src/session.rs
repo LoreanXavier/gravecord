@@ -2329,7 +2329,11 @@ pub(crate) async fn run(
                     debug!(length, first = packet[0], second = packet[1], "voice packet received");
                 }
                 if rtp::is_keepalive(&packet[..length]) {
+                    let heartbeats = !udp_ping.answers(last_inbound_at);
                     if let Some(ms) = udp_ping.echo(&packet[..length], last_inbound_at) {
+                        if heartbeats {
+                            debug!(ms, heartbeat = ?ping_ms, "the ping is the media server's");
+                        }
                         receivers.set_path(udp_ping.path());
                         ping_ms = Some(ms.round() as u64);
                         emit(&events, Event::Ping { ms });
@@ -2561,6 +2565,7 @@ pub(crate) async fn run(
                                 if signal::acknowledges(awaiting_ack, 0, data["t"].as_u64()) {
                                     let ms = heartbeat_sent.elapsed().as_secs_f64() * 1000.;
                                     if !udp_ping.answers(Instant::now()) {
+                                        debug!(ms, "no keepalive comes back: the ping is the signaling socket's");
                                         ping_ms = Some(ms.round() as u64);
                                         emit(&events, Event::Ping { ms });
                                     }
