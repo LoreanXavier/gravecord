@@ -3611,19 +3611,9 @@ impl Root {
                 self.video.watched_owners.remove(&key.owner());
             }
         } else if let Some(live) = self.video.streams.get_mut(&key) {
-            // `SE`: a viewer came or went while the stream stayed live; we are not counted among a stream's viewers.
-            let was = live.last.clone();
-            if was.status == StreamStatus::Live && update.status == StreamStatus::Live {
-                let own = |role: Role, viewers: usize| match role {
-                    Role::Watch => viewers.saturating_sub(1),
-                    Role::Send => viewers,
-                };
-                if let Some(sound) = super::voice_sounds::viewer_sound(
-                    own(was.role, was.viewers),
-                    own(update.role, update.viewers),
-                ) {
-                    crate::sounds::play_event(sound);
-                }
+            let me = self.stores.current_user.as_ref().map_or(0, |user| user.id);
+            if let Some(sound) = super::voice_sounds::viewer_sound(me, &live.last, &update) {
+                crate::sounds::play_event(sound);
             }
             live.last = update;
         }
