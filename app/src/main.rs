@@ -918,6 +918,7 @@ fn run() -> Result<()> {
             #[cfg(windows)]
             if !storage::is_capture_run() {
                 cx.on_app_quit(|_| {
+                    crash::leaving();
                     limit_the_quit();
                     async {}
                 })

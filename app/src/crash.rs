@@ -34,6 +34,7 @@ use windows::{
             },
             Recovery::{
                 RESTART_NO_HANG, RESTART_NO_PATCH, RESTART_NO_REBOOT, RegisterApplicationRestart,
+                UnregisterApplicationRestart,
             },
             SystemInformation::GetSystemTime,
             Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadDescription},
@@ -49,6 +50,7 @@ struct Notes {
 }
 static NOTES: OnceLock<Notes> = OnceLock::new();
 static WRITTEN: AtomicBool = AtomicBool::new(false);
+static LEAVING: AtomicBool = AtomicBool::new(false);
 
 /// A line put together on the stack.
 struct Line {
@@ -102,6 +104,13 @@ pub fn come_back() {
     }
 }
 
+/// The app quits: a crash on the last steps must not bring back what was closed, or stand in the way of an update.
+pub fn leaving() {
+    LEAVING.store(true, Ordering::Release);
+    // SAFETY: takes nothing and only forgets the request of `come_back`.
+    let _ = unsafe { UnregisterApplicationRestart() };
+}
+
 /// Runs on the thread that crashed: no allocation, no lock of ours, and every line is in the file before the next one is
 /// made, since looking at the stack can go wrong as well.
 unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
@@ -130,14 +139,19 @@ unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
         let mut line = Line::new();
         let _ = writeln!(
             line,
-            "=== {:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z crash {}",
+            "=== {:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z crash {}{}",
             now.wYear,
             now.wMonth,
             now.wDay,
             now.wHour,
             now.wMinute,
             now.wSecond,
-            notes.build
+            notes.build,
+            if LEAVING.load(Ordering::Acquire) {
+                " while quitting"
+            } else {
+                ""
+            }
         );
         put(file, &line);
         if let Some(record) = info.as_ref().and_then(|info| info.ExceptionRecord.as_ref()) {
