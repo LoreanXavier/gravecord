@@ -71,6 +71,32 @@ pub(crate) fn same_trigger(asked: &str, given: &str) -> Option<bool> {
     (plain(&asked_key) && plain(&given_key)).then_some(false)
 }
 
+/// The keybinds a press of `id` is for. The desktop may keep the keys on a keybind of an earlier run, deleted and made
+/// again since under another name; it then gives the new one none, and reports the old. Such a press is for the
+/// keybind that has the same keys and no trigger of its own. `of` is a keybind's id and whether it has no trigger.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn pressed<'a, T>(
+    id: &str,
+    keybinds: &'a [T],
+    of: impl Fn(&T) -> (String, bool),
+) -> Vec<&'a T> {
+    let own: Vec<&T> = keybinds.iter().filter(|bind| of(bind).0 == id).collect();
+    if !own.is_empty() {
+        return own;
+    }
+    let keys = |id: &str| id.split_once('.').map(|(_, keys)| keys.to_owned());
+    let Some(wanted) = keys(id).filter(|keys| keys != "any") else {
+        return Vec::new();
+    };
+    keybinds
+        .iter()
+        .filter(|bind| {
+            let (id, without_trigger) = of(bind);
+            without_trigger && keys(&id).as_deref() == Some(&*wanted)
+        })
+        .collect()
+}
+
 #[cfg(target_os = "linux")]
 pub use crate::linux::{active, on_change, open_settings, settings_available};
 
@@ -116,6 +142,26 @@ mod tests {
         assert!(!can_bind(&[key(162), [MOUSE_BUTTON, 4, 1]]));
         assert!(!can_bind(&[[GAMEPAD_BUTTON, 1, 1]]));
         assert!(!can_bind(&[]));
+    }
+
+    #[test]
+    fn a_press_under_an_older_name_reaches_the_keybind_with_its_keys() {
+        let keybinds = [
+            ("keybind-4.ALT+Insert".to_owned(), true),
+            ("keybind-5.ALT+Home".to_owned(), false),
+            ("keybind-6.any".to_owned(), true),
+        ];
+        let pressed = |id: &str| -> Vec<&str> {
+            let found = pressed(id, &keybinds, Clone::clone);
+            found.into_iter().map(|(id, _)| id.as_str()).collect()
+        };
+        assert_eq!(pressed("keybind-5.ALT+Home"), ["keybind-5.ALT+Home"]);
+        assert_eq!(pressed("keybind-4.ALT+Insert"), ["keybind-4.ALT+Insert"]);
+        assert_eq!(pressed("keybind-0.ALT+Insert"), ["keybind-4.ALT+Insert"]);
+        assert!(pressed("keybind-0.ALT+Home").is_empty(), "it has its own");
+        assert!(pressed("keybind-0.any").is_empty());
+        assert!(pressed("keybind-0.CTRL+grave").is_empty());
+        assert!(pressed("something").is_empty());
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! the app named through `org.freedesktop.host.portal.Registry` first, and the keybind's keys offered as the
 //! `preferred_trigger`. A keybind changed in settings gets a new id, so the desktop asks again with the new keys.
 
-use crate::portal::{PortalState, same_trigger};
+use crate::portal::{PortalState, pressed, same_trigger};
 use crate::{Matcher, Part, linux_keys};
 use futures_lite::StreamExt as _;
 use std::collections::HashMap;
@@ -36,6 +36,8 @@ const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
 /// Settings change keybinds a few at a time (the list is saved after each edit); they are bound together.
 const SETTLE: Duration = Duration::from_millis(300);
+/// How long the desktop may take to end a session before the next one starts anyway.
+const CLOSING: Duration = Duration::from_secs(1);
 const UNAVAILABLE: &str =
     "System-wide keybinds need the desktop's GlobalShortcuts portal on Wayland";
 
@@ -93,6 +95,13 @@ impl Entry {
                 }
             })
             .collect()
+    }
+
+    /// Whether the desktop named no trigger for the keybind.
+    fn without_trigger(&self) -> bool {
+        lock(&self.answer)
+            .as_ref()
+            .is_none_or(|answer| answer.trigger.is_none())
     }
 
     /// Takes the desktop's answer: the trigger it gives the keybind, empty or none where it gave it no trigger.
@@ -524,15 +533,43 @@ async fn keep_bound(wake: async_channel::Receiver<Wake>) {
     }
 }
 
-/// One portal session: bound, then held as the desktop says until the keybinds change or the session ends.
+/// One portal session, closed before it is given up: KDE lets go of a session's keys as it ends, by the keybinds' names,
+/// so one that ends only after the next has bound the same keybinds can take the keys from that one too.
 async fn session(
     wanted: &[Wanted],
     wake: &async_channel::Receiver<Wake>,
 ) -> anyhow::Result<Ended> {
-    use anyhow::{Context as _, anyhow, bail};
     let connection = zbus::Connection::session().await?;
+    let mut opened = None;
+    let ended = bound_session(&connection, &mut opened, wanted, wake).await;
+    if let Some(session) = opened {
+        let closed = connection.call_method(
+            Some(PORTAL),
+            session.into_inner(),
+            Some("org.freedesktop.portal.Session"),
+            "Close",
+            &(),
+        );
+        let _ = futures_lite::future::or(async { closed.await.ok() }, async {
+            async_io::Timer::after(CLOSING).await;
+            None
+        })
+        .await;
+    }
+    ended
+}
+
+/// Binds the keybinds in a session of their own, named in `opened` once there is one, and holds them as the desktop says
+/// until they change or the session ends.
+async fn bound_session(
+    connection: &zbus::Connection,
+    opened: &mut Option<OwnedObjectPath>,
+    wanted: &[Wanted],
+    wake: &async_channel::Receiver<Wake>,
+) -> anyhow::Result<Ended> {
+    use anyhow::{Context as _, anyhow, bail};
     // Outside a sandbox the portal cannot tell which app is asking; older portals lack the registry.
-    let _ = connection
+    if let Err(error) = connection
         .call_method(
             Some(PORTAL),
             PORTAL_PATH,
@@ -540,12 +577,15 @@ async fn session(
             "Register",
             &(APP_ID, HashMap::<&str, Value>::new()),
         )
-        .await;
+        .await
+    {
+        tracing::info!("global shortcuts portal: the app is not registered: {error}");
+    }
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(PORTAL)?
         .build();
-    let mut signals = zbus::MessageStream::for_match_rule(rule, &connection, Some(32)).await?;
+    let mut signals = zbus::MessageStream::for_match_rule(rule, connection, Some(32)).await?;
     let sender = connection
         .unique_name()
         .context("no name on the session bus")?
@@ -578,6 +618,7 @@ async fn session(
         Some(Value::ObjectPath(handle)) => handle.clone().into(),
         _ => bail!("the portal gave no session"),
     };
+    *opened = Some(session.clone());
 
     let shortcuts: Vec<(&str, HashMap<&str, Value>)> = wanted
         .iter()
@@ -600,7 +641,17 @@ async fn session(
         )
         .await?;
     let results = response(&mut signals, &request("bind")).await?;
-    record_answer(wanted, &described(&results));
+    let given = described(&results);
+    record_answer(wanted, &given);
+    let bound = wanted
+        .iter()
+        .filter(|(id, ..)| given.get(id).is_some_and(|keys| !keys.trim().is_empty()))
+        .count();
+    tracing::info!(
+        "global shortcuts portal: {bound} of {} keybinds have keys",
+        wanted.len()
+    );
+    let mut unknown = false;
 
     loop {
         let next = futures_lite::future::or(async { Next::Signal(signals.next().await) }, async {
@@ -610,7 +661,7 @@ async fn session(
         let message = match next {
             Next::Woken(Some(Wake::Keybinds)) => return Ok(Ended::Changed),
             Next::Woken(Some(Wake::Settings)) => {
-                show_settings(&connection, &session).await?;
+                show_settings(connection, &session).await?;
                 continue;
             }
             Next::Woken(None) | Next::Signal(None) => return Ok(Ended::Gone),
@@ -641,11 +692,15 @@ async fn session(
                 .deserialize::<(ObjectPath, &str, u64, HashMap<String, OwnedValue>)>()
             && path == *session
         {
-            let entries: Vec<Arc<Entry>> = lock(&ENTRIES)
-                .iter()
-                .filter(|entry| entry.portal_id() == id)
-                .cloned()
-                .collect();
+            let entries: Vec<Arc<Entry>> = {
+                let all = lock(&ENTRIES);
+                let of = |entry: &Arc<Entry>| (entry.portal_id(), entry.without_trigger());
+                let found = pressed(id, all.as_slice(), of);
+                found.into_iter().cloned().collect()
+            };
+            if entries.is_empty() && !std::mem::replace(&mut unknown, true) {
+                tracing::info!("global shortcuts portal: a press of a keybind that is no longer set");
+            }
             let mut shown = false;
             for entry in entries {
                 shown |= entry.used();

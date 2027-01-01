@@ -635,6 +635,7 @@ impl Root {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                         format!("https://discord.gg/{code}"),
                                     ));
+                                    this.show_app_toast(dc_intl::tr("Copied!"), cx);
                                 } else {
                                     let _ = this.requests.send(crate::net::Request::Rest {
                                         key: Some(super::invite::CREATE_KEY.to_owned()),

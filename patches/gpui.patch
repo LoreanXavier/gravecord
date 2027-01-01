@@ -16305,10 +16305,21 @@ index a544f6c..6ee7ff6 100644
  
          let rust_binding_path = format!("{}/shaders_bytes.rs", out_dir);
 diff --git a/crates/gpui_windows/src/clipboard.rs b/crates/gpui_windows/src/clipboard.rs
-index 11eb2a8..07bcaf3 100644
+index 11eb2a8..5890911 100644
 --- a/crates/gpui_windows/src/clipboard.rs
 +++ b/crates/gpui_windows/src/clipboard.rs
-@@ -4,7 +4,7 @@ use anyhow::Result;
+@@ -1,10 +1,17 @@
+-use std::{borrow::Cow, sync::LazyLock};
++use std::{
++    borrow::Cow,
++    sync::{
++        LazyLock,
++        atomic::{AtomicU64, Ordering},
++    },
++    time::{Duration, Instant},
++};
+ 
+ use anyhow::Result;
  use collections::FxHashMap;
  use itertools::Itertools;
  use windows::Win32::{
@@ -16317,7 +16328,7 @@ index 11eb2a8..07bcaf3 100644
      System::{
          DataExchange::{
              CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats,
-@@ -14,7 +14,12 @@ use windows::Win32::{
+@@ -14,7 +21,12 @@ use windows::Win32::{
          Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
          Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
      },
@@ -16331,16 +16342,79 @@ index 11eb2a8..07bcaf3 100644
  };
  use windows::core::{Owned, PCWSTR};
  
-@@ -68,7 +73,7 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
+@@ -67,28 +79,57 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
+     LockedGlobal::lock(global)
  }
  
++/// The number of the last copy. One still waiting for the clipboard gives up once there is a newer one.
++static COPIES: AtomicU64 = AtomicU64::new(0);
++/// How long a copy waits for a clipboard another program holds.
++const HELD_CLIPBOARD_WAIT: Duration = Duration::from_secs(3);
++const HELD_CLIPBOARD_RETRY: Duration = Duration::from_millis(15);
++
  pub(crate) fn write_to_clipboard(item: ClipboardItem) {
 -    let Some(_clip) = ClipboardGuard::open() else {
-+    let Some(_clip) = ClipboardGuard::open_for_write() else {
++    let copy = COPIES.fetch_add(1, Ordering::AcqRel) + 1;
++    let Err(first) = try_write(&item) else {
          return;
      };
+-
+-    let result: Result<()> = (|| {
+-        unsafe { EmptyClipboard()? };
+-        for entry in item.entries() {
+-            match entry {
+-                ClipboardEntry::String(string) => write_string(string)?,
+-                ClipboardEntry::Image(image) => write_image(image)?,
+-                ClipboardEntry::ExternalPaths(_) => {}
++    // Clipboard managers and remote desktops hold the clipboard longer than a window may wait. The copy goes on off
++    // the window's thread.
++    log::warn!("The clipboard is held by another program, the copy waits: {first}");
++    let waiting = std::thread::Builder::new()
++        .name("clipboard-copy".into())
++        .spawn(move || {
++            let started = Instant::now();
++            loop {
++                std::thread::sleep(HELD_CLIPBOARD_RETRY);
++                if COPIES.load(Ordering::Acquire) != copy {
++                    return;
++                }
++                match try_write(&item) {
++                    Ok(()) => return,
++                    Err(e) if started.elapsed() > HELD_CLIPBOARD_WAIT => {
++                        log::error!("Failed to write to clipboard: {e}");
++                        return;
++                    }
++                    Err(_) => {}
++                }
+             }
+-        }
+-        Ok(())
+-    })();
+-
+-    if let Err(e) = result {
++        });
++    if let Err(e) = waiting {
+         log::error!("Failed to write to clipboard: {e}");
+     }
+ }
  
-@@ -340,17 +345,77 @@ fn gpui_to_image_format(value: ImageFormat) -> Option<image::ImageFormat> {
++fn try_write(item: &ClipboardItem) -> Result<()> {
++    let _clip = ClipboardGuard::open_for_write()?;
++    unsafe { EmptyClipboard()? };
++    for entry in item.entries() {
++        match entry {
++            ClipboardEntry::String(string) => write_string(string)?,
++            ClipboardEntry::Image(image) => write_image(image)?,
++            ClipboardEntry::ExternalPaths(_) => {}
++        }
++    }
++    Ok(())
++}
++
+ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
+     let _clip = ClipboardGuard::open()?;
+ 
+@@ -340,16 +381,76 @@ fn gpui_to_image_format(value: ImageFormat) -> Option<image::ImageFormat> {
      }
  }
  
@@ -16400,29 +16474,28 @@ index 11eb2a8..07bcaf3 100644
 -                log::error!("Failed to open clipboard: {e}");
 -                None
 +        Self::open_with_owner(None)
++            .inspect_err(|e| log::error!("Failed to open clipboard: {e}"))
++            .ok()
 +    }
 +
-+    fn open_for_write() -> Option<Self> {
++    fn open_for_write() -> Result<Self> {
 +        Self::open_with_owner(clipboard_owner_hwnd())
 +    }
 +
-+    fn open_with_owner(owner: Option<HWND>) -> Option<Self> {
++    fn open_with_owner(owner: Option<HWND>) -> Result<Self> {
 +        const RETRIES: usize = 10;
-+        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(2);
-+        for attempt in 0..RETRIES {
++        const RETRY_DELAY: Duration = Duration::from_millis(2);
++        let mut attempt = 1;
++        loop {
 +            match unsafe { OpenClipboard(owner) } {
-+                Ok(()) => return Some(Self),
-+                Err(e) if attempt + 1 == RETRIES => {
-+                    log::error!("Failed to open clipboard: {e}");
-+                    return None;
-+                }
++                Ok(()) => return Ok(Self),
++                Err(e) if attempt == RETRIES => return Err(e.into()),
 +                Err(_) => std::thread::sleep(RETRY_DELAY),
              }
++            attempt += 1;
          }
-+        None
      }
  }
- 
 diff --git a/crates/gpui_windows/src/direct_manipulation.rs b/crates/gpui_windows/src/direct_manipulation.rs
 index 4ad4cc7..1546543 100644
 --- a/crates/gpui_windows/src/direct_manipulation.rs
@@ -22557,7 +22630,7 @@ index 0000000..556a6b3
 +    }
 +}
 diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
-index 4cf4b6b..78beadb 100644
+index 4cf4b6b..9bf95fa 100644
 --- a/crates/gpui_windows/src/platform.rs
 +++ b/crates/gpui_windows/src/platform.rs
 @@ -14,7 +14,7 @@ use anyhow::{Context as _, Result, anyhow};
@@ -23755,10 +23828,31 @@ index 4cf4b6b..78beadb 100644
      use windows::Win32::Security::Credentials::{
          CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
          CredWriteW,
-@@ -2023,4 +2732,244 @@ mod tests {
+@@ -2022,5 +2731,265 @@ mod tests {
+                 vec![12],
              )),
          );
-     }
++
++        // Another program holds the clipboard for longer than a window waits for it: the last copy still arrives.
++        let (opened, open) = std::sync::mpsc::channel();
++        let holder = std::thread::spawn(move || {
++            use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
++            unsafe { OpenClipboard(None) }.unwrap();
++            opened.send(()).unwrap();
++            std::thread::sleep(std::time::Duration::from_millis(600));
++            unsafe { CloseClipboard() }.unwrap();
++        });
++        open.recv().unwrap();
++        let last = ClipboardItem::new_string("the last copy".to_string());
++        write_to_clipboard(ClipboardItem::new_string("an older copy".to_string()));
++        write_to_clipboard(last.clone());
++        holder.join().unwrap();
++        let arrived = (0..40).any(|_| {
++            std::thread::sleep(std::time::Duration::from_millis(50));
++            read_from_clipboard().as_ref() == Some(&last)
++        });
++        assert!(arrived, "a copy made while the clipboard was held is kept");
++    }
 +
 +    #[test]
 +    fn test_execute_end_session_runs_ordered_steps_and_terminates_for_every_branch() {
@@ -23998,7 +24092,7 @@ index 4cf4b6b..78beadb 100644
 +
 +            let _ = std::fs::remove_dir_all(&base);
 +        }
-+    }
+     }
  }
 diff --git a/crates/gpui_windows/src/shaders.hlsl b/crates/gpui_windows/src/shaders.hlsl
 index 2f9a00c..d1c0572 100644
