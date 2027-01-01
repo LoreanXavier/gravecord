@@ -51,6 +51,36 @@ fn parse_trigger(text: &str) -> Option<([bool; 4], String)> {
     Some((modifiers, key))
 }
 
+/// Whether the environment is a Wayland session's. An app started for its X server may lack `WAYLAND_DISPLAY`.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn wayland_session(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    var("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
+        || var("XDG_SESSION_TYPE").is_some_and(|value| value == "wayland")
+}
+
+/// The desktop entry of a copy no package installed, for the portal alone: no menu shows it. `None` for a path an entry
+/// cannot hold.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn portable_entry(program: &str) -> Option<String> {
+    if program.chars().any(char::is_control) {
+        return None;
+    }
+    let mut quoted = String::with_capacity(program.len());
+    for c in program.chars() {
+        match c {
+            // Escaped once for the quotes of `Exec`, and that backslash once more for the entry's own text.
+            '"' | '`' | '$' => quoted.extend(["\\\\", c.encode_utf8(&mut [0; 4])]),
+            '\\' => quoted.push_str("\\\\\\\\"),
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(c),
+        }
+    }
+    Some(format!(
+        "[Desktop Entry]\nType=Application\nName=gravecord\nExec=\"{quoted}\"\nIcon=gravecord\nTerminal=false\n\
+         NoDisplay=true\n"
+    ))
+}
+
 /// Whether the trigger the desktop gives is the one it was asked for, `None` when that cannot be told: a key both write
 /// the same way is the same, and only letters, digits and function keys are surely written in one way.
 #[cfg(any(test, target_os = "linux"))]
@@ -182,5 +212,31 @@ mod tests {
         assert_eq!(same_trigger(asked, "Ctrl+Alt+M, Ctrl+N"), None);
         assert_eq!(same_trigger(asked, "Ctrl++"), None);
         assert_eq!(same_trigger(asked, ""), None);
+    }
+
+    #[test]
+    fn a_wayland_session_is_one_for_an_app_on_its_x_server_too() {
+        let session = |set: &'static [(&str, &str)]| {
+            wayland_session(|name| {
+                let found = set.iter().find(|(known, _)| *known == name)?;
+                Some(found.1.into())
+            })
+        };
+        assert!(session(&[("WAYLAND_DISPLAY", "wayland-0")]));
+        assert!(session(&[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "wayland")]));
+        assert!(session(&[("WAYLAND_DISPLAY", ""), ("XDG_SESSION_TYPE", "wayland")]));
+        assert!(!session(&[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "x11")]));
+        assert!(!session(&[("DISPLAY", ":0")]));
+    }
+
+    #[test]
+    fn a_portable_copy_gets_an_entry_no_menu_shows() {
+        let entry = portable_entry("/home/a b/gravecord.AppImage").unwrap();
+        assert!(entry.starts_with("[Desktop Entry]\n"));
+        assert!(entry.contains("\nExec=\"/home/a b/gravecord.AppImage\"\n"));
+        assert!(entry.contains("\nNoDisplay=true\n"));
+        let odd = portable_entry(r#"/a$b"c\d%e"#).unwrap();
+        assert!(odd.contains(r#"Exec="/a\\$b\\"c\\\\d%%e""#), "{odd}");
+        assert_eq!(portable_entry("/a\nb"), None);
     }
 }

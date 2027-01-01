@@ -7,7 +7,7 @@
 //! the app named through `org.freedesktop.host.portal.Registry` first, and the keybind's keys offered as the
 //! `preferred_trigger`. A keybind changed in settings gets a new id, so the desktop asks again with the new keys.
 
-use crate::portal::{PortalState, pressed, same_trigger};
+use crate::portal::{PortalState, portable_entry, pressed, same_trigger, wayland_session};
 use crate::{Matcher, Part, linux_keys};
 use futures_lite::StreamExt as _;
 use std::collections::HashMap;
@@ -30,6 +30,10 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
 /// The app id the portal knows gravecord by: the name of its desktop entry.
 pub const APP_ID: &str = "gravecord";
+/// The app id without a package's desktop entry (the AppImage, the plain folder): the name of an entry of our own.
+const PORTABLE_ID: &str = "gravecord-portable";
+/// How often, a second apart, the portal is asked for an entry just written: it reads them anew on a file event.
+const PORTABLE_TRIES: u32 = 4;
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -160,10 +164,22 @@ enum Service {
 
 impl Service {
     fn start() -> Result<Self, &'static str> {
-        if wayland() {
-            PortalService::start().map(Service::Portal)
-        } else {
-            X11Service::start().map(|events| Service::X11 { _events: events })
+        let x11 = || X11Service::start().map(|events| Service::X11 { _events: events });
+        if !wayland() {
+            tracing::info!("system-wide keybinds: read from the X server");
+            return x11();
+        }
+        match PortalService::start() {
+            Ok(portal) => {
+                tracing::info!("system-wide keybinds: bound by the desktop's portal");
+                Ok(Service::Portal(portal))
+            }
+            // Only the keys of other X11 windows reach gravecord this way, which is more than none.
+            Err(error) if !wayland_client() => {
+                tracing::warn!("{error}; only X11 windows pass keys on");
+                x11()
+            }
+            Err(error) => Err(error),
         }
     }
 
@@ -179,7 +195,14 @@ impl Service {
     }
 }
 
+/// Whether the desktop is a Wayland session, also where gravecord itself runs on its X server: that one only sees the
+/// keys pressed in X11 windows.
 fn wayland() -> bool {
+    wayland_session(|name| std::env::var_os(name))
+}
+
+/// Whether gravecord can be a client of the Wayland compositor.
+fn wayland_client() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
 }
 
@@ -451,13 +474,19 @@ impl PortalService {
 /// Asks the session bus for the version of its GlobalShortcuts portal, 0 without one. Asked at every service start: the
 /// portal may have come since.
 async fn portal_version() -> u32 {
-    let version = ask_version().await.unwrap_or(0);
+    let version = match ask_version().await {
+        Ok(version) => version,
+        Err(error) => {
+            tracing::info!("global shortcuts portal: none: {error}");
+            0
+        }
+    };
     VERSION.store(version, Ordering::Release);
     version
 }
 
-async fn ask_version() -> Option<u32> {
-    let connection = zbus::Connection::session().await.ok()?;
+async fn ask_version() -> zbus::Result<u32> {
+    let connection = zbus::Connection::session().await?;
     let reply = connection
         .call_method(
             Some(PORTAL),
@@ -466,12 +495,88 @@ async fn ask_version() -> Option<u32> {
             "Get",
             &(SHORTCUTS, "version"),
         )
-        .await
-        .ok()?;
+        .await?;
     let version = reply.body().deserialize::<OwnedValue>().ok();
     // A portal that answers with anything else is still there.
     let version = version.and_then(|version| u32::try_from(version).ok());
-    Some(version.unwrap_or(1).max(1))
+    Ok(version.unwrap_or(1).max(1))
+}
+
+/// Tells the portal which app the connection is: outside a sandbox it cannot tell by itself.
+async fn register(connection: &zbus::Connection, app: &str) -> zbus::Result<()> {
+    connection
+        .call_method(
+            Some(PORTAL),
+            PORTAL_PATH,
+            Some("org.freedesktop.host.portal.Registry"),
+            "Register",
+            &(app, HashMap::<&str, Value>::new()),
+        )
+        .await
+        .map(|_| ())
+}
+
+/// A connection the portal knows the app of. It takes an app only by an installed desktop entry, and gives none of the
+/// others a keybind; without a package's entry one that no menu shows is written. A connection is asked for one app
+/// only, so every try has its own.
+async fn app_connection() -> zbus::Result<zbus::Connection> {
+    let connection = zbus::Connection::session().await?;
+    let Err(error) = register(&connection, APP_ID).await else {
+        return Ok(connection);
+    };
+    tracing::info!("global shortcuts portal: the app is not registered: {error}");
+    // Older portals have no registry and go by the process.
+    let refused = matches!(&error, zbus::Error::MethodError(name, ..)
+        if name.starts_with("org.freedesktop.portal.Error."));
+    if !refused {
+        return Ok(connection);
+    }
+    let written = match write_portable_entry() {
+        Ok(written) => written,
+        Err(error) => {
+            tracing::warn!("no desktop entry for the keybinds: {error}");
+            return Ok(connection);
+        }
+    };
+    for attempt in 0..PORTABLE_TRIES {
+        if written || attempt > 0 {
+            async_io::Timer::after(Duration::from_secs(1)).await;
+        }
+        let connection = zbus::Connection::session().await?;
+        match register(&connection, PORTABLE_ID).await {
+            Ok(()) => return Ok(connection),
+            Err(error) => {
+                tracing::info!("global shortcuts portal: {PORTABLE_ID} is not registered: {error}");
+            }
+        }
+    }
+    zbus::Connection::session().await
+}
+
+/// Writes the desktop entry of [`PORTABLE_ID`] for the running program. Whether it was not there yet.
+fn write_portable_entry() -> std::io::Result<bool> {
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let program = match set("APPIMAGE").map(std::path::PathBuf::from) {
+        Some(image) if image.is_file() => image,
+        _ => std::env::current_exe()?,
+    };
+    let entry = program
+        .to_str()
+        .and_then(portable_entry)
+        .ok_or_else(|| std::io::Error::other("the program's path cannot be written in one"))?;
+    let data = set("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| set("HOME").map(|home| std::path::Path::new(&home).join(".local/share")))
+        .ok_or_else(|| std::io::Error::other("no home folder"))?;
+    let folder = data.join("applications");
+    let file = folder.join(format!("{PORTABLE_ID}.desktop"));
+    if std::fs::read_to_string(&file).is_ok_and(|there| there == entry) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(&file, entry)?;
+    Ok(true)
 }
 
 /// One binding asked of the portal: its id, description, preferred trigger.
@@ -539,7 +644,7 @@ async fn session(
     wanted: &[Wanted],
     wake: &async_channel::Receiver<Wake>,
 ) -> anyhow::Result<Ended> {
-    let connection = zbus::Connection::session().await?;
+    let connection = app_connection().await?;
     let mut opened = None;
     let ended = bound_session(&connection, &mut opened, wanted, wake).await;
     if let Some(session) = opened {
@@ -568,19 +673,6 @@ async fn bound_session(
     wake: &async_channel::Receiver<Wake>,
 ) -> anyhow::Result<Ended> {
     use anyhow::{Context as _, anyhow, bail};
-    // Outside a sandbox the portal cannot tell which app is asking; older portals lack the registry.
-    if let Err(error) = connection
-        .call_method(
-            Some(PORTAL),
-            PORTAL_PATH,
-            Some("org.freedesktop.host.portal.Registry"),
-            "Register",
-            &(APP_ID, HashMap::<&str, Value>::new()),
-        )
-        .await
-    {
-        tracing::info!("global shortcuts portal: the app is not registered: {error}");
-    }
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(PORTAL)?
