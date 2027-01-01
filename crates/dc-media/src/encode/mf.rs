@@ -17,7 +17,12 @@ use windows::{
             Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
         },
         Media::MediaFoundation::*,
-        System::{Com::CoTaskMemFree, Variant::VARIANT},
+        System::{
+            Com::{
+                CO_MTA_USAGE_COOKIE, CoDecrementMTAUsage, CoIncrementMTAUsage, CoTaskMemFree,
+            },
+            Variant::VARIANT,
+        },
     },
     core::{GUID, IUnknown, Interface},
 };
@@ -30,6 +35,10 @@ const OUTPUT_WAIT: Duration = Duration::from_millis(25);
 const WAIT_POLL: Duration = Duration::from_millis(1);
 /// How long an encoder that ends may take for the pictures it still holds.
 const FINISH_WAIT: Duration = Duration::from_millis(250);
+/// How long of that the pictures may take to come out by themselves ([`Encoder::empty`]).
+const EMPTY_WAIT: Duration = Duration::from_millis(150);
+/// How long a closed NVIDIA encoder stays in memory ([`Closed`]).
+const KEPT_AFTER_CLOSE: Duration = Duration::from_secs(1);
 
 fn codec_subtype(codec: VideoCodec) -> Result<GUID> {
     match codec {
@@ -144,11 +153,14 @@ pub(super) struct Encoder {
     input_wait: Duration,
     need_input: usize,
     have_output: usize,
+    /// Pictures the transform took and has not given back.
+    in_hand: usize,
     provides_samples: bool,
     uses_d3d11: bool,
     clips_preset: bool,
     /// A live session on an Intel encoder ([`apply_intel_live`]).
     intel_live: bool,
+    nvidia: bool,
     /// The rate in force, as bits for each picture at the configured frame rate, and whether the pictures follow it.
     per_picture: f64,
     fps: u32,
@@ -171,6 +183,60 @@ impl Drop for Activated {
         // SAFETY: the activation and its object stay on the Media Foundation thread.
         unsafe {
             let _ = self.0.ShutdownObject();
+        }
+    }
+}
+
+/// A closed encoder that is kept a while longer. NVIDIA's `nvEncMFTH264x.dll` learns on a system thread that a picture is
+/// done: that callback reads the encoder's address and only then takes the encoder's lock. Closing does not wait for a
+/// callback that has started, so with the last reference gone at once it can take a lock that was deleted, and the program
+/// crashes. An encoder that is shut down but still there turns the callback away.
+struct Closed {
+    transform: Option<IMFTransform>,
+    com: CO_MTA_USAGE_COOKIE,
+}
+
+// SAFETY: the transform is an object of the multithreaded apartment, which `com` keeps alive, and the thread it moves to
+// only releases it.
+unsafe impl Send for Closed {}
+
+impl Closed {
+    /// Takes a reference to `transform`; COM and Media Foundation stay started for as long as it is held.
+    fn new(transform: &IMFTransform) -> Option<Self> {
+        // SAFETY: both calls only count, and are undone in Drop or right here.
+        unsafe {
+            let com = CoIncrementMTAUsage().ok()?;
+            if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
+                let _ = CoDecrementMTAUsage(com);
+                return None;
+            }
+            Some(Self {
+                transform: Some(transform.clone()),
+                com,
+            })
+        }
+    }
+
+    fn keep(self, time: Duration) {
+        // Without a thread the closure is dropped, and the encoder with it.
+        let _ = std::thread::Builder::new()
+            .name("dc-media-closed".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let closed = self;
+                std::thread::sleep(time);
+                drop(closed);
+            });
+    }
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.transform = None;
+        // SAFETY: balanced with `new`, once the transform is gone.
+        unsafe {
+            let _ = MFShutdown();
+            let _ = CoDecrementMTAUsage(self.com);
         }
     }
 }
@@ -793,9 +859,9 @@ impl Encoder {
         // SAFETY: Media Foundation owns returned COM objects; `guard` detaches any bound D3D11 manager and shuts down
         // the transform on early error before `_activate` and `_runtime` drop.
         unsafe {
-            let intel_live = !clips_preset
-                && friendly_name(&activate)
-                    .is_some_and(|name| friendly_name_matches_vendor(&name, PCI_VENDOR_INTEL));
+            let name = friendly_name(&activate).unwrap_or_default();
+            let intel_live = !clips_preset && friendly_name_matches_vendor(&name, PCI_VENDOR_INTEL);
+            let nvidia = friendly_name_matches_vendor(&name, PCI_VENDOR_NVIDIA);
             let activate = Activated(activate);
             let transform: IMFTransform = activate
                 .0
@@ -1002,10 +1068,12 @@ impl Encoder {
                 max_buffer_bytes,
                 need_input: 0,
                 have_output: 0,
+                in_hand: 0,
                 provides_samples,
                 uses_d3d11,
                 clips_preset,
                 intel_live,
+                nvidia,
                 per_picture: f64::from(config.bitrate) / f64::from(config.fps),
                 fps: config.fps,
                 watch: RateWatch::new(config.bitrate, config.fps, intel_live),
@@ -1170,7 +1238,7 @@ impl Encoder {
             let processed = self.transform.ProcessInput(0, &slot.sample, 0);
             Self::recycle_sample(&mut self.input_pool, slot);
             match processed {
-                Ok(()) => {}
+                Ok(()) => self.in_hand += 1,
                 Err(error) if error.code() == MF_E_NOTACCEPTING => {
                     self.force_next_keyframe = want_keyframe;
                     self.drain_outputs()?;
@@ -1230,7 +1298,7 @@ impl Encoder {
             drop(sample);
             drop(buffer);
             match processed {
-                Ok(()) => {}
+                Ok(()) => self.in_hand += 1,
                 Err(error) if error.code() == MF_E_NOTACCEPTING => {
                     self.force_next_keyframe = want_keyframe;
                     self.drain_outputs()?;
@@ -1348,9 +1416,33 @@ impl Encoder {
         Ok(())
     }
 
+    /// Waits a little for the pictures the transform holds to come out the usual way. Told to drain while the graphics card
+    /// finishes one, `nvEncMFTH264x.dll` can wait five seconds for a signal its own callback has already taken.
+    fn empty(&mut self) {
+        let deadline = Instant::now() + EMPTY_WAIT;
+        while self.in_hand > 0 {
+            if self.poll_events().is_err() {
+                return;
+            }
+            while self.have_output > 0 {
+                self.have_output -= 1;
+                if self.take_output_once().is_err() {
+                    return;
+                }
+            }
+            if self.in_hand == 0 || Instant::now() >= deadline {
+                return;
+            }
+            self.waiter.sleep(WAIT_POLL);
+        }
+    }
+
     /// Lets the transform finish the pictures it holds, and says whether it did. A busy graphics card can still be at work
     /// on one when a share ends or its encoder is opened again for another rate.
     fn finish(&mut self) -> bool {
+        if self.nvidia {
+            self.empty();
+        }
         // SAFETY: the transform and its events stay on the encoder's owning thread.
         unsafe {
             let _ = self
@@ -1487,6 +1579,7 @@ impl Encoder {
             drop(std::mem::ManuallyDrop::into_inner(output.pEvents));
             let step = match result {
                 Ok(()) => {
+                    self.in_hand = self.in_hand.saturating_sub(1);
                     let sample = sample
                         .or_else(|| slot.as_ref().map(|entry| entry.sample.clone()))
                         .ok_or_else(|| Error::failed("hardware H.264 encoder gave no sample"))?;
@@ -1647,6 +1740,11 @@ impl Drop for Encoder {
             unsafe {
                 let _ = shutdown.Shutdown();
             }
+        }
+        if self.nvidia
+            && let Some(closed) = Closed::new(&self.transform)
+        {
+            closed.keep(KEPT_AFTER_CLOSE);
         }
         tracing::debug!("hardware video encoder closed");
     }
@@ -2301,6 +2399,78 @@ mod tests {
             let _ = encoder.encode(&nv12, frame == 0, Duration::from_millis(frame * 33));
         }
         assert!(encoder.finish(), "the encoder says when it is done");
+    }
+
+    /// Closes the encoder again and again with a picture still on the graphics card, on two processors another thread
+    /// keeps busy: the encoder's own callback for that picture then often comes late.
+    #[test]
+    #[ignore = "a minute of closing encoders; run alone, it narrows the whole process to two processors"]
+    fn an_encoder_closed_with_a_picture_on_the_card_is_left_alone() {
+        use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessAffinityMask};
+        let number = |name: &str, or: u64| {
+            std::env::var(name)
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(or)
+        };
+        // SAFETY: the call changes only this test process.
+        unsafe {
+            let _ = SetProcessAffinityMask(GetCurrentProcess(), number("CLOSE_CPUS", 0b1100) as usize);
+        }
+        for _ in 0..number("CLOSE_BUSY", 2) {
+            std::thread::spawn(|| {
+                loop {
+                    std::hint::black_box(0);
+                }
+            });
+        }
+        let config = Config {
+            codec: VideoCodec::H264,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate: 8_000_000,
+            max_bytes: h264::MAX_ACCESS_UNIT,
+            profile: Profile::High,
+            content: super::super::Content::Screen,
+        };
+        let nv12 = vec![128u8; 1920 * 1080 * 3 / 2];
+        let until = Instant::now() + Duration::from_secs(number("CLOSE_SECONDS", 60));
+        let (mut round, mut longest) = (0u64, Duration::ZERO);
+        while Instant::now() < until {
+            let Ok(mut encoder) = Encoder::new_with_gop(config, Some(60)) else {
+                eprintln!("round {round}: no encoder");
+                return;
+            };
+            for frame in 0..4u64 {
+                let _ = encoder.encode(&nv12, frame == 0, Duration::from_millis(frame * 16));
+            }
+            // The last one is handed over and not waited for.
+            if encoder.prepare_input(false).expect("input").is_some() {
+                // SAFETY: a sample of the full picture, given to the transform on its own thread.
+                unsafe {
+                    let slot = Encoder::acquire_sample(&mut encoder.input_pool, nv12.len() as u32)
+                        .expect("sample");
+                    slot.buffer.SetCurrentLength(nv12.len() as u32).expect("length");
+                    slot.sample.SetSampleTime(900_000).expect("time");
+                    slot.sample.SetSampleDuration(encoder.duration).expect("duration");
+                    encoder
+                        .transform
+                        .ProcessInput(0, &slot.sample, 0)
+                        .expect("process input");
+                    encoder.in_hand += 1;
+                }
+                let spin = Instant::now();
+                while spin.elapsed() < Duration::from_micros(round % 60 * 200) {
+                    std::hint::spin_loop();
+                }
+            }
+            let closing = Instant::now();
+            drop(encoder);
+            longest = longest.max(closing.elapsed());
+            round += 1;
+        }
+        eprintln!("{round} encoders closed, the slowest in {longest:?}");
     }
 
     #[test]
