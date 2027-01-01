@@ -22630,7 +22630,7 @@ index 0000000..556a6b3
 +    }
 +}
 diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
-index 4cf4b6b..9bf95fa 100644
+index 4cf4b6b..ee4a095 100644
 --- a/crates/gpui_windows/src/platform.rs
 +++ b/crates/gpui_windows/src/platform.rs
 @@ -14,7 +14,7 @@ use anyhow::{Context as _, Result, anyhow};
@@ -23828,15 +23828,16 @@ index 4cf4b6b..9bf95fa 100644
      use windows::Win32::Security::Credentials::{
          CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
          CredWriteW,
-@@ -2022,5 +2731,265 @@ mod tests {
+@@ -2022,5 +2731,269 @@ mod tests {
                  vec![12],
              )),
          );
 +
++        use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
++        use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW};
 +        // Another program holds the clipboard for longer than a window waits for it: the last copy still arrives.
 +        let (opened, open) = std::sync::mpsc::channel();
 +        let holder = std::thread::spawn(move || {
-+            use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
 +            unsafe { OpenClipboard(None) }.unwrap();
 +            opened.send(()).unwrap();
 +            std::thread::sleep(std::time::Duration::from_millis(600));
@@ -23848,6 +23849,9 @@ index 4cf4b6b..9bf95fa 100644
 +        write_to_clipboard(last.clone());
 +        holder.join().unwrap();
 +        let arrived = (0..40).any(|_| {
++            // Emptying the clipboard waits for the window that owned it, so that window reads its messages.
++            let mut message = MSG::default();
++            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {}
 +            std::thread::sleep(std::time::Duration::from_millis(50));
 +            read_from_clipboard().as_ref() == Some(&last)
 +        });
