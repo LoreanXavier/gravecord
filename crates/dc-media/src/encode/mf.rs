@@ -28,6 +28,8 @@ use windows::{
 const INPUT_WAIT_INTERVALS: u32 = 1;
 const OUTPUT_WAIT: Duration = Duration::from_millis(25);
 const WAIT_POLL: Duration = Duration::from_millis(1);
+/// How long an encoder that ends may take for the pictures it still holds.
+const FINISH_WAIT: Duration = Duration::from_millis(250);
 
 fn codec_subtype(codec: VideoCodec) -> Result<GUID> {
     match codec {
@@ -1339,6 +1341,51 @@ impl Encoder {
         Ok(())
     }
 
+    /// Lets the transform finish the pictures it holds, and says whether it did. A busy graphics card can still be at work
+    /// on one when a share ends or its encoder is opened again for another rate.
+    fn finish(&mut self) -> bool {
+        // SAFETY: the transform and its events stay on the encoder's owning thread.
+        unsafe {
+            let _ = self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            if self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)
+                .is_err()
+            {
+                return false;
+            }
+        }
+        let deadline = Instant::now() + FINISH_WAIT;
+        loop {
+            while self.have_output > 0 {
+                self.have_output -= 1;
+                if self.take_output_once().is_err() {
+                    return false;
+                }
+            }
+            // SAFETY: `MF_EVENT_FLAG_NO_WAIT` takes a queued event without blocking.
+            match unsafe { self.events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+                // SAFETY: an event of this transform, read on its thread.
+                Ok(event) => match unsafe { event.GetType() }.map(|kind| kind as i32) {
+                    Ok(kind) if kind == METransformDrainComplete.0 => return true,
+                    Ok(kind) if kind == METransformHaveOutput.0 => self.have_output += 1,
+                    Ok(kind) if kind == MEError.0 => return false,
+                    Ok(_) => {}
+                    Err(_) => return false,
+                },
+                Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    self.waiter.sleep(WAIT_POLL);
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+
     fn wait_until(&mut self, deadline: Instant, ready: impl Fn(&Self) -> bool) -> Result<bool> {
         loop {
             self.poll_events()?;
@@ -1558,13 +1605,21 @@ fn output_buffer_size(info: &MFT_OUTPUT_STREAM_INFO, limit: usize) -> Result<u32
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        // SAFETY: stop immediately; unsent video is disposable, pooled MF samples release before MFT shutdown,
-        // and `IMFShutdown::Shutdown` tears down asynchronous worker queues and driver pools cleanly.
+        let started = Instant::now();
+        let finished = self.finish();
+        // A crash in a driver leaves only the last lines of the log: they name the step it went down in.
+        tracing::debug!(
+            codec = self.video_codec.label(),
+            finished,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "hardware video encoder closing"
+        );
+        // SAFETY: unsent video is disposable, pooled MF samples release before MFT shutdown, and
+        // `IMFShutdown::Shutdown` tears down asynchronous worker queues and driver pools cleanly.
         unsafe {
-            let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-            let _ = self
-                .transform
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            if !finished {
+                let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            }
             let _ = self
                 .transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
@@ -1586,6 +1641,7 @@ impl Drop for Encoder {
                 let _ = shutdown.Shutdown();
             }
         }
+        tracing::debug!("hardware video encoder closed");
     }
 }
 
@@ -2231,6 +2287,13 @@ mod tests {
             let _ = encoder.take_pending_output().expect("pending output");
         }
         drop(encoder);
+
+        // One ended with pictures still inside gives them all first.
+        let mut encoder = Encoder::new_with_gop(config, Some(30)).expect("opens again");
+        for frame in 0..4u64 {
+            let _ = encoder.encode(&nv12, frame == 0, Duration::from_millis(frame * 33));
+        }
+        assert!(encoder.finish(), "the encoder says when it is done");
     }
 
     #[test]

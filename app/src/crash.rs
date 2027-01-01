@@ -1,5 +1,5 @@
-//! Crashes that are not panics: an access violation in a driver or a codec ends the process with nothing written, and
-//! the log only stops. What went down where is added to `panic.log` from inside the crash, Windows is asked to start the
+//! Crashes that are not panics: an access violation in a driver or a codec, or a library that gives up and calls `abort`,
+//! ends the process with nothing written, and the log only stops. What went down where is added to `panic.log` from inside the crash, Windows is asked to start the
 //! app again, and a bug report takes the crashes Windows itself noted, which also holds those that end a process past any
 //! handler (a broken heap, `__fastfail`).
 
@@ -21,7 +21,7 @@ use windows::{
         },
         System::{
             Diagnostics::Debug::{
-                EXCEPTION_POINTERS, RtlCaptureStackBackTrace, SetUnhandledExceptionFilter,
+                EXCEPTION_POINTERS, EXCEPTION_RECORD, RtlCaptureStackBackTrace, SetUnhandledExceptionFilter,
             },
             EventLog::{
                 EVT_HANDLE, EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath,
@@ -30,7 +30,7 @@ use windows::{
             LibraryLoader::{
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
-                GetModuleHandleExW,
+                GetModuleHandleExW, GetProcAddress, LoadLibraryW,
             },
             Recovery::{
                 RESTART_NO_HANG, RESTART_NO_PATCH, RESTART_NO_REBOOT, RegisterApplicationRestart,
@@ -40,7 +40,7 @@ use windows::{
             Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadDescription},
         },
     },
-    core::{PCWSTR, w},
+    core::{PCWSTR, s, w},
 };
 
 /// Everything the handler needs, made while the process is well: the crash may have been in the allocator.
@@ -86,7 +86,37 @@ pub fn record(dir: &Path, build: String) {
     if NOTES.set(Notes { path, build }).is_ok() {
         // SAFETY: the handler is a plain function that lives as long as the process.
         unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
+        watch_aborts();
     }
+}
+
+/// `SIGABRT` of the C runtime.
+const ABORTED: i32 = 22;
+type Signal = unsafe extern "C" fn(i32, unsafe extern "C" fn(i32)) -> usize;
+
+/// A C or C++ library that meets an error it has no answer to calls `abort`, which ends the process past every exception
+/// handler. Drivers and most libraries share Windows' own C runtime; the app's own libraries have the one built in.
+fn watch_aborts() {
+    unsafe extern "C" {
+        fn signal(number: i32, handler: unsafe extern "C" fn(i32)) -> usize;
+    }
+    // SAFETY: `signal` of both runtimes has this form, the handler lives as long as the process, and the runtime's
+    // library stays loaded.
+    unsafe {
+        signal(ABORTED, aborted);
+        if let Ok(runtime) = LoadLibraryW(w!("ucrtbase.dll"))
+            && let Some(shared) = GetProcAddress(runtime, s!("signal"))
+        {
+            let shared = std::mem::transmute::<unsafe extern "system" fn() -> isize, Signal>(shared);
+            shared(ABORTED, aborted);
+        }
+    }
+}
+
+/// On the thread that called `abort`, which goes on once this returns.
+unsafe extern "C" fn aborted(_: i32) {
+    // SAFETY: no record belongs to an abort.
+    unsafe { write_down(None) };
 }
 
 /// Windows starts the app again after a crash. It does so only when the app had run for a minute, so one that crashes at
@@ -116,13 +146,22 @@ pub fn leaving() {
 unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
     /// `EXCEPTION_CONTINUE_SEARCH`: Windows goes on as without this handler.
     const GO_ON: i32 = 0;
+    // SAFETY: Windows hands the handler valid records.
+    unsafe {
+        let record = info.as_ref().and_then(|info| info.ExceptionRecord.as_ref());
+        write_down(record);
+    }
+    GO_ON
+}
+
+unsafe fn write_down(record: Option<&EXCEPTION_RECORD>) {
     let Some(notes) = NOTES.get() else {
-        return GO_ON;
+        return;
     };
     if WRITTEN.swap(true, Ordering::AcqRel) {
-        return GO_ON;
+        return;
     }
-    // SAFETY: Windows hands the handler valid records; the file name ends in a zero; the buffers live on this stack.
+    // SAFETY: the file name ends in a zero; the buffers live on this stack.
     unsafe {
         let Ok(file) = CreateFileW(
             PCWSTR(notes.path.as_ptr()),
@@ -133,7 +172,7 @@ unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
             FILE_ATTRIBUTE_NORMAL,
             None,
         ) else {
-            return GO_ON;
+            return;
         };
         let now = GetSystemTime();
         let mut line = Line::new();
@@ -154,7 +193,7 @@ unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
             }
         );
         put(file, &line);
-        if let Some(record) = info.as_ref().and_then(|info| info.ExceptionRecord.as_ref()) {
+        if let Some(record) = record {
             let mut line = Line::new();
             let _ = write!(line, "code {:#010x} at ", record.ExceptionCode.0);
             place(&mut line, record.ExceptionAddress);
@@ -167,6 +206,10 @@ unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
                 let _ = write!(line, ", {what} {:#x}", record.ExceptionInformation[1]);
             }
             let _ = writeln!(line);
+            put(file, &line);
+        } else {
+            let mut line = Line::new();
+            let _ = writeln!(line, "a library called abort");
             put(file, &line);
         }
         let mut frames = [std::ptr::null_mut::<c_void>(); 48];
@@ -188,7 +231,6 @@ unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
         put(file, &line);
         let _ = CloseHandle(file);
     }
-    GO_ON
 }
 
 unsafe fn put(file: HANDLE, line: &Line) {
@@ -327,6 +369,7 @@ mod tests {
     use super::*;
 
     const CHILD: &str = "GRAVECORD_CRASH_TEST_DIR";
+    const CHILD_ABORTS: &str = "GRAVECORD_CRASH_TEST_ABORTS";
 
     /// The process that crashes in the test below; alone it does nothing.
     #[test]
@@ -341,19 +384,34 @@ mod tests {
         unsafe {
             SetErrorMode(SEM_NOGPFAULTERRORBOX);
             record(Path::new(&dir), "build 1.2.3".into());
+            if std::env::var_os(CHILD_ABORTS).is_some() {
+                let runtime = LoadLibraryW(w!("ucrtbase.dll")).unwrap();
+                let quiet = GetProcAddress(runtime, s!("_set_abort_behavior")).unwrap();
+                // No report to Windows: the process only ends.
+                std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "C" fn(u32, u32) -> u32,
+                >(quiet)(0, 7);
+                GetProcAddress(runtime, s!("abort")).unwrap()();
+            }
             std::ptr::write_volatile(std::hint::black_box(0x10 as *mut u32), 1);
         }
     }
 
-    #[test]
-    fn a_crash_names_its_place_in_the_log() {
-        let dir = std::env::temp_dir().join(format!("gravecord-crash-{}", std::process::id()));
+    /// What the process above leaves in `panic.log`, and the name of its program.
+    fn log_of_a_crash(aborts: bool) -> (String, String) {
+        let dir = std::env::temp_dir()
+            .join(format!("gravecord-crash-{}-{aborts}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("panic.log"), "an older entry\n").unwrap();
         let program = std::env::current_exe().unwrap();
         let module = module_path!().split_once("::").unwrap().1;
-        let ended = std::process::Command::new(&program)
+        let mut child = std::process::Command::new(&program);
+        if aborts {
+            child.env(CHILD_ABORTS, "1");
+        }
+        let ended = child
             .args(["--exact", &format!("{module}::the_process_that_crashes")])
             .env(CHILD, &dir)
             .output()
@@ -362,6 +420,21 @@ mod tests {
         let log = std::fs::read_to_string(dir.join("panic.log")).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let name = program.file_name().unwrap().to_str().unwrap();
+        (log, name.to_owned())
+    }
+
+    #[test]
+    fn a_library_that_aborts_is_named_in_the_log() {
+        let (log, name) = log_of_a_crash(true);
+        assert!(log.contains("Z crash build 1.2.3\na library called abort\n"), "{log}");
+        assert!(log.to_lowercase().contains("\n  ucrtbase.dll+0x"), "{log}");
+        assert!(log.contains(&format!("\n  {name}+0x")), "{log}");
+        assert_eq!(log.matches("===").count(), 1, "{log}");
+    }
+
+    #[test]
+    fn a_crash_names_its_place_in_the_log() {
+        let (log, name) = log_of_a_crash(false);
         assert!(log.starts_with("an older entry\n=== 20"), "{log}");
         assert!(log.contains("Z crash build 1.2.3\n"), "{log}");
         assert!(
