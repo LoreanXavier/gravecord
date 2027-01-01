@@ -587,6 +587,17 @@ impl Root {
             cx.notify();
             return;
         }
+        // The link of a group's own picker has no line for it.
+        if let Some(error) = invite_error(report)
+            && self.group_dm.is_some()
+        {
+            let text = match error {
+                InviteError::Message(message) => message,
+                InviteError::TooMany => dc_intl::t("/FxH6G").to_owned(),
+            };
+            self.put_app_toast(text, false, cx);
+            return;
+        }
         let Some(code) = report["body"]["code"].as_str().map(str::to_owned) else {
             return;
         };

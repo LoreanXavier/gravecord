@@ -88,6 +88,8 @@ pub enum Update {
         nonce: String,
         outcome: crate::send_policy::Outcome,
     },
+    /// A request was answered with a captcha and waits for its token (`captcha_wait`).
+    Captcha(Box<crate::captcha_wait::Ask>),
     /// How much of file `index` of a [`Request::SendLocal`] has gone up (the placeholder row's progress bar).
     SendProgress {
         nonce: String,
@@ -244,6 +246,7 @@ impl Update {
             Self::Slowmode { .. } => "slowmode",
             Self::SlowmodeRejected { .. } => "slowmode rejected",
             Self::SendResult { .. } => "send result",
+            Self::Captcha(..) => "captcha",
             Self::SendProgress { .. } => "send progress",
             Self::Dispatch { .. } => "dispatch",
             Self::Messages { .. } => "messages",
@@ -3836,18 +3839,17 @@ async fn send_local(
     let route = format!("/channels/{channel}/messages");
     let mut backoff = Backoff::default();
     let mut retries = RETRIES;
+    let mut captcha = None;
     loop {
         let mut retry_after_wait = None;
-        let post = async {
-            match context {
-                Some(context) => {
-                    client
-                        .request_with_context(reqwest::Method::POST, &route, Some(&body), context)
-                        .await
-                }
-                None => client.post(&route, &body).await,
-            }
-        };
+        let post = rest_answer(
+            client,
+            reqwest::Method::POST,
+            &route,
+            Some(&body),
+            captcha.as_ref(),
+            context,
+        );
         let failure = match tokio::time::timeout(TIMEOUT, post).await {
             Ok(Ok(sent)) => return Outcome::Sent(sent),
             Ok(Err(dc_http::Error::Status {
@@ -3855,6 +3857,13 @@ async fn send_local(
                 body: answer,
                 ..
             })) => {
+                // The message stays on its way while the captcha is open; closed unsolved, it failed.
+                let key = format!("send:{nonce}");
+                captcha =
+                    crate::captcha_wait::ask(updates, &key, status.as_u16(), &answer).await;
+                if captcha.is_some() {
+                    continue;
+                }
                 if retries > 0 && status_is_retried(status.as_u16()) {
                     Failure::from_response(status.as_u16(), &answer)
                 } else {
@@ -4383,6 +4392,33 @@ fn first_form_error_location(errors: &Value, prefix: &mut Vec<String>) -> Option
     None
 }
 
+/// A number of its own for every request that may wait for a captcha.
+fn next_wait() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One request with whatever goes along: the headers of a solved captcha, a context.
+async fn rest_answer(
+    client: &Client,
+    method: reqwest::Method,
+    route: &str,
+    body: Option<&Value>,
+    captcha: Option<&dc_http::CaptchaHeaders>,
+    context: Option<&Value>,
+) -> Result<Value, dc_http::Error> {
+    match (captcha, context) {
+        (Some(headers), Some(context)) => {
+            client
+                .request_with_context_and_captcha(method, route, body, context, headers)
+                .await
+        }
+        (Some(headers), None) => client.request_with_captcha(method, route, body, headers).await,
+        (None, Some(context)) => client.request_with_context(method, route, body, context).await,
+        (None, None) => client.request(method, route, body).await,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_rest_request(
     client: &Arc<Client>,
@@ -4393,7 +4429,7 @@ fn dispatch_rest_request(
     method: reqwest::Method,
     route: String,
     body: Option<Value>,
-    captcha: Option<dc_http::CaptchaHeaders>,
+    mut captcha: Option<dc_http::CaptchaHeaders>,
     context: Option<Value>,
 ) {
     let updates = updates.clone();
@@ -4425,23 +4461,30 @@ fn dispatch_rest_request(
         };
         let method_name = method.to_string();
         let expected_method = method.clone();
-        let outcome = match (captcha.as_ref(), context.as_ref()) {
-            (Some(headers), Some(ctx)) => {
-                client
-                    .request_with_context_and_captcha(method, &route, body.as_ref(), ctx, headers)
-                    .await
+        let own_flow = key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("group-dm-flow:"));
+        let waits = crate::captcha_wait::waits(&method, &route, own_flow);
+        let wait_key = format!("wait:{}", next_wait());
+        let outcome = loop {
+            let outcome = rest_answer(
+                &client,
+                method.clone(),
+                &route,
+                body.as_ref(),
+                captcha.as_ref(),
+                context.as_ref(),
+            )
+            .await;
+            if waits
+                && let Err(dc_http::Error::Status { status, body, .. }) = &outcome
+                && let Some(token) =
+                    crate::captcha_wait::ask(&updates, &wait_key, status.as_u16(), body).await
+            {
+                captcha = Some(token);
+                continue;
             }
-            (Some(headers), None) => {
-                client
-                    .request_with_captcha(method, &route, body.as_ref(), headers)
-                    .await
-            }
-            (None, Some(ctx)) => {
-                client
-                    .request_with_context(method, &route, body.as_ref(), ctx)
-                    .await
-            }
-            (None, None) => client.request(method, &route, body.as_ref()).await,
+            break outcome;
         };
         if let (Some(write), Ok(value)) = (settings_write.as_mut(), outcome.as_ref()) {
             write.answer = value["settings"].as_str().map(str::to_owned);

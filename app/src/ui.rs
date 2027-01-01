@@ -4346,6 +4346,7 @@ impl Root {
                 nonce,
                 outcome,
             } => self.send_finished(channel, &nonce, outcome, cx),
+            Update::Captcha(ask) => self.show_waiting_captcha(*ask, cx),
             Update::SendProgress {
                 nonce,
                 index,
