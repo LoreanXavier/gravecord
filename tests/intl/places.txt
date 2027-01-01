@@ -46,6 +46,8 @@ hidden ui/memory_trim.rs done
 hidden bug_report.rs fn plugins_on
 hidden log_writer.rs *
 hidden net.rs fn kind
+hidden crash.rs *
+hidden main.rs crash::record
 hidden slow_turns.rs *
 hidden slow_turns/waits.rs *
 hidden slow_turns/watch.rs *
