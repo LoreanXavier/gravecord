@@ -192,6 +192,7 @@ fn uninstall(options: &Options, exe: &Path) -> anyhow::Result<i32> {
         &install::Removal {
             purge_data: purge,
             data_dir,
+            logins: options.data_dir.is_none(),
         },
     )?;
     if !options.silent {

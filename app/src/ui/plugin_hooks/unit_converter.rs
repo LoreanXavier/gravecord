@@ -73,7 +73,7 @@ impl Root {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(icon("system_refresh", 14., "--text-muted"))
+                .child(icon("plugin_convert_units", 14., "--text-muted"))
                 .child(
                     div()
                         .flex_1()

@@ -10142,8 +10142,29 @@ index 3741851..af39108 100644
      window.with_rendered_view(entity_id, |window| {
          let caching_disabled = window.is_inspector_picking(cx);
          if cached && !caching_disabled {
+diff --git a/crates/gpui/src/util.rs b/crates/gpui/src/util.rs
+index 13ee752..75d9f78 100644
+--- a/crates/gpui/src/util.rs
++++ b/crates/gpui/src/util.rs
+@@ -138,7 +138,15 @@ pub(crate) fn round_half_toward_zero_f64(value: f64) -> f64 {
+ 
+ #[inline]
+ pub(crate) fn round_to_device_pixel(logical: f32, scale_factor: f32) -> f32 {
+-    round_half_toward_zero(logical * scale_factor)
++    round_half_toward_zero(settled(logical * scale_factor))
++}
++
++/// A device coordinate moved toward zero by less than can be seen. At 175 % every second line of text lies exactly
++/// between two pixels; the error of the float sum decided which one it took, so such lines moved by a pixel against
++/// their neighbours while a page scrolled. With this they always take the same one.
++#[inline]
++pub(crate) fn settled(device: f32) -> f32 {
++    (device.abs() - 1. / 256.).max(0.).copysign(device)
+ }
+ 
+ #[inline]
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..e3bf0ef 100644
+index 4e2e1a7..07a4900 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -6,10 +6,11 @@ use crate::Inspector;
@@ -10160,6 +10181,15 @@ index 4e2e1a7..e3bf0ef 100644
      DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
      EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
      Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
+@@ -77,7 +78,7 @@ use self::a11y::A11y;
+ use self::a11y::ROOT_NODE_ID;
+ use crate::util::{
+     atomic_incr_if_not_zero, ceil_to_device_pixel, floor_to_device_pixel, round_half_toward_zero,
+-    round_half_toward_zero_f64, round_stroke_to_device_pixel, round_to_device_pixel,
++    round_half_toward_zero_f64, round_stroke_to_device_pixel, round_to_device_pixel, settled,
+ };
+ pub use prompts::*;
+ 
 @@ -132,6 +133,67 @@ struct WindowInvalidatorInner {
      #[cfg(feature = "profiler")]
      pub frame_dirty: FrameDirtyAccumulator,
@@ -12129,7 +12159,7 @@ index 4e2e1a7..e3bf0ef 100644
              color: style.color.unwrap_or_default().opacity(opacity),
              wavy: false.into(),
          });
-@@ -5080,6 +6311,9 @@ impl Window {
+@@ -5080,12 +6311,15 @@ impl Window {
  
          let element_opacity = self.element_opacity();
          let scale_factor = self.scale_factor();
@@ -12139,6 +12169,13 @@ index 4e2e1a7..e3bf0ef 100644
          let glyph_origin = origin.scale(scale_factor);
  
          let quantized_origin = Point::new(
+             round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+                 / SUBPIXEL_VARIANTS_X as f32,
+-            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
++            round_half_toward_zero(settled(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32))
+                 / SUBPIXEL_VARIANTS_Y as f32,
+         );
+         let subpixel_variant = Point::new(
 @@ -5100,7 +6334,7 @@ impl Window {
              glyph_id,
              font_size,
@@ -12158,16 +12195,18 @@ index 4e2e1a7..e3bf0ef 100644
                      Ok(Some((size, Cow::Owned(bytes))))
                  })?
                  .expect("Callback above only errors or returns Some");
-@@ -5183,6 +6418,8 @@ impl Window {
+@@ -5183,14 +6418,17 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
 +        let origin = self.paint_scale_point(origin);
 +        let raster_scale_factor = self.glyph_raster_scale_factor();
          let glyph_origin = origin.scale(scale_factor);
-         let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
+-        let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
++        let integer_origin =
++            glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(settled(c.0))));
          let params = RenderGlyphParams {
-@@ -5190,7 +6427,7 @@ impl Window {
+             font_id,
              glyph_id,
              font_size,
              subpixel_variant: Default::default(),
@@ -12176,7 +12215,7 @@ index 4e2e1a7..e3bf0ef 100644
              is_emoji: true,
              subpixel_rendering: false,
              dilation: 0,
-@@ -5201,7 +6438,8 @@ impl Window {
+@@ -5201,7 +6439,8 @@ impl Window {
              let tile = self
                  .sprite_atlas
                  .get_or_insert_with(params.clone().into(), &mut || {
@@ -12186,7 +12225,7 @@ index 4e2e1a7..e3bf0ef 100644
                      Ok(Some((size, Cow::Owned(bytes))))
                  })?
                  .expect("Callback above only errors or returns Some");
-@@ -5242,7 +6480,7 @@ impl Window {
+@@ -5242,7 +6481,7 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let element_opacity = self.element_opacity();
@@ -12195,7 +12234,7 @@ index 4e2e1a7..e3bf0ef 100644
  
          let params = RenderSvgParams {
              path,
-@@ -5254,7 +6492,9 @@ impl Window {
+@@ -5254,7 +6493,9 @@ impl Window {
          let Some(tile) =
              self.sprite_atlas
                  .get_or_insert_with(params.clone().into(), &mut || {
@@ -12206,7 +12245,7 @@ index 4e2e1a7..e3bf0ef 100644
                      else {
                          return Ok(None);
                      };
-@@ -5311,6 +6551,9 @@ impl Window {
+@@ -5311,6 +6552,9 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -12216,7 +12255,7 @@ index 4e2e1a7..e3bf0ef 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6562,84 @@ impl Window {
+@@ -5319,23 +6563,84 @@ impl Window {
              return Ok(());
          }
  
@@ -12310,7 +12349,7 @@ index 4e2e1a7..e3bf0ef 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5379,62 +6683,388 @@ impl Window {
+@@ -5379,62 +6684,388 @@ impl Window {
              }
          };
  
@@ -12736,7 +12775,7 @@ index 4e2e1a7..e3bf0ef 100644
      /// Returns whether every frame of an image is present in the sprite atlas.
      #[cfg(any(test, feature = "test-support"))]
      pub fn has_image_atlas_entry(&self, data: &RenderImage) -> bool {
-@@ -5444,6 +7074,7 @@ impl Window {
+@@ -5444,6 +7075,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -12744,7 +12783,7 @@ index 4e2e1a7..e3bf0ef 100644
                      }
                      .into(),
                  )
-@@ -5513,6 +7144,7 @@ impl Window {
+@@ -5513,6 +7145,7 @@ impl Window {
      ) {
          self.invalidator.debug_assert_prepaint();
  
@@ -12752,7 +12791,7 @@ index 4e2e1a7..e3bf0ef 100644
          let mut layout_engine = self.layout_engine.take().unwrap();
          layout_engine.compute_layout(layout_id, available_space, self, cx);
          self.layout_engine = Some(layout_engine);
-@@ -5525,6 +7157,7 @@ impl Window {
+@@ -5525,6 +7158,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -12760,7 +12799,7 @@ index 4e2e1a7..e3bf0ef 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5566,6 +7199,41 @@ impl Window {
+@@ -5566,6 +7200,41 @@ impl Window {
          self.next_frame.window_control_hitboxes.push((area, hitbox));
      }
  
@@ -12802,7 +12841,7 @@ index 4e2e1a7..e3bf0ef 100644
      /// Sets the key context for the current element. This context will be used to translate
      /// keybindings into actions.
      ///
-@@ -5665,6 +7333,11 @@ impl Window {
+@@ -5665,6 +7334,11 @@ impl Window {
          }
      }
  
@@ -12814,7 +12853,7 @@ index 4e2e1a7..e3bf0ef 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +7537,7 @@ impl Window {
+@@ -5864,6 +7538,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -12822,7 +12861,7 @@ index 4e2e1a7..e3bf0ef 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -5874,7 +7548,10 @@ impl Window {
+@@ -5874,7 +7549,10 @@ impl Window {
          self.last_input_modality = match &event {
              PlatformInput::KeyDown(_) => InputModality::Keyboard,
              PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
@@ -12834,7 +12873,7 @@ index 4e2e1a7..e3bf0ef 100644
              _ => self.last_input_modality,
          };
          if self.last_input_modality != old_modality {
-@@ -6918,6 +8595,13 @@ impl Window {
+@@ -6918,6 +8596,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -12848,7 +12887,7 @@ index 4e2e1a7..e3bf0ef 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +8609,40 @@ impl Window {
+@@ -6925,14 +8610,40 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -12889,7 +12928,7 @@ index 4e2e1a7..e3bf0ef 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8867,21 @@ impl Window {
+@@ -7157,6 +8868,21 @@ impl Window {
          }
      }
  
@@ -12911,7 +12950,7 @@ index 4e2e1a7..e3bf0ef 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -8979,6 +10704,30 @@ mod tests {
+@@ -8979,6 +10705,30 @@ mod tests {
          );
      }
  
@@ -12942,7 +12981,7 @@ index 4e2e1a7..e3bf0ef 100644
      /// A frame request that arrives while next-frame callbacks are pending
      /// must never strand them: either the frame runs them, or (when the
      /// inactive-window frame-rate throttle defers the frame) the waker fires
-@@ -10517,6 +12266,265 @@ mod tests {
+@@ -10517,6 +12267,265 @@ mod tests {
      }
  }
  
@@ -13208,7 +13247,7 @@ index 4e2e1a7..e3bf0ef 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +12685,121 @@ mod inspector_tests {
+@@ -10677,4 +12686,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -21267,7 +21306,7 @@ index 55f18b5..d07fc75 100644
 +    }
 +}
 diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
-index 4dd0c38..bd0ab0b 100644
+index 4dd0c38..874e41e 100644
 --- a/crates/gpui_windows/src/events.rs
 +++ b/crates/gpui_windows/src/events.rs
 @@ -10,7 +10,7 @@ use windows::{
@@ -21409,7 +21448,57 @@ index 4dd0c38..bd0ab0b 100644
          self.state.display.set(display);
          if let Some(mut callback) = self.state.callbacks.display_changed.take() {
              callback();
-@@ -1167,7 +1224,7 @@ impl WindowsWindowInner {
+@@ -964,10 +1021,7 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_hit_test_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+-        if self.state.is_fullscreen() {
+-            return None;
+-        }
+-
++        let fullscreen = self.state.is_fullscreen();
+         let callback = self.state.callbacks.hit_test_window_control.take();
+         let drag_area = if let Some(mut callback) = callback {
+             let area = callback();
+@@ -976,6 +1030,8 @@ impl WindowsWindowInner {
+                 .hit_test_window_control
+                 .set(Some(callback));
+             area.and_then(|area| match area {
++                // A full screen window does not move; its buttons still act.
++                WindowControlArea::Drag if fullscreen => None,
+                 WindowControlArea::Drag if self.is_movable => Some(HTCAPTION as _),
+                 WindowControlArea::Drag => None,
+                 WindowControlArea::Close => Some(HTCLOSE as _),
+@@ -990,7 +1046,7 @@ impl WindowsWindowInner {
+             None
+         };
+ 
+-        if !self.hide_title_bar {
++        if !self.hide_title_bar || fullscreen {
+             // If the OS draws the title bar, we don't need to handle hit test messages.
+             return drag_area;
+         }
+@@ -1102,7 +1158,7 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_nc_mouse_up_msg(
+-        &self,
++        self: &Rc<Self>,
+         handle: HWND,
+         button: MouseButton,
+         wparam: WPARAM,
+@@ -1141,6 +1197,10 @@ impl WindowsWindowInner {
+                     true
+                 }
+                 (HTMINBUTTON, HTMINBUTTON) => true,
++                (HTMAXBUTTON, HTMAXBUTTON) if self.state.is_fullscreen() => {
++                    self.toggle_fullscreen();
++                    true
++                }
+                 (HTMAXBUTTON, HTMAXBUTTON) if self.is_resizable => {
+                     if self.state.is_maximized() {
+                         unsafe { ShowWindowAsync(handle, SW_NORMAL).ok().log_err() };
+@@ -1167,7 +1227,7 @@ impl WindowsWindowInner {
          None
      }
  
@@ -21418,7 +21507,7 @@ index 4dd0c38..bd0ab0b 100644
          let had_cursor = self.state.current_cursor.get().is_some();
  
          self.state.current_cursor.set(if lparam.0 == 0 {
-@@ -1176,7 +1233,13 @@ impl WindowsWindowInner {
+@@ -1176,7 +1236,13 @@ impl WindowsWindowInner {
              Some(HCURSOR(lparam.0 as _))
          });
  
@@ -21433,7 +21522,7 @@ index 4dd0c38..bd0ab0b 100644
              unsafe { SetCursor(self.state.current_cursor.get()) };
          }
  
-@@ -1315,7 +1378,7 @@ impl WindowsWindowInner {
+@@ -1315,7 +1381,7 @@ impl WindowsWindowInner {
              return None;
          }
          match message {
@@ -21442,7 +21531,7 @@ index 4dd0c38..bd0ab0b 100644
              WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
              WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
              _ => unreachable!(),
-@@ -1328,14 +1391,19 @@ impl WindowsWindowInner {
+@@ -1328,14 +1394,19 @@ impl WindowsWindowInner {
          }
          let devices = lparam.0 as *const DirectXDevices;
          let devices = unsafe { &*devices };
@@ -21469,15 +21558,15 @@ index 4dd0c38..bd0ab0b 100644
          // Make sure the first `draw_window` after recovery (whether it comes
          // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
          // between) is treated as a forced render so it both clears
-@@ -1346,11 +1414,106 @@ impl WindowsWindowInner {
+@@ -1346,11 +1417,106 @@ impl WindowsWindowInner {
  
      fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
          self.state.direct_manipulation.on_pointer_hit_test(wparam);
 +        // The gesture is read by the frames that follow.
 +        self.state.frame_demand.wake();
-+        None
-+    }
-+
+         None
+     }
+ 
 +    /// A finger went down: sets which ways it may pan from there before Windows starts to recognize its gesture.
 +    fn handle_gesture_notify_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
 +        let contact = unsafe { (lparam.0 as *const GESTURENOTIFYSTRUCT).as_ref() }?;
@@ -21523,9 +21612,9 @@ index 4dd0c38..bd0ab0b 100644
 +            .log_err();
 +        }
 +        // `DefWindowProc` must see this message.
-         None
-     }
- 
++        None
++    }
++
 +    fn touch_pan_at(&self, at: Point<i32>) -> Option<TouchPan> {
 +        let mut callback = self.state.callbacks.touch_pan.take()?;
 +        let scale_factor = self.state.scale_factor.get();
@@ -21576,7 +21665,7 @@ index 4dd0c38..bd0ab0b 100644
          let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
              log::debug!("deferring re-entrant draw of window {handle:?}");
              if force_render {
-@@ -1358,16 +1521,48 @@ impl WindowsWindowInner {
+@@ -1358,16 +1524,48 @@ impl WindowsWindowInner {
              }
              // Validate the region so a nested message pump doesn't keep
              // re-dispatching WM_PAINT for the still-invalid region in a busy
@@ -21630,7 +21719,7 @@ index 4dd0c38..bd0ab0b 100644
  
          let events = self.state.direct_manipulation.drain_events();
          if !events.is_empty() {
-@@ -1379,7 +1574,19 @@ impl WindowsWindowInner {
+@@ -1379,7 +1577,19 @@ impl WindowsWindowInner {
              }
          }
  
@@ -21651,7 +21740,7 @@ index 4dd0c38..bd0ab0b 100644
          if force_render {
              // Re-enable drawing after a device loss recovery. The forced render
              // will rebuild the scene with fresh atlas textures.
-@@ -1389,14 +1596,17 @@ impl WindowsWindowInner {
+@@ -1389,14 +1599,17 @@ impl WindowsWindowInner {
              (None, FrameRequestSource::NativeCallback),
              |(at, source)| (Some(at), source),
          );

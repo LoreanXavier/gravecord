@@ -870,10 +870,10 @@ pub(super) fn label_icon(button: Button, caps: Caps) -> (&'static str, &'static 
         Button::HideMedia => (dc_intl::tr("Hide / Show Media"), "clips_eye"),
         Button::HideMessage => (dc_intl::tr("Hide Message"), "eye_slash"),
         Button::DecodeBase64 => (dc_intl::tr("Decode Base64"), "file_language"),
-        Button::RepeatMessage => (dc_intl::tr("Repeat (Shift: Reply)"), "system_refresh"),
+        Button::RepeatMessage => (dc_intl::tr("Repeat (Shift: Reply)"), "plugin_repeat"),
         Button::ViewRaw => (dc_intl::tr("View Raw"), "clips_copy"),
         Button::FindReply => (dc_intl::tr("Jump to Reply"), "menu_reply"),
-        Button::UnitConverter => (dc_intl::tr("Convert Units"), "system_refresh"),
+        Button::UnitConverter => (dc_intl::tr("Convert Units"), "plugin_convert_units"),
         Button::Husk => ("Husk", "msg_react"),
         Button::AddAttachments => (dc_intl::tr("Add Attachments"), "attach"),
     }
@@ -885,7 +885,6 @@ pub(super) fn label_icon(button: Button, caps: Caps) -> (&'static str, &'static 
 pub(super) fn key(button: Button, caps: Caps) -> &'static str {
     match button {
         Button::FindReply => "plugin_find_reply",
-        Button::UnitConverter => "plugin_unit_converter",
         Button::Husk => "plugin_husk",
         _ => label_icon(button, caps).1,
     }

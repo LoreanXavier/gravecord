@@ -949,7 +949,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     if saved.repeat_message {
         actions.push(Item::Entry(
             dc_intl::tr("Repeat"),
-            "system_refresh",
+            "plugin_repeat",
             Action::PluginRepeatMessage,
             false,
         ));
@@ -989,7 +989,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     if saved.unit_converter {
         actions.push(Item::Entry(
             dc_intl::tr("Convert Units"),
-            "system_refresh",
+            "plugin_convert_units",
             Action::PluginUnitConverter,
             false,
         ));

@@ -65,6 +65,14 @@ pub(super) fn failure_reason_text(reason: u64, app_name: &str) -> Option<String>
 }
 
 /// A user message type that is a command's reply (`isCommandType`: chat input and context menu commands).
+/// What the toast of a refused edit says: the server's reason, when it gave one.
+fn edit_failed_text(reason: Option<&str>) -> String {
+    match reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+        Some(reason) => dc_intl::msg!("composer.edit-failed-why", reason = reason),
+        None => dc_intl::t("composer.edit-failed").to_owned(),
+    }
+}
+
 fn is_command_kind(kind: u64) -> bool {
     kind == 20 || kind == 23
 }
@@ -488,6 +496,7 @@ impl Root {
     }
 
     /// The answer of an edit (`editMessage` of module 138399), under `message-edit:{channel}:{message}`: a refusal
+    /// is said in a toast (the official client only announces it to screen readers), except that one
     /// with one of AutoMod's codes dispatches `MESSAGE_EDIT_FAILED_AUTOMOD` with `PD`'s reason (module 753738), and
     /// `MESSAGE_END_EDIT {response}` drops the notice of an edit the server took.
     pub(super) fn edit_answered(&mut self, rest: &str, body: &Value, cx: &mut Context<Self>) {
@@ -516,7 +525,11 @@ impl Root {
                 let reason =
                     crate::send_policy::automod_notice(&failure, self.automod_place(channel), true);
                 self.stores.automod_edit_failed(channel, message, reason);
+            } else {
+                self.put_critical_toast(edit_failed_text(failure.message.as_deref()), cx);
             }
+        } else if status == 0 {
+            self.put_critical_toast(edit_failed_text(None), cx);
         }
         if status != 0 {
             self.stores.automod_edit_ended(response);
