@@ -10,6 +10,8 @@ mod bug_report;
 mod clipboard_image;
 #[cfg(windows)]
 mod clips_capture;
+#[cfg(windows)]
+mod crash;
 mod deep_link;
 mod editor;
 mod editor_atoms;
@@ -342,6 +344,20 @@ fn record_panics() {
         restore_audio_in_time();
         previous(info);
     }));
+    #[cfg(windows)]
+    if let Some(dir) = storage::data_dir() {
+        crash::record(
+            &dir,
+            format!(
+                "build {} commit {}",
+                crate::updater::current_version(),
+                crate::provenance::short()
+            ),
+        );
+        if !storage::is_capture_run() {
+            crash::come_back();
+        }
+    }
 }
 
 /// A panic aborts the process: other applications' volumes lowered by Global Attenuation are put back first. On

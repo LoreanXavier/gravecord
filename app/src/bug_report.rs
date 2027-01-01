@@ -179,9 +179,15 @@ impl<W: Write> Zip<W> {
     }
 }
 
-/// Writes a report of the logs in `data` into `folder`, with the lines of `slow_turns` in `slow` and the text of
-/// [`memory`]. A file that cannot be read is named in it and left out.
-fn write(data: &Path, folder: &Path, slow: Option<String>, memory: String) -> io::Result<Saved> {
+/// Writes a report of the logs in `data` into `folder`, with the lines of `slow_turns` in `slow`, the text of
+/// [`memory`] and the `crashes` Windows noted. A file that cannot be read is named in it and left out.
+fn write(
+    data: &Path,
+    folder: &Path,
+    slow: Option<String>,
+    memory: String,
+    crashes: Option<String>,
+) -> io::Result<Saved> {
     let now = chrono::Local::now();
     let mut about = about(now);
     let mut files = Vec::new();
@@ -199,6 +205,9 @@ fn write(data: &Path, folder: &Path, slow: Option<String>, memory: String) -> io
         files.push(("slow.txt".to_owned(), lines.into_bytes()));
     }
     files.push(("memory.txt".to_owned(), memory.into_bytes()));
+    if let Some(lines) = crashes {
+        files.push(("crashes.txt".to_owned(), lines.into_bytes()));
+    }
     std::fs::create_dir_all(folder)?;
     let path = folder.join(format!("gravecord-report-{}.zip", now.format("%Y-%m-%d-%H%M%S")));
     let mut zip = Zip::new(Vec::new(), now);
@@ -224,7 +233,12 @@ pub(crate) fn save(held: &memory::Held) -> Result<Saved, String> {
         .map(|home| home.join("Downloads"))
         .filter(|folder| folder.is_dir() && !crate::storage::is_capture_run())
         .unwrap_or_else(|| data.join("reports"));
-    write(&data, &folder, crate::slow_turns::kept(), memory).map_err(|error| error.to_string())
+    #[cfg(windows)]
+    let crashes = crate::crash::noted_by_windows();
+    #[cfg(not(windows))]
+    let crashes = None;
+    write(&data, &folder, crate::slow_turns::kept(), memory, crashes)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -289,7 +303,8 @@ mod tests {
         std::fs::write(data.join("settings.json"), "not for a report").unwrap();
         let slow = Some("busy for 80 ms\n".to_owned());
         let memory = memory::text(&memory::tests::held(), &data);
-        let saved = write(&data, &data.join("out"), slow, memory).unwrap();
+        let crashes = Some("a crash\n".to_owned());
+        let saved = write(&data, &data.join("out"), slow, memory, crashes).unwrap();
         let zip = std::fs::read(&saved.path).unwrap();
         assert_eq!(zip.len() as u64, saved.bytes);
         let found = entries(&zip);
@@ -303,7 +318,8 @@ mod tests {
                 "logs/gravecord-2.log",
                 "panic.log",
                 "slow.txt",
-                "memory.txt"
+                "memory.txt",
+                "crashes.txt"
             ]
         );
         assert!(String::from_utf8_lossy(&found[0].1).contains(&build()));
@@ -312,6 +328,7 @@ mod tests {
         assert_eq!(found[5].1, b"busy for 80 ms\n");
         let memory = String::from_utf8_lossy(&found[6].1);
         assert!(memory.contains("images.decoded") && memory.contains("== data folder"), "{memory}");
+        assert_eq!(found[7].1, b"a crash\n");
         std::fs::remove_dir_all(&data).unwrap();
     }
 
@@ -334,7 +351,7 @@ mod tests {
     #[test]
     fn a_report_without_logs_says_so() {
         let data = scratch("empty");
-        let saved = write(&data, &data.join("out"), None, String::new()).unwrap();
+        let saved = write(&data, &data.join("out"), None, String::new(), None).unwrap();
         let found = entries(&std::fs::read(&saved.path).unwrap());
         assert_eq!(found.len(), 2);
         assert!(String::from_utf8_lossy(&found[0].1).contains("no log"));

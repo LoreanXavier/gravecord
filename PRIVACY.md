@@ -198,7 +198,7 @@ Everything below is in `%LOCALAPPDATA%\gravecord` and is never uploaded unless t
 | Playing media | An audio or video attachment over 16 MB, in a temporary file while it plays. It is deleted when the player lets go of it |
 | Web view data | Cookies of the captcha, Activities and video players, kept as a browser would keep them |
 | Debug logs | Only while Debug Logging is on (Voice & Video > Advanced), or always in a nightly tester build. The newest five files are kept. They leave your PC only if you click Upload Logs, which sends them to Discord, or attach them to a report yourself. |
-| `panic.log` | The error message and code location of a crash. It is never sent anywhere. |
+| `panic.log` | The error message and code location of a crash. It is never sent anywhere. A file you save with Report a Bug also lists the crashes of gravecord that Windows noted in its own log in the last two weeks: time, version, and the module and place of the fault. |
 | Clips | Clips you save |
 | Clip voice command | Off by default. While clips are being recorded, it looks for "gravecord, clip that" in the sound of the microphone that is already open, also while you are muted. That sound stays in memory for a moment and is never saved, logged or sent. |
 
