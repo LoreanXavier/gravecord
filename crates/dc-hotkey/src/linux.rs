@@ -429,6 +429,24 @@ pub fn active() -> bool {
     known_version() > 0
 }
 
+/// Whether the desktop has no portal to bind keybinds with, or it did not answer: they only work in gravecord's window.
+pub fn missing() -> bool {
+    wayland() && VERSION.load(Ordering::Acquire) == 0
+}
+
+/// Asks for the portal again, which may have come or come back since. [`on_change`] hears the answer.
+pub fn ask_again() {
+    let asked = std::thread::Builder::new()
+        .name("dc-hotkey-portal-version".into())
+        .spawn(|| {
+            zbus::block_on(portal_version());
+            tell_change();
+        });
+    if let Err(error) = asked {
+        tracing::warn!("global shortcuts portal: not asked again: {error}");
+    }
+}
+
 /// Whether [`open_settings`] can open the desktop's own settings of the keybinds: it shows those of a session, so there
 /// must be a keybind.
 pub fn settings_available() -> bool {

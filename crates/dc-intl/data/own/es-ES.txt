@@ -6065,3 +6065,4 @@ CJ0I6C = {count, plural, one {# participante más} other {# participantes más}}
 accounts.notifications = Notificaciones de todas las cuentas
 accounts.notifications-about = Recibe también notificaciones de tus otras cuentas en este dispositivo. Cada una sigue conectada en segundo plano.
 accounts.notification-for = Para {username}
+keybinds.no-portal = Tu escritorio no acepta atajos de gravecord, así que solo funcionan con gravecord en primer plano.

@@ -5387,6 +5387,7 @@ impl Root {
                 }
             }
             Update::KeybindPortal => {
+                self.kb_portal_answered();
                 if self.settings.is_some() {
                     cx.notify();
                 }

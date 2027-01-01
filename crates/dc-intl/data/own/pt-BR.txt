@@ -6013,3 +6013,4 @@ BGdrAB = Digite pelo menos um ID ou nome de usuário
 accounts.notifications = Notificações de todas as contas
 accounts.notifications-about = Receba também notificações das suas outras contas neste dispositivo. Cada uma fica conectada em segundo plano.
 accounts.notification-for = Para {username}
+keybinds.no-portal = Sua área de trabalho não aceita atalhos do gravecord, então eles só funcionam com o gravecord em foco.

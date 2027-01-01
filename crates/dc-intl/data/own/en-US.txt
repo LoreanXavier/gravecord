@@ -5728,3 +5728,4 @@ word.stop-recording = Stop Recording
 accounts.notifications = Notifications from All Accounts
 accounts.notifications-about = Also get notifications from your other accounts on this device. Each one stays connected in the background.
 accounts.notification-for = For {username}
+keybinds.no-portal = Your desktop isn't taking shortcuts from gravecord, so they only work while gravecord is in focus.

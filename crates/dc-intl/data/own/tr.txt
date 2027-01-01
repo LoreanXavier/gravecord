@@ -5988,3 +5988,4 @@ word.stop-recording = Kaydı Durdur
 accounts.notifications = Tüm hesaplardan bildirimler
 accounts.notifications-about = Bu cihazdaki diğer hesaplarından da bildirim al. Her biri arka planda bağlı kalır.
 accounts.notification-for = {username} için
+keybinds.no-portal = Masaüstün gravecord'dan kısayol almıyor, bu yüzden kısayollar yalnızca gravecord öndeyken çalışır.

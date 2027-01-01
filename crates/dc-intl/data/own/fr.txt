@@ -6013,3 +6013,4 @@ BGdrAB = Saisis au moins un identifiant ou nom d'utilisateur
 accounts.notifications = Notifications de tous les comptes
 accounts.notifications-about = Reçois aussi les notifications de tes autres comptes sur cet appareil. Chacun reste connecté en arrière-plan.
 accounts.notification-for = Pour {username}
+keybinds.no-portal = Ton bureau n'accepte pas les raccourcis de gravecord. Ils ne fonctionnent que lorsque gravecord est au premier plan.

@@ -128,13 +128,23 @@ pub(crate) fn pressed<'a, T>(
 }
 
 #[cfg(target_os = "linux")]
-pub use crate::linux::{active, on_change, open_settings, settings_available};
+pub use crate::linux::{active, ask_again, missing, on_change, open_settings, settings_available};
 
 /// Whether keybinds go through the desktop portal.
 #[cfg(not(target_os = "linux"))]
 pub fn active() -> bool {
     false
 }
+
+/// Whether the desktop has no portal to bind keybinds with.
+#[cfg(not(target_os = "linux"))]
+pub fn missing() -> bool {
+    false
+}
+
+/// Asks for the portal again.
+#[cfg(not(target_os = "linux"))]
+pub fn ask_again() {}
 
 /// Whether [`open_settings`] can open the desktop's own settings of the keybinds.
 #[cfg(not(target_os = "linux"))]

@@ -6057,3 +6057,4 @@ BGdrAB = Gib mindestens eine Nutzer-ID oder einen Benutzernamen ein
 accounts.notifications = Benachrichtigungen von allen Konten
 accounts.notifications-about = Erhalte auch Benachrichtigungen von deinen anderen Konten auf diesem Gerät. Jedes bleibt im Hintergrund verbunden.
 accounts.notification-for = Für {username}
+keybinds.no-portal = Dein Desktop nimmt keine Tastenkürzel von gravecord an. Sie funktionieren nur, wenn gravecord im Vordergrund ist.

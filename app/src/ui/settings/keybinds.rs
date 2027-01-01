@@ -809,6 +809,19 @@ impl Root {
         self.settings_extra.kb.hooks = kept;
     }
 
+    /// The desktop's portal answered: one that came after the keybinds had been turned down gets them now.
+    pub(in crate::ui) fn kb_portal_answered(&mut self) {
+        if !dc_hotkey::portal::active() {
+            return;
+        }
+        if self.settings_extra.kb.hooks.is_empty() {
+            self.kb_sync_hooks();
+        }
+        if self.ptt_hook.is_none() {
+            self.sync_ptt_hook();
+        }
+    }
+
     /// The Soundboard Keybind modal (module 29681), from the soundboard's TIP line. While it is open the default
     /// in-window shortcuts are off (`m.A.disable()`, module 775121, [`LayoutBinds`]); the keybinds stay on, apart from
     /// while its recorder records.
