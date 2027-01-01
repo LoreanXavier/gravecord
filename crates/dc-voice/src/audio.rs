@@ -1369,7 +1369,10 @@ pub(crate) fn output_config(
     }
     let config = device
         .default_output_config()
-        .map_err(|_| "Default speaker format is unavailable")?;
+        .map_err(|error| {
+            tracing::debug!("the speaker gives no format: {error}");
+            "Default speaker format is unavailable"
+        })?;
     usable(&config)
         .then_some(config)
         .ok_or("Speaker format is unsupported")
