@@ -1,7 +1,7 @@
 //! Crashes that are not panics: an access violation in a driver or a codec, or a library that gives up and calls `abort`,
-//! ends the process with nothing written, and the log only stops. What went down where is added to `panic.log` from inside the crash, Windows is asked to start the
-//! app again, and a bug report takes the crashes Windows itself noted, which also holds those that end a process past any
-//! handler (a broken heap, `__fastfail`).
+//! ends the process with nothing written, and the log only stops. What went down where is added to `panic.log` from
+//! inside the crash, Windows is asked to start the app again, and a bug report takes the crashes Windows itself noted,
+//! which also holds those that end a process past any handler (a broken heap, `__fastfail`).
 
 use std::{
     ffi::c_void,

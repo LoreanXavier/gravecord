@@ -645,6 +645,13 @@ impl Encoder {
                     self.applied_target = self.target;
                     return Ok(false);
                 }
+                #[cfg(windows)]
+                if hardware.stays_open() {
+                    tracing::debug!(bitrate, "hardware video encoder refused a live rate change");
+                    self.bitrate = bitrate;
+                    self.applied_target = self.target;
+                    return Ok(false);
+                }
                 tracing::debug!(
                     bitrate,
                     target = self.target,

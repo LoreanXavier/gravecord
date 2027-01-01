@@ -1033,7 +1033,14 @@ impl Encoder {
 
     /// Whether the encoder takes rate changes without following them ([`RateWatch`]).
     pub(super) fn ignores_rate(&self) -> bool {
-        self.watch.ignores()
+        !self.stays_open() && self.watch.ignores()
+    }
+
+    /// Whether the encoder is never closed in the middle of a share to give it another rate. An Intel live session
+    /// follows the rates it is told, from 0.6 to 10 Mb/s after it was opened at 2, and the process ended within a second
+    /// of one being closed and opened again while the card was busy.
+    pub(super) fn stays_open(&self) -> bool {
+        self.intel_live
     }
 
     /// Whether the encoder spends its rate by the time between pictures, not by their number: slower pictures then get
