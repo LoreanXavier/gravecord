@@ -9795,7 +9795,7 @@ impl Root {
                 .map(|custom| custom.text),
             self.profile_menu
                 .as_ref()
-                .map(|menu| (menu.user, menu.invite, menu.sent.len())),
+                .map(|menu| (menu.user, menu.submenu, menu.sent.len())),
             self.friends_tab,
             self.current_guild()
                 .map(|guild| guild.name.as_str())

@@ -1410,7 +1410,7 @@ impl Root {
 
     /// Port the menu container's mouse-leave behavior across separately painted submenu layers.
     pub(super) fn menu_pointer_moved(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
-        let profile_sub = self.profile_menu.as_ref().is_some_and(|menu| menu.invite);
+        let profile_sub = self.profile_menu.as_ref().is_some_and(|menu| menu.submenu.is_some());
         let context_sub = self
             .context
             .open
@@ -1444,7 +1444,7 @@ impl Root {
             );
         drop(anchors);
         if close_profile && let Some(menu) = self.profile_menu.as_mut() {
-            menu.invite = false;
+            menu.submenu = None;
         }
         if close_message {
             self.submenu = None;
