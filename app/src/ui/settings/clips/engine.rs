@@ -1654,8 +1654,8 @@ mod tests {
 
     #[test]
     fn the_switch_decides_whether_the_buffer_has_a_place_on_the_disk() {
-        let mut settings = ClipsSettings::default();
-        let place = disk_place(&settings).expect("on by default");
+        let mut settings = ClipsSettings { buffer_on_disk: true, ..Default::default() };
+        let place = disk_place(&settings).expect("a place while it is on");
         assert!(place.folder.ends_with("clip-buffer"));
         assert!((place.free)(&std::env::temp_dir()).unwrap() > 0);
         settings.buffer_on_disk = false;

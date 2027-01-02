@@ -289,7 +289,8 @@ pub(super) struct ClipsSettings {
     pub enable_autoclipping: Option<bool>,
     /// Not in the official client: "gravecord, clip that" saves a clip.
     pub voice_command_enabled: bool,
-    /// Not in the official client: the older video of a long recording waits in a file instead of in memory.
+    /// Not in the official client: the older video of a long recording waits in a file instead of in memory. Nightlies
+    /// start with it on, releases with it off.
     pub buffer_on_disk: bool,
     pub show_pov_clips_in_gallery: bool,
 }
@@ -317,7 +318,7 @@ impl Default for ClipsSettings {
             debug_tooltips_enabled: false,
             enable_autoclipping: None,
             voice_command_enabled: false,
-            buffer_on_disk: true,
+            buffer_on_disk: crate::updater::tester_build(),
             show_pov_clips_in_gallery: false,
         }
     }
@@ -2443,7 +2444,7 @@ mod tests {
         assert!(settings.clip_signals.enable_game_signals);
         assert_eq!(settings.enable_autoclipping, None);
         assert!(!settings.voice_command_enabled);
-        assert!(settings.buffer_on_disk);
+        assert_eq!(settings.buffer_on_disk, crate::updater::tester_build());
         assert_eq!(ClipsStore::default().enabled_source, EnabledSource::Unset);
     }
 
@@ -2453,7 +2454,7 @@ mod tests {
         store.set_enabled(true);
         store.settings.clips_length = ClipLength::Minutes2;
         store.settings.voice_command_enabled = true;
-        store.settings.buffer_on_disk = false;
+        store.settings.buffer_on_disk = !store.settings.buffer_on_disk;
         store.settings.clips_quality = ClipsQuality {
             resolution: Resolution::Source,
             frame_rate: FrameRate::Fps30,
