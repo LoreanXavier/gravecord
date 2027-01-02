@@ -282,6 +282,7 @@ drawn ui/settings/clips.rs const QUALITY_DESCRIPTION
 drawn ui/settings/clips.rs const QUALITY_NOTE
 drawn ui/settings/clips.rs const REMINDERS_DESCRIPTION
 drawn ui/settings/clips.rs const RESOLUTION_DESCRIPTION
+drawn ui/settings/clips.rs const DISK_DESCRIPTION
 drawn ui/settings/clips.rs const STORAGE_DESCRIPTION
 drawn ui/settings/connection_card.rs fn connection_upsell
 drawn ui/settings/connection_dialogs.rs Landing.body
@@ -371,6 +372,7 @@ hidden ui/settings/swatches.rs *
 hidden ui/settings/theme_state.rs let defaults
 hidden apply_store_catalog_response#1
 hidden ui/settings/voice.rs fn stored_name
+hidden crates/dc-clips/buffer.rs .write_str
 hidden crates/dc-clips/recorder.rs const UNKNOWN_SOURCE
 hidden crates/dc-state/confusables.rs *
 hidden crates/dc-state/display_name_styles.rs fn face
