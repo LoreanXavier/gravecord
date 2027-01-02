@@ -3144,13 +3144,14 @@ mod window_tests {
         root.read_with(cx, |root, cx| root.settings_extra.mods.fields[&(id, key)].read(cx).text().to_owned())
     }
 
-    /// The top right corner of the picker's box is its hue at full strength.
+    /// Near the top right corner of the picker's box, where its hue is almost at full strength. The popout's probe lies
+    /// inside its border.
     fn strongest(root: &Entity<Root>, cx: &mut VisualTestContext) -> Point<Pixels> {
-        bounds(root, cx, "profile-editor-colour-popout").origin + point(px(17. + 219.9), px(17.1))
+        bounds(root, cx, "profile-editor-colour-popout").origin + point(px(16. + 216.), px(16. + 4.))
     }
 
     fn hex_field(root: &Entity<Root>, cx: &mut VisualTestContext) -> Point<Pixels> {
-        bounds(root, cx, "profile-editor-colour-popout").origin + point(px(90.), px(17. + 174. + 16. + 20.))
+        bounds(root, cx, "profile-editor-colour-popout").origin + point(px(90.), px(16. + 174. + 16. + 20.))
     }
 
     #[test]
@@ -3176,7 +3177,7 @@ mod window_tests {
             let picked = stored(ID, "outlineColor");
             assert_ne!(picked, json!("#12ab34"));
             let rgb = plugins::colours::read(ID, &picked).unwrap();
-            assert!(rgb >> 8 & 0xff >= 0xfe && rgb >> 16 <= 2, "{rgb:06x} is the strongest of its green");
+            assert!(rgb >> 8 & 0xff >= 0xf0 && rgb >> 16 <= 8, "{rgb:06x} is a strong green");
 
             // Escape closes the picker alone, and nothing typed reached the message box.
             cx.simulate_keystrokes("escape");
