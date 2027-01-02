@@ -8315,7 +8315,7 @@ index 7c12b5c..e175aa5 100644
 +    }
 +}
 diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
-index 1eea420..9bf0572 100644
+index 1eea420..0c438c2 100644
 --- a/crates/gpui/src/text_system.rs
 +++ b/crates/gpui/src/text_system.rs
 @@ -300,10 +300,25 @@ impl TextSystem {
@@ -8418,7 +8418,27 @@ index 1eea420..9bf0572 100644
                          Ok(font_id) => CachedFont::Direct(font_id),
                          Err(error) => CachedFont::Missing(Arc::new(error)),
                      };
-@@ -730,6 +781,7 @@ impl WindowTextSystem {
+@@ -604,7 +655,18 @@ impl TextSystem {
+             if let Some(font_id) = lookup_font(font) {
+                 Some(font_id)
+             } else {
+-                let font_id = self.fallback_font_stack.iter().find_map(lookup_font);
++                // A system with none of these, as a fresh Linux install can be, still has some font.
++                let font_id = self
++                    .fallback_font_stack
++                    .iter()
++                    .find_map(&mut lookup_font)
++                    .or_else(|| {
++                        let mut names = self.platform_text_system.all_font_names();
++                        names.sort_by_key(|name| (!name.contains("Sans"), name.contains("Mono")));
++                        names
++                            .into_iter()
++                            .find_map(|name| lookup_font(&crate::font(name)))
++                    });
+                 if let Some(font_id) = font_id {
+                     font_ids.with_upgraded(|font_ids| {
+                         font_ids.insert(font.clone(), CachedFont::Fallback(font_id));
+@@ -730,6 +792,7 @@ impl WindowTextSystem {
  
          let mut process_line = |line_text: SharedString, line_start, line_end| {
              font_runs.clear();
@@ -8426,7 +8446,7 @@ index 1eea420..9bf0572 100644
  
              let mut decoration_runs = <Vec<DecorationRun>>::with_capacity(32);
              let mut run_start = line_start;
-@@ -740,6 +792,9 @@ impl WindowTextSystem {
+@@ -740,6 +803,9 @@ impl WindowTextSystem {
                  };
  
                  let run_len_within_line = cmp::min(line_end - run_start, run.len);
@@ -8436,7 +8456,7 @@ index 1eea420..9bf0572 100644
  
                  let decoration_changed = if let Some(last_run) = decoration_runs.last_mut()
                      && last_run.color == run.color
-@@ -784,6 +839,7 @@ impl WindowTextSystem {
+@@ -784,6 +850,7 @@ impl WindowTextSystem {
              let layout = self.line_layout_cache.layout_wrapped_line(
                  &line_text,
                  font_size,
@@ -8444,7 +8464,7 @@ index 1eea420..9bf0572 100644
                  &font_runs,
                  wrap_width,
                  max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
-@@ -845,6 +901,10 @@ impl WindowTextSystem {
+@@ -845,6 +912,10 @@ impl WindowTextSystem {
          self.line_layout_cache.finish_frame()
      }
  
@@ -8455,7 +8475,7 @@ index 1eea420..9bf0572 100644
      /// Layout the given line of text, at the given font_size.
      /// Subsets of the line can be styled independently with the `runs` parameter.
      /// Generally, you should prefer to use [`Self::shape_line`] instead, which
-@@ -859,8 +919,12 @@ impl WindowTextSystem {
+@@ -859,8 +930,12 @@ impl WindowTextSystem {
          let mut last_run = None::<&TextRun>;
          let mut font_runs = self.font_runs_buffer.take();
          font_runs.clear();
@@ -8468,7 +8488,7 @@ index 1eea420..9bf0572 100644
              let decoration_changed = if let Some(last_run) = last_run
                  && last_run.color == run.color
                  && last_run.underline == run.underline
-@@ -891,6 +955,7 @@ impl WindowTextSystem {
+@@ -891,6 +966,7 @@ impl WindowTextSystem {
          let layout = self.line_layout_cache.layout_line(
              &SharedString::new(text),
              font_size,
@@ -8476,7 +8496,7 @@ index 1eea420..9bf0572 100644
              &font_runs,
              force_width,
          );
-@@ -908,6 +973,7 @@ impl WindowTextSystem {
+@@ -908,6 +984,7 @@ impl WindowTextSystem {
              .layout_line(
                  buffer,
                  font_size,
@@ -8484,7 +8504,7 @@ index 1eea420..9bf0572 100644
                  &[FontRun {
                      len: buffer.len(),
                      font_id,
-@@ -1148,6 +1214,9 @@ pub struct Font {
+@@ -1148,6 +1225,9 @@ pub struct Font {
  
      /// The font style.
      pub style: FontStyle,
@@ -8494,7 +8514,7 @@ index 1eea420..9bf0572 100644
  }
  
  impl Default for Font {
-@@ -1164,6 +1233,7 @@ pub fn font(family: impl Into<SharedString>) -> Font {
+@@ -1164,6 +1244,7 @@ pub fn font(family: impl Into<SharedString>) -> Font {
          weight: FontWeight::default(),
          style: FontStyle::default(),
          fallbacks: None,
