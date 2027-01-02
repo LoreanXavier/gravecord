@@ -11037,4 +11037,289 @@ mod tests {
             drop(gpu);
         }
     }
+
+    /// The process counters the clip memory measurement reads, without a dependency for them.
+    mod counters {
+        #[repr(C)]
+        struct Counters {
+            size: u32,
+            faults: u32,
+            sizes: [usize; 9],
+        }
+
+        #[repr(C)]
+        struct Region {
+            base: usize,
+            allocation: usize,
+            allocation_protect: u32,
+            partition: u32,
+            size: usize,
+            state: u32,
+            protect: u32,
+            kind: u32,
+            pad: u32,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn K32GetProcessMemoryInfo(
+                process: *mut std::ffi::c_void,
+                counters: *mut Counters,
+                size: u32,
+            ) -> i32;
+            fn VirtualQuery(address: usize, region: *mut Region, size: usize) -> usize;
+            fn HeapSetInformation(heap: usize, class: i32, information: *const [u32; 2], size: usize) -> i32;
+        }
+
+        /// Hands the free pages of every heap back, as the app does every few seconds.
+        pub(super) fn trim_heaps() {
+            // SAFETY: class 3 (HeapOptimizeResources) reads a version, 1, and flags; no heap means all of them.
+            unsafe { HeapSetInformation(0, 3, &[1, 0], size_of::<[u32; 2]>()) };
+        }
+
+        /// Private memory in MiB, and its allocations of at least 1 MiB: address, and bytes.
+        pub(super) fn private() -> (f64, std::collections::BTreeMap<usize, usize>) {
+            const MIB: f64 = 1_048_576.0;
+            let size = size_of::<Counters>() as u32;
+            let mut counters = Counters { size, faults: 0, sizes: [0; 9] };
+            let mut blocks = std::collections::BTreeMap::<usize, usize>::new();
+            let mut region: Region = Region {
+                base: 0, allocation: 0, allocation_protect: 0, partition: 0, size: 0, state: 0, protect: 0, kind: 0, pad: 0,
+            };
+            let mut at = 0usize;
+            // SAFETY: both structures have the layout of the system's and live on this stack.
+            unsafe {
+                K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size);
+                while VirtualQuery(at, &mut region, size_of::<Region>()) != 0 {
+                    // MEM_COMMIT and MEM_PRIVATE.
+                    if region.state == 0x1000 && region.kind == 0x2_0000 {
+                        *blocks.entry(region.allocation).or_default() += region.size;
+                    }
+                    at = region.base + region.size;
+                }
+            }
+            blocks.retain(|_, bytes| *bytes >= 1 << 20);
+            (counters.sizes[8] as f64 / MIB, blocks)
+        }
+    }
+
+    fn threads() -> usize {
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+        };
+        let mut count = 0;
+        // SAFETY: the entry carries its size, and the snapshot is closed by its guard.
+        unsafe {
+            let Some(snapshot) =
+                CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).ok().and_then(OwnedWinHandle::new)
+            else {
+                return 0;
+            };
+            let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+            let mut more = Thread32First(snapshot.raw(), &mut entry);
+            while more.is_ok() {
+                count += usize::from(entry.th32OwnerProcessID == std::process::id());
+                more = Thread32Next(snapshot.raw(), &mut entry);
+            }
+        }
+        count
+    }
+
+    /// What recording a game costs the process, part by part, through the real converter, device bridge and encoder. The
+    /// source is four noise pictures of 2560x1440 in place of a game's window; nothing is captured.
+    /// `CLIP_MEMORY_SECONDS` is how long it records (the ring holds all of it), `CLIP_MEMORY_ROUNDS` how often the encoder
+    /// and both devices are closed and opened again afterwards, as a change of the capture method does.
+    /// `CLIP_MEMORY_DEVICES_FIRST=1` opens and closes both devices before, to tell what the driver keeps of them from what
+    /// the encoder leaves. It counts the whole process, so it runs alone.
+    #[test]
+    #[ignore = "opens the hardware encoder for seconds and prints the memory of each part"]
+    fn clip_recording_memory_by_part() {
+        let number = |name: &str, or: u64| {
+            std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(or)
+        };
+        let (seconds, rounds) = (number("CLIP_MEMORY_SECONDS", 15), number("CLIP_MEMORY_ROUNDS", 5));
+        let (w, h) = (2560u32, 1440u32);
+        let out_h = number("CLIP_MEMORY_HEIGHT", 1080) as u32;
+        let out_w = out_h / 9 * 16;
+        let (mut last, mut known) = counters::private();
+        let mut note = move |what: &str| {
+            let (private, blocks) = counters::private();
+            // What grew by half a MiB or more, rounded, the largest first.
+            let mut grown: Vec<usize> = blocks
+                .iter()
+                .map(|(at, bytes)| bytes.saturating_sub(known.get(at).copied().unwrap_or(0)))
+                .map(|bytes| (bytes + (1 << 19)) >> 20)
+                .filter(|mib| *mib > 0)
+                .collect();
+            grown.sort_unstable_by(|a, b| b.cmp(a));
+            println!("{what:<40} {private:7.1} MiB {:+7.1}  threads {:3}  new blocks {grown:?}", private - last, threads());
+            (last, known) = (private, blocks);
+        };
+        note("start");
+        // The app draws with a device of its own long before a game is recorded.
+        let window_device = create_device().expect("device of the window");
+        note("the window's device");
+        // What the driver keeps of two more devices, without an encoder ever opened.
+        if number("CLIP_MEMORY_DEVICES_FIRST", 0) != 0 {
+            for _ in 0..2 {
+                let (device, context) = create_device().expect("capture device");
+                let (luid, _) = adapter_identity(&device.cast().expect("IDXGIDevice"));
+                let mut bridge = EncodeBridge::try_create(&device, &context, luid).expect("bridge");
+                bridge.trim();
+                drop((bridge, context, device));
+                std::thread::sleep(Duration::from_millis(1_500));
+                note("both devices opened and closed");
+            }
+        }
+        for round in 0..=rounds {
+            let recording = if round == 0 { seconds } else { 1 };
+            let (device, context) = create_device().expect("capture device");
+            let dxgi: IDXGIDevice = device.cast().expect("IDXGIDevice");
+            let (luid, vendor) = adapter_identity(&dxgi);
+            if round == 0 {
+                note("capture device");
+            }
+            // Small tiles copied all over: a whole picture's upload would stay in the driver's memory and count here.
+            let mut pictures = Vec::new();
+            for seed in 1..=4u32 {
+                const TILE: u32 = 64;
+                let mut state = 0x9E37_79B9u32 ^ seed;
+                let mut bgra = vec![255u8; (TILE * TILE * 4) as usize];
+                for (at, px) in bgra.chunks_exact_mut(4).enumerate() {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    let ramp = ((at as u32 % TILE + at as u32 / TILE + seed * 24) % 200) as u8;
+                    px[..3].copy_from_slice(&[ramp + (state & 31) as u8, ramp, ramp / 2]);
+                }
+                let tile = make_bgra_texture(&device, TILE, TILE, &bgra);
+                let picture = duplication::composed_texture(&device, w, h).expect("picture");
+                for at in 0..(w / TILE) * h.div_ceil(TILE) {
+                    let (x, y) = (at % (w / TILE) * TILE, at / (w / TILE) * TILE);
+                    let part = D3D11_BOX { left: 0, top: 0, front: 0, right: TILE, bottom: TILE.min(h - y), back: 1 };
+                    // SAFETY: both textures belong to `device`, and the part lies inside both.
+                    unsafe { context.CopySubresourceRegion(&picture, 0, x, y, 0, &tile, 0, Some(&part)) };
+                }
+                pictures.push(picture);
+            }
+            // SAFETY: submits the copies on the thread that recorded them.
+            unsafe { context.Flush() };
+            if round == 0 {
+                note("four source pictures (the frame pool)");
+            }
+            let mut bridge = EncodeBridge::try_create(&device, &context, luid).expect("bridge");
+            if round == 0 {
+                note("encode device and fences");
+            }
+            let runtime = crate::mfrt::Runtime::open().expect("MF runtime");
+            // SAFETY: as in `Capture::d3d11_manager_raw`; the runtime outlives the manager.
+            let manager = unsafe {
+                let (mut token, mut manager) = (0u32, None::<IMFDXGIDeviceManager>);
+                MFCreateDXGIDeviceManager(&mut token, &mut manager).expect("manager");
+                let manager = manager.expect("manager");
+                manager.ResetDevice(&bridge.encode_device, token).expect("ResetDevice");
+                manager
+            };
+            if round == 0 {
+                note("Media Foundation");
+            }
+            let mut encoder = crate::encode::Encoder::new_with_d3d11_preset(
+                crate::encode::Config {
+                    codec: crate::VideoCodec::H264,
+                    width: out_w,
+                    height: out_h,
+                    fps: 60,
+                    bitrate: 11_250_000,
+                    max_bytes: crate::h264::MAX_ACCESS_UNIT,
+                    profile: crate::encode::Profile::High,
+                    content: crate::encode::Content::Screen,
+                },
+                None,
+                luid,
+                vendor,
+                Some(manager.as_raw() as usize),
+                number("CLIP_MEMORY_LIVE", 0) == 0,
+            )
+            .expect("hardware encoder");
+            assert!(encoder.uses_d3d11());
+            if round == 0 {
+                note("encoder opened");
+            }
+            let share = bridge.capture_sync(&context).expect("sync");
+            let mut pipeline =
+                GpuNv12Pipeline::new_with_share(&device, &context, out_w, out_h, Some(share))
+                    .expect("converter");
+            let crop = Crop { x: 0, y: 0, width: w, height: h };
+            let mut ring: Vec<Arc<[u8]>> = Vec::new();
+            let (began, mut dropped) = (Instant::now(), 0u32);
+            for index in 0..recording * 60 {
+                let due = Duration::from_micros(index * 16_667);
+                std::thread::sleep(due.saturating_sub(began.elapsed()));
+                bridge.poll_releases();
+                let picture = &pictures[index as usize % pictures.len()];
+                // SAFETY: the picture and the context belong to `device`.
+                let frame = unsafe { pipeline.convert(&device, &context, picture, (w, h), crop) };
+                let Some(frame) = frame.expect("convert") else {
+                    dropped += 1;
+                    continue;
+                };
+                // SAFETY: signalled on the context that converted it, then submitted.
+                unsafe {
+                    pipeline.signal_ready_for_encode(&frame);
+                    context.Flush();
+                }
+                let texture = bridge.stage_for_encode(&frame);
+                let output = encoder.encode_d3d11_at(&texture, index % 120 == 0, due).expect("encode");
+                bridge.mark_encoded(&frame.slot);
+                ring.extend(output.map(|output| Arc::from(output.data)));
+                while let Some(output) = encoder.take_pending_output().expect("drain") {
+                    ring.push(Arc::from(output.data));
+                }
+                if round == 0 && matches!(index, 0 | 59) {
+                    note(if index == 0 { "first picture" } else { "after one second" });
+                }
+            }
+            if round == 0 {
+                note("recorded");
+                let bytes: usize = ring.iter().map(|unit| unit.len()).sum();
+                println!(
+                    "  {} pictures, {:.1} MiB, {dropped} dropped; textures {} shared, {} of the encoder",
+                    ring.len(),
+                    bytes as f64 / 1_048_576.0,
+                    pipeline.slots.len(),
+                    bridge.local_pool.len()
+                );
+                // The memory report counts the same ones.
+                let textures = pipeline.slots.len() + bridge.local_pool.len();
+                let bytes = textures * (out_w * out_h * 3 / 2) as usize;
+                assert_eq!(crate::held::textures(), (textures, bytes));
+                assert_eq!(crate::held::encoders(), 1);
+            }
+            drop(ring);
+            if round == 0 {
+                note("ring freed");
+            }
+            drop(encoder);
+            if round == 0 {
+                note("encoder closed");
+            }
+            drop((pipeline, pictures));
+            drop(manager);
+            bridge.trim();
+            drop((bridge, runtime, dxgi, context, device));
+            assert_eq!((crate::held::textures(), crate::held::encoders()), ((0, 0), 0));
+            std::thread::sleep(Duration::from_millis(1_500));
+            note(&format!("round {round} closed"));
+        }
+        // A closed encoder is kept a second more, and the driver ends its threads after a while.
+        std::thread::sleep(Duration::from_secs(number("CLIP_MEMORY_AFTER", 5)));
+        note("five seconds later, or CLIP_MEMORY_AFTER");
+        counters::trim_heaps();
+        note("free pages of the heaps returned");
+        drop(window_device);
+        std::thread::sleep(Duration::from_millis(1_500));
+        counters::trim_heaps();
+        note("the window's device closed");
+    }
 }
