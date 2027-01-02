@@ -3302,6 +3302,15 @@ mod window_tests {
             assert_eq!(stored(ID, "textBadgeTextColor"), json!(""));
             assert_eq!(shown_text(root, cx, ID, "textBadgeTextColor"), "");
 
+            // A code deleted from the box leaves no colour, either.
+            click(cx, point(code.right() - px(30.), code.center().y));
+            cx.simulate_input("#00ff00");
+            settle(cx);
+            assert_eq!(stored(ID, "textBadgeTextColor"), json!("#00ff00"));
+            cx.simulate_keystrokes("ctrl-a backspace");
+            settle(cx);
+            assert_eq!(stored(ID, "textBadgeTextColor"), json!(""));
+
             let label = bounds(root, cx, "channel-badges-textBadgeLabel").center();
             click(cx, label);
             cx.simulate_keystrokes("ctrl-a");
