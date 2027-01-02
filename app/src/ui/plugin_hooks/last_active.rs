@@ -94,9 +94,11 @@ impl Root {
             return;
         };
         let guild_id = self.guild_of_channel(channel_id);
+        // Without it the answer for an age-restricted channel is empty.
+        let restricted = if self.stores.account.nsfw_allowed { "&include_nsfw=true" } else { "" };
         let route = match guild_id {
             Some(guild) => format!(
-                "/guilds/{guild}/messages/search?author_id={user_id}&channel_id={channel_id}&sort_by=timestamp&sort_order=desc&offset=0"
+                "/guilds/{guild}/messages/search?author_id={user_id}&channel_id={channel_id}&sort_by=timestamp&sort_order=desc&offset=0{restricted}"
             ),
             None => format!(
                 "/channels/{channel_id}/messages/search?author_id={user_id}&sort_by=timestamp&sort_order=desc&offset=0"
