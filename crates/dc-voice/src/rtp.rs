@@ -840,9 +840,9 @@ pub(crate) fn keepalive(sequence: u32) -> [u8; 8] {
     packet
 }
 
-/// The server's echo of a [`keepalive`]: it hands the eight bytes back unchanged.
+/// The server's answer to a [`keepalive`]: a mark of its own, then the sequence as it was sent.
 pub(crate) fn is_keepalive(packet: &[u8]) -> bool {
-    packet.len() == 8 && packet[..4] == [0x13, 0x37, 0xca, 0xfe]
+    packet.len() == 8 && packet[..4] == [0x13, 0x37, 0xf0, 0x0d]
 }
 
 /// Voice servers advertise public addresses; anything else would point media at the LAN.
@@ -935,8 +935,11 @@ mod tests {
     #[test]
     fn keepalive_counter_is_little_endian() {
         assert_eq!(keepalive(0x0102_0304), [0x13, 0x37, 0xca, 0xfe, 4, 3, 2, 1]);
-        assert!(is_keepalive(&keepalive(7)));
-        assert!(!is_keepalive(&keepalive(7)[..7]));
+        // As a voice server answered the sequence 7.
+        let answer = [0x13, 0x37, 0xf0, 0x0d, 7, 0, 0, 0];
+        assert!(is_keepalive(&answer));
+        assert_eq!(answer[4..], keepalive(7)[4..]);
+        assert!(!is_keepalive(&answer[..7]));
         assert!(!is_keepalive(&[0x80, 0xc8, 0, 1, 0, 0, 0, 0]));
     }
 

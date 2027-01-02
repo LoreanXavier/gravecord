@@ -1,4 +1,4 @@
-//! The ping of a call, taken where the sound goes: the media server hands every UDP keepalive back. The signaling
+//! The ping of a call, taken where the sound goes: the media server answers every UDP keepalive. The signaling
 //! socket ends at another machine, which can be much further away than the media server, so its heartbeat only counts
 //! while no keepalive comes back.
 use crate::rtp;
@@ -62,14 +62,20 @@ mod tests {
     fn the_echo_of_the_last_keepalive_is_the_ping() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
+        let answer = |mut packet: [u8; 8]| {
+            packet[2..4].copy_from_slice(&[0xf0, 0x0d]);
+            packet
+        };
         let mut ping = UdpPing::default();
         assert!(!ping.answers(at(0)), "the heartbeat counts until an echo came");
-        let first = ping.keepalive(at(0));
+        let sent = ping.keepalive(at(0));
+        assert_eq!(ping.echo(&sent, at(1)), None, "the keepalive itself is no answer");
+        let first = answer(sent);
         assert_eq!(ping.echo(&first, at(42)).map(f64::round), Some(42.));
         assert_eq!(ping.echo(&first, at(43)), None, "a second copy");
         assert!(ping.answers(at(5_000)));
-        let second = ping.keepalive(at(5_000));
-        let third = ping.keepalive(at(10_000));
+        let second = answer(ping.keepalive(at(5_000)));
+        let third = answer(ping.keepalive(at(10_000)));
         assert_eq!(ping.echo(&second, at(10_010)), None, "a late one");
         assert_eq!(ping.echo(&third[..7], at(10_020)), None);
         assert_eq!(ping.echo(&third, at(10_045)).map(f64::round), Some(45.));
