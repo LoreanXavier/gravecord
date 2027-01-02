@@ -262,10 +262,15 @@ impl Root {
             fetched.add(1, crate::mem_size::json_len(body));
         }
         rows.push(row("http.fetched_json", fetched, Accuracy::Estimate));
-        // Not in the pinned client: MessageLoggerEnhanced's log and the messages it has seen
-        // (`plugin_hooks/message_logger_enhanced.rs`).
+        // Not in the pinned client: the deleted and edited messages MessageLogger keeps, MessageLoggerEnhanced's log and
+        // the messages it has seen (`plugin_hooks/message_logger.rs`, `plugin_hooks/message_logger_enhanced.rs`).
+        let kept = super::plugin_hooks::message_logger_size();
         let [log, seen] = super::plugin_hooks::message_logger_enhanced::message_logger_enhanced_size();
-        for (name, (items, bytes)) in [("plugins.message_log", log), ("plugins.messages_seen", seen)] {
+        for (name, (items, bytes)) in [
+            ("plugins.messages_kept", kept),
+            ("plugins.message_log", log),
+            ("plugins.messages_seen", seen),
+        ] {
             rows.push(row(name, Size { items, bytes }, Accuracy::Estimate));
         }
         // Not in the pinned client: the people IRememberYou saved, and MusicControls' lyrics.

@@ -112,12 +112,10 @@ pub(crate) fn shrink_vec_if_sparse<T>(vec: &mut Vec<T>) {
 /// `EPHEMERAL` message flag (`1 << 6`).
 pub const MESSAGE_FLAG_EPHEMERAL: u64 = 1 << 6;
 
-/// Whether `message` can be reloaded verbatim from the server (not unsent/failed, not ephemeral, and not kept by
-/// `MessageLogger`).
-pub fn is_server_recoverable_message(message: &Message, logged: &HashSet<Id>) -> bool {
-    message.state == MessageState::Sent
-        && message.flags & MESSAGE_FLAG_EPHEMERAL == 0
-        && !logged.contains(&message.id)
+/// Whether `message` can be reloaded verbatim from the server (not unsent/failed and not ephemeral). What MessageLogger
+/// keeps does not count: the plugin holds it itself and puts it back into a loaded page.
+pub fn is_server_recoverable_message(message: &Message) -> bool {
+    message.state == MessageState::Sent && message.flags & MESSAGE_FLAG_EPHEMERAL == 0
 }
 
 /// Retention caps for [`Stores::enforce_budget`] and the UI's LRU profile cache.
@@ -129,7 +127,7 @@ pub struct StoreBudget {
     pub max_users: usize,
     pub max_profiles: usize,
     /// Non-protected server messages kept when partially trimming a closed channel that also holds
-    /// unsent, failed, ephemeral, or message-logger entries.
+    /// unsent, failed, or ephemeral entries.
     pub partial_keep_messages: usize,
     /// Threshold above which a closed server-recoverable channel is trimmed.
     pub closed_message_limit: usize,
@@ -167,7 +165,6 @@ pub struct StorePins {
     pub open_channels: HashSet<Id>,
     pub active_guilds: HashSet<Id>,
     pub protected_users: HashSet<Id>,
-    pub logged_messages: HashSet<Id>,
 }
 
 /// Counts of entries reclaimed by [`Stores::enforce_budget`].
@@ -6144,7 +6141,7 @@ impl Stores {
 
     /// Enforces [`StoreBudget`] retention caps across messages/windows, guild members, presences, and users without
     /// discarding currently visible channels, active guild member lists, retained message authors/mentions, voice/call
-    /// participants, relationships, DM recipients, or unsent/ephemeral/message-logger entries.
+    /// participants, relationships, DM recipients, or unsent/ephemeral entries.
     pub fn enforce_budget(&mut self, budget: &StoreBudget, pins: &StorePins) -> StoreTrimReport {
         // What the messages of each channel name is read again only where they changed.
         let mut report = StoreTrimReport {
@@ -6159,8 +6156,7 @@ impl Stores {
                 .messages
                 .iter()
                 .filter(|(channel, _)| {
-                    !pins.open_channels.contains(*channel)
-                        && self.messages.recoverable(**channel, &pins.logged_messages)
+                    !pins.open_channels.contains(*channel) && self.messages.recoverable(**channel)
                 })
                 .map(|(&channel, list)| {
                     let seq = self.channel_access.get(&channel).copied().unwrap_or(0);
@@ -6191,7 +6187,7 @@ impl Stores {
             let has_cached = self.windows.get(&channel).is_some_and(|window| {
                 !window.before_cache().is_empty() || !window.after_cache().is_empty()
             });
-            if self.messages.recoverable(channel, &pins.logged_messages) {
+            if self.messages.recoverable(channel) {
                 if list.len() > budget.closed_message_limit {
                     trimmed.push((channel, budget.closed_message_keep));
                 } else if has_cached {
@@ -6201,7 +6197,7 @@ impl Stores {
                 || (list.len() > budget.partial_keep_messages
                     && list
                         .iter()
-                        .filter(|msg| is_server_recoverable_message(msg, &pins.logged_messages))
+                        .filter(|msg| is_server_recoverable_message(msg))
                         .count()
                         > budget.partial_keep_messages)
             {
@@ -6209,14 +6205,14 @@ impl Stores {
             }
         }
         for (channel, keep) in trimmed {
-            let recoverable = self.messages.recoverable(channel, &pins.logged_messages);
+            let recoverable = self.messages.recoverable(channel);
             if let Some(list) = self.messages.get_mut(&channel) {
                 report.messages_discarded += self
                     .windows
                     .entry(channel)
                     .or_default()
                     .discard_history_to(list, keep, |msg| {
-                        !recoverable && !is_server_recoverable_message(msg, &pins.logged_messages)
+                        !recoverable && !is_server_recoverable_message(msg)
                     });
             }
         }
@@ -9738,7 +9734,7 @@ mod tests {
     }
 
     #[test]
-    fn enforce_budget_evicts_lru_channels_partially_trims_logged_channels_and_protects_visible_data()
+    fn enforce_budget_evicts_lru_channels_partially_trims_ephemeral_ones_and_protects_visible_data()
      {
         let mut stores = Stores {
             current_user: Some(User {
@@ -9790,7 +9786,7 @@ mod tests {
         stores.windows.insert(10, open_win);
         stores.touch_channel(10);
 
-        // Closed channel 11 holds 250 messages including one MessageLogger entry (id 3) and one ephemeral (id 4).
+        // Closed channel 11 holds 250 messages including one ephemeral (id 4).
         let mut logged_msgs: Vec<Message> = (1..=250).map(|i| make_msg(11, i, 501)).collect();
         logged_msgs[3].flags = MESSAGE_FLAG_EPHEMERAL;
         let mut logged_win = message_window::ChannelWindow::default();
@@ -9894,9 +9890,8 @@ mod tests {
             open_channels: HashSet::from([10]),
             active_guilds: HashSet::from([100]),
             protected_users: HashSet::from([9002]),
-            logged_messages: HashSet::from([51]), // id 51 is inside ch 11's remaining `array` (51..=250)
         };
-        // Mark id 52 ephemeral inside ch 11 as well.
+        // Mark id 52 ephemeral inside ch 11's remaining `array` (51..=250) as well.
         if let Some(m) = stores
             .messages
             .get_mut(&11)
@@ -9911,11 +9906,10 @@ mod tests {
         // Open channel 10 and its `before` cache are untouched.
         assert_eq!(stores.messages[&10].len(), 150);
         assert_eq!(stores.windows[&10].before_cache().len(), 50);
-        // Logged/ephemeral channel 11 survived, discarded `before`, set `has_more_before`, kept ids 51 & 52 + newest 50.
+        // Ephemeral channel 11 survived, discarded `before`, set `has_more_before`, kept id 52 + newest 50.
         assert!(stores.windows[&11].before_cache().is_empty());
         assert!(stores.windows[&11].has_more_before);
-        assert_eq!(stores.messages[&11].len(), 52);
-        assert!(stores.messages[&11].iter().any(|m| m.id == 51));
+        assert_eq!(stores.messages[&11].len(), 51);
         assert!(stores.messages[&11].iter().any(|m| m.id == 52));
         assert_eq!(stores.messages[&11].last().map(|m| m.id), Some(250));
         // Most recent closed channel 34 stayed and dropped its 60-message `before` cache.
