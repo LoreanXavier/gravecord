@@ -682,7 +682,7 @@ impl Root {
                 },
                 cx,
             ),
-            Target::Banner | Target::Theme(_) | Target::Style(_) => {}
+            Target::Banner | Target::Theme(_) | Target::Style(_) | Target::Plugin(_) => {}
         }
     }
 
@@ -697,7 +697,7 @@ impl Root {
         let key: SharedString = match picking.target {
             Target::RoleCustom => "server-role-colour-custom".into(),
             Target::RoleStop(index) => format!("server-role-colour-stop-{index}").into(),
-            Target::Banner | Target::Theme(_) | Target::Style(_) => return None,
+            Target::Banner | Target::Theme(_) | Target::Style(_) | Target::Plugin(_) => return None,
         };
         let anchor = self.tip_anchors.borrow().get(&key).copied()?;
         // GAP: the popout's 8px offset and its clamp to the window are not measured (no capture of it open).

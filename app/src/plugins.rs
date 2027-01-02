@@ -17,6 +17,7 @@ pub(crate) mod better_backreading;
 pub(crate) mod better_forwards;
 pub(crate) mod clear_urls;
 pub(crate) mod clip_upload;
+pub(crate) mod colours;
 pub(crate) mod cursor_buddy;
 pub(crate) mod custom_rpc;
 pub(crate) mod dearrow;

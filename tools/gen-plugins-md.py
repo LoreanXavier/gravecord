@@ -466,7 +466,7 @@ PORTED = {
     'VolumeBooster': 'User Volume (context menu, call tile menu, call tray) and Stream Volume sliders to their top x '
                      '`multiplier`; the voice engine takes the higher gain. The app syncs no volumes to the account, '
                      'so the original\'s 200% cap on the sync has nothing to cap.',
-    'ChannelBadges': 'plugins/channel_badges.rs + plugin_hooks/channel_badges.rs + ui.rs + threads.rs: draws colored channel-type badges in sidebar channel rows and thread rows (including NSFW, locked, and rules badges) with configurable per-type colors and visibility switches.',
+    'ChannelBadges': 'plugins/channel_badges.rs + plugin_hooks/channel_badges.rs + ui.rs + threads.rs: draws colored channel-type badges in sidebar channel rows and thread rows (including NSFW, locked, and rules badges) with a visibility switch, a label, a color and a text color for each, which the card shows in one row per badge with the badge itself.',
     'FriendTags': 'plugins/friend_tags.rs + plugin_hooks/friend_tags.rs + context_menu.rs + quickswitcher.rs: stores user-defined friend tag groups in `tagConfiguration` with user context menu toggles and `&tag` filtering in Quick Switcher.',
     'FriendshipRanks': 'plugins/friendship_ranks.rs + plugin_hooks/friendship_ranks.rs + badge_modal.rs + message_header.rs + ui.rs: computes seven friendship milestone tiers from relationship `since` dates, adds clickable profile badges opening the rank modal, and optionally displays rank icons beside chat headers (`showFriendsInChat`).',
     'HomeTyping': 'plugin_hooks/home_typing.rs + home.rs: switches the server rail Home button icon to animated typing dots when anyone is typing in DMs.',
@@ -811,7 +811,7 @@ TESTS = {
     'ShowMeYourName': '`template_fallbacks_and_deduplication_match_upstream`, `role_color_brightness_adjusts_cleanly`, hooks `off_state_disables_all_places_and_formatting`',
     'StatusPresets': '`imports_equicord_map_and_deduplicates_kept_presets`, hooks `off_state_disables_status_presets`',
     'VCPanelSettings': '`off_state_and_defaults_follow_vc_panel_settings`',
-    'ChannelBadges': '`plugins::channel_badges::tests` (2), `plugin_hooks::channel_badges::tests` (1)',
+    'ChannelBadges': '`plugins::channel_badges::tests` (3), `plugin_hooks::channel_badges::tests` (2), `a_badge_has_its_colours_and_its_label_on_one_row`',
     'FriendTags': '`plugins::friend_tags::tests` (1), `plugin_hooks::friend_tags::tests` (1)',
     'FriendshipRanks': '`plugins::friendship_ranks::tests` (2), `plugin_hooks::friendship_ranks::tests` (1)',
     'HomeTyping': '`plugin_hooks::home_typing::tests` (1)',
@@ -1168,6 +1168,15 @@ SKIPPED_SETTINGS = {
 
 # Settings of ported plugins that the original does not have.
 OWN_SETTINGS = {
+    'ChannelBadges': {
+        f'{name}BadgeTextColor': f"gravecord's own: the text color of the {words} badge; empty, as it starts: white or dark."
+        for name, words in {
+            'announcement': 'News', 'announcementThread': 'News Thread', 'category': 'Category',
+            'directory': 'Directory', 'forum': 'Forum', 'locked': 'Locked', 'media': 'Media', 'nsfw': 'NSFW',
+            'privateThread': 'Private Thread', 'publicThread': 'Thread', 'rules': 'Rules', 'stage': 'Stage',
+            'text': 'Text', 'unknown': 'Unknown', 'voice': 'Voice',
+        }.items()
+    },
     'Declutter': {
         'usernameWithStatus': "gravecord's own: the username and the status together in the account panel, off by default.",
     },

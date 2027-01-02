@@ -13,6 +13,8 @@ pub(crate) struct BadgeSpec {
     pub enabled: bool,
     pub label: String,
     pub color: String,
+    /// The colour of the text; empty: white or dark, whichever reads better on the badge.
+    pub text_color: String,
     pub default_label: &'static str,
 }
 
@@ -22,6 +24,21 @@ pub(crate) struct ResolvedBadge {
     pub label: String,
     pub tooltip: String,
     pub rgb: Option<[u8; 3]>,
+    pub text_rgb: Option<[u8; 3]>,
+}
+
+/// The dark text of a light badge.
+const DARK_TEXT: [u8; 3] = [0x11, 0x12, 0x14];
+
+impl ResolvedBadge {
+    /// The text's colour: the one chosen for it, else dark on a light badge colour. `None`: the client's white.
+    pub(crate) fn text_color(&self) -> Option<[u8; 3]> {
+        self.text_rgb.or_else(|| {
+            let [r, g, b] = self.rgb?;
+            let lum = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+            (lum > 165.0).then_some(DARK_TEXT)
+        })
+    }
 }
 
 /// Parses `#RGB`, `#RRGGBB`, `RGB`, or `RRGGBB` hex colors.
@@ -31,6 +48,9 @@ pub(crate) fn parse_hex_color(raw: &str) -> Option<[u8; 3]> {
         .strip_prefix("0x")
         .or_else(|| hex.strip_prefix("0X"))
         .unwrap_or(hex);
+    if !hex.is_ascii() {
+        return None;
+    }
     match hex.len() {
         3 => {
             let mut bytes = hex.bytes();
@@ -54,6 +74,24 @@ pub(crate) fn parse_hex_color(raw: &str) -> Option<[u8; 3]> {
     }
 }
 
+impl BadgeSpec {
+    /// The badge as the sidebar draws it; an empty label stands for the type's own name.
+    pub(crate) fn resolve(&self, id: u64, tooltip: String) -> ResolvedBadge {
+        let label = if self.label.trim().is_empty() {
+            self.default_label.to_owned()
+        } else {
+            self.label.clone()
+        };
+        ResolvedBadge {
+            id,
+            label,
+            tooltip,
+            rgb: parse_hex_color(&self.color),
+            text_rgb: parse_hex_color(&self.text_color),
+        }
+    }
+}
+
 /// Computes the channel badges to render according to `oneBadgePerChannel`, condition flags, and per-type specs.
 /// Every badge follows its own switch: in the original, a type whose switch is off loses the other badges too.
 pub(crate) fn resolve_badges(
@@ -74,19 +112,6 @@ pub(crate) fn resolve_badges(
     let Some(type_spec) = find_spec(channel_type) else {
         return Vec::new();
     };
-    let make_badge = |spec: &BadgeSpec, id: u64, tooltip: String| -> ResolvedBadge {
-        let label = if spec.label.trim().is_empty() {
-            spec.default_label.to_owned()
-        } else {
-            spec.label.clone()
-        };
-        ResolvedBadge {
-            id,
-            label,
-            tooltip,
-            rgb: parse_hex_color(&spec.color),
-        }
-    };
 
     let conditions = [
         (LOCKED_BADGE_ID, is_locked, dc_intl::tr("This channel is locked.")),
@@ -103,11 +128,11 @@ pub(crate) fn resolve_badges(
         .filter(|(_, active, _)| *active)
         .filter_map(|(id, _, tooltip)| {
             let spec = find_spec(id).filter(|spec| spec.enabled)?;
-            Some(make_badge(spec, id, tooltip.to_owned()))
+            Some(spec.resolve(id, tooltip.to_owned()))
         })
         .collect();
     if type_spec.enabled {
-        let mut badge = make_badge(type_spec, channel_type, String::new());
+        let mut badge = type_spec.resolve(channel_type, String::new());
         badge.tooltip.clone_from(&badge.label);
         out.push(badge);
     }
@@ -128,6 +153,7 @@ mod tests {
                 enabled: true,
                 label: "Text".into(),
                 color: String::new(),
+                text_color: String::new(),
                 default_label: "Text",
             },
             BadgeSpec {
@@ -135,6 +161,7 @@ mod tests {
                 enabled: true,
                 label: "Locked".into(),
                 color: "#ed4245".into(),
+                text_color: String::new(),
                 default_label: "Locked",
             },
             BadgeSpec {
@@ -142,6 +169,7 @@ mod tests {
                 enabled: true,
                 label: "NSFW".into(),
                 color: "#f0b232".into(),
+                text_color: String::new(),
                 default_label: "NSFW",
             },
             BadgeSpec {
@@ -149,6 +177,7 @@ mod tests {
                 enabled: true,
                 label: "Rules".into(),
                 color: String::new(),
+                text_color: String::new(),
                 default_label: "Rules",
             },
             BadgeSpec {
@@ -156,6 +185,7 @@ mod tests {
                 enabled: true,
                 label: "Unknown".into(),
                 color: String::new(),
+                text_color: String::new(),
                 default_label: "Unknown",
             },
         ]
@@ -166,6 +196,30 @@ mod tests {
         assert_eq!(parse_hex_color("#fff"), Some([255, 255, 255]));
         assert_eq!(parse_hex_color("#5865f2"), Some([88, 101, 242]));
         assert_eq!(parse_hex_color("invalid"), None);
+        // Six and eight bytes long, but no characters to cut at the second byte.
+        assert_eq!(parse_hex_color("€€"), None);
+        assert_eq!(parse_hex_color("#aéé1"), None);
+    }
+
+    #[test]
+    fn a_text_colour_replaces_the_white_or_dark_text() {
+        let badge = |color: &str, text_color: &str| {
+            let mut spec = sample_specs().remove(0);
+            spec.color = color.into();
+            spec.text_color = text_color.into();
+            spec.resolve(0, String::new()).text_color()
+        };
+        // None chosen, or nothing that is a colour: white, and dark on a light badge.
+        for none in ["", "  ", "red"] {
+            assert_eq!(badge("", none), None);
+            assert_eq!(badge("#5865f2", none), None);
+            assert_eq!(badge("#f0b232", none), Some(DARK_TEXT));
+            assert_eq!(badge("#ffffff", none), Some(DARK_TEXT));
+        }
+        for color in ["", "#5865f2", "#ffffff"] {
+            assert_eq!(badge(color, "#ff8800"), Some([255, 136, 0]));
+            assert_eq!(badge(color, "f80"), Some([255, 136, 0]));
+        }
     }
 
     #[test]
