@@ -200,10 +200,15 @@ impl Root {
             "clips.audio_packets",
             Size {
                 items: application + voice,
-                bytes: 0,
+                bytes: dc_clips::recorder().held_audio_bytes(),
             },
-            Accuracy::Count,
+            Accuracy::Exact,
         ));
+        // On the graphics card, for clips and for streams.
+        let (items, bytes) = dc_media::held::textures();
+        rows.push(detail_row("capture.textures", Size { items, bytes }, Accuracy::Exact));
+        let encoders = Size { items: dc_media::held::encoders(), bytes: 0 };
+        rows.push(detail_row("capture.encoders", encoders, Accuracy::Count));
         rows.push(row(
             "animated.gif_tiles",
             Size {

@@ -10,6 +10,7 @@ use super::duplication::{self, Acquired, Duplicator, Method, Pointer};
 use super::exclusive;
 use super::gdi;
 use super::worker::{ClosePolicy, SourceState, classify_source_state};
+use crate::held::{Held, TEXTURES};
 use crate::picture::pack_plane;
 use crate::{Error, Layout, Picture, Result};
 use std::collections::VecDeque;
@@ -903,6 +904,7 @@ struct EncodeLocalSlot {
     texture: ID3D11Texture2D,
     idle_refcount: u32,
     done_value: u64,
+    _held: Held,
 }
 
 /// Dedicated hardware encode `ID3D11Device` paired with the WGC capture device on the same adapter LUID via dual
@@ -1088,6 +1090,7 @@ impl EncodeBridge {
                     texture,
                     idle_refcount,
                     done_value: 0,
+                    _held: Held::nv12(width, height),
                 });
             }
             return Some(self.local_pool.len() - 1);
@@ -1356,6 +1359,7 @@ struct Nv12Slot {
     release_pending: AtomicBool,
     /// Optional non-blocking `D3D11_QUERY_EVENT` fallback when `ID3D11Fence` is unavailable.
     done_query: Mutex<Option<ID3D11Query>>,
+    _held: Held,
 }
 
 // SAFETY: `ID3D11Texture2D` and its views belong to multithread-protected D3D11 devices; writes only occur when
@@ -1497,12 +1501,28 @@ struct Reader {
     /// A shared window, cropped to its client area; `None` for a display.
     window: Option<HWND>,
     last_size: SizeInt32,
+    /// The pictures captured into, all of `last_size`: the frame pool, or the one a display is composed in.
+    _pictures: Held,
     pool_format: DirectXPixelFormat,
     sdr_white_scrgb: f32,
     tonemapper: Option<HdrTonemapper>,
     gpu_pipeline: Option<GpuNv12Pipeline>,
     buffers: Arc<BufferPool>,
     stopped: bool,
+}
+
+fn pictures_held(size: SizeInt32, format: DirectXPixelFormat, count: usize) -> Held {
+    let pixel = if format == DirectXPixelFormat::R16G16B16A16Float { 8 } else { 4 };
+    let pixels = size.Width.max(0) as usize * size.Height.max(0) as usize;
+    Held::new(&TEXTURES, count, count * pixels * pixel)
+}
+
+impl Reader {
+    /// The pictures captured into, `count` of them, are of `size` now.
+    fn sized(&mut self, size: SizeInt32, count: usize) {
+        self.last_size = size;
+        self._pictures = pictures_held(size, self.pool_format, count);
+    }
 }
 
 const TONEMAP_HLSL: &[u8] = b"
@@ -2361,6 +2381,7 @@ impl GpuNv12Pipeline {
                     release_value: AtomicU64::new(0),
                     release_pending: AtomicBool::new(false),
                     done_query: Mutex::new(None),
+                    _held: Held::nv12(self.out_width, self.out_height),
                 }));
             }
         }
@@ -2398,6 +2419,7 @@ impl GpuNv12Pipeline {
                 release_value: AtomicU64::new(0),
                 release_pending: AtomicBool::new(false),
                 done_query: Mutex::new(None),
+                _held: Held::nv12(self.out_width, self.out_height),
             }))
         }
     }
@@ -5008,6 +5030,7 @@ impl Capture {
                     SourceId::Display(_) => None,
                 },
                 last_size: size,
+                _pictures: pictures_held(size, pool_format, POOL_BUFFERS as usize),
                 pool_format,
                 sdr_white_scrgb,
                 tonemapper,
@@ -5795,7 +5818,7 @@ impl Capture {
                     .Recreate(&reader.d3d, reader.pool_format, POOL_BUFFERS, size)
                     .is_ok()
                 {
-                    reader.last_size = size;
+                    reader.sized(size, POOL_BUFFERS as usize);
                     true
                 } else {
                     self.window_handle().is_none() && self.is_source_alive()
@@ -6298,7 +6321,7 @@ fn read_frame(
                 drop(surface);
                 frame.close_now();
                 if resized {
-                    reader.last_size = content;
+                    reader.sized(content, POOL_BUFFERS as usize);
                     reader.close_queue.flush_sync(CLOSE_FLUSH_TIMEOUT);
                     if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
                         pipeline.clear_input_views();
@@ -6361,9 +6384,9 @@ fn read_frame(
                         drop(surface);
                         reader.close_queue.enqueue(frame, close_wait);
                         if resized {
-                            reader.last_size = content;
                             reader.close_queue.flush_sync(CLOSE_FLUSH_TIMEOUT);
                             pipeline.clear_input_views();
+                            reader.sized(content, POOL_BUFFERS as usize);
                             pool.Recreate(&reader.d3d, reader.pool_format, POOL_BUFFERS, content)?;
                         }
                         return Ok(gpu_frame.map(|gpu| Frame {
@@ -6459,7 +6482,7 @@ fn read_frame(
         frame.close_now();
         if resized {
             // The source was resized: later frames come at the new size.
-            reader.last_size = content;
+            reader.sized(content, POOL_BUFFERS as usize);
             reader.close_queue.flush_sync(CLOSE_FLUSH_TIMEOUT);
             if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
                 pipeline.clear_input_views();
@@ -6498,6 +6521,7 @@ fn duplication_reader(
             close_queue: WgcCloseQueue::start(POOL_BUFFERS as usize),
             window: None,
             last_size: SizeInt32::default(),
+            _pictures: Held::new(&TEXTURES, 0, 0),
             pool_format: DirectXPixelFormat::B8G8R8A8UIntNormalized,
             sdr_white_scrgb: 1.0,
             tonemapper: None,
@@ -6835,10 +6859,8 @@ unsafe fn fit_composed(
     *composed = None;
     let texture = duplication::composed_texture(&reader.device, width, height)?;
     *composed = Some(texture.clone());
-    reader.last_size = SizeInt32 {
-        Width: width as i32,
-        Height: height as i32,
-    };
+    let size = SizeInt32 { Width: width as i32, Height: height as i32 };
+    reader.sized(size, 1);
     Ok(texture)
 }
 
