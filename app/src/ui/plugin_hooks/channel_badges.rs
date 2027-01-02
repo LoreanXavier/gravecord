@@ -188,6 +188,8 @@ fn channel_type_number(channel: &Channel) -> u64 {
 /// A badge as the sidebar draws it.
 fn chip(badge: &ResolvedBadge) -> Div {
     let packed = |[r, g, b]: [u8; 3]| rgba(u32::from_be_bytes([r, g, b, 0xff]));
+    // The fill of a badge without a colour is light in a light theme, where white could not be read.
+    let plain = if badge.rgb.is_some() { "--white" } else { "--text-strong" };
     div()
         .px(px(4.))
         .h(px(15.))
@@ -199,7 +201,7 @@ fn chip(badge: &ResolvedBadge) -> Div {
         .text_size(px(10.))
         .line_height(px(12.))
         .font_weight(FontWeight(600.))
-        .text_color(badge.text_color().map_or_else(|| color("--white"), packed))
+        .text_color(badge.text_color().map_or_else(|| color(plain), packed))
         .bg(badge.rgb.map_or_else(|| color("--background-mod-strong"), packed))
         .child(badge.label.clone())
 }
