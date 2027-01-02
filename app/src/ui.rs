@@ -1701,10 +1701,11 @@ pub(super) fn theme_panel(
     layout: dc_themes::ThemeLayout,
     content: impl IntoElement,
 ) -> gpui::Div {
+    let radius = theme_panel_radius_for(id, layout);
     div()
         .relative()
-        .rounded(px(layout.radius))
-        .bg(theme_panel_fill(layout))
+        .rounded(px(radius))
+        .bg(theme_panel_fill_for(id, layout))
         .child(content)
         .children(theme_panel_border(id, layout))
 }
@@ -1777,6 +1778,31 @@ pub(crate) fn theme_panel_fill(layout: dc_themes::ThemeLayout) -> Rgba {
         .unwrap_or_else(|| color("--background-base-lower"))
 }
 
+/// Per-panel fill for a floating panel. Uses a panel-specific frame background when the theme
+/// sets one (e.g. transparent guild rail, or a distinct account-panel surface), otherwise falls
+/// back to the shared floating layout fill.
+fn theme_panel_fill_for(id: &'static str, layout: dc_themes::ThemeLayout) -> Rgba {
+    let frame = theme_frame();
+    let specific = match panel_label_slot(id) {
+        Some(dc_themes::PanelLabelSlot::Guilds) => frame.guilds.background,
+        Some(dc_themes::PanelLabelSlot::SidebarList) => frame.sidebar_list.background,
+        Some(dc_themes::PanelLabelSlot::Panels) => frame.panels.background,
+        _ => None,
+    };
+    specific.map(rgba).unwrap_or_else(|| theme_panel_fill(layout))
+}
+
+fn theme_panel_radius_for(id: &'static str, layout: dc_themes::ThemeLayout) -> f32 {
+    let frame = theme_frame();
+    let specific = match panel_label_slot(id) {
+        Some(dc_themes::PanelLabelSlot::Guilds) => frame.guilds.radius,
+        Some(dc_themes::PanelLabelSlot::SidebarList) => frame.sidebar_list.radius,
+        Some(dc_themes::PanelLabelSlot::Panels) => frame.panels.radius,
+        _ => None,
+    };
+    specific.unwrap_or(layout.radius)
+}
+
 /// The border of a floating-panel theme's panel, laid over the panel's edge as its last child.
 fn theme_panel_border(id: &'static str, layout: dc_themes::ThemeLayout) -> Option<AnyElement> {
     let label =
@@ -1784,12 +1810,13 @@ fn theme_panel_border(id: &'static str, layout: dc_themes::ThemeLayout) -> Optio
     if layout.border_width <= 0. && label.is_none() {
         return None;
     }
+    let radius = theme_panel_radius_for(id, layout);
     let border_el = (layout.border_width > 0.).then(|| {
         let edge = div()
             .id(id)
             .absolute()
             .inset_0()
-            .rounded(px(layout.radius))
+            .rounded(px(radius))
             .border(px(layout.border_width))
             .border_color(
                 layout
@@ -21616,8 +21643,8 @@ impl Root {
                     }))
                     .when_some(detached, |input, layout| {
                         input
-                            .bg(theme_panel_fill(layout))
-                            .rounded(px(layout.radius))
+                            .bg(theme_panel_fill_for("panel-frame-input-frame", layout))
+                            .rounded(px(theme_panel_radius_for("panel-frame-input-frame", layout)))
                             .border_0()
                             .p(px(layout.border_width))
                     })
@@ -24735,8 +24762,8 @@ impl Render for Root {
                                                         .when_some(layout, |chat, layout| {
                                                             chat.relative()
                                                                 .group("panel-frame-messages")
-                                                                .rounded(px(layout.radius))
-                                                                .bg(theme_panel_fill(layout))
+                                                                .rounded(px(theme_panel_radius_for("panel-frame-messages", layout)))
+                                                                .bg(theme_panel_fill_for("panel-frame-messages", layout))
                                                         })
                                                         // An inset rounded chat card (`chatContent_*::before`).
                                                         .when_some(chat_card, |chat, card| {
