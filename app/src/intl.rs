@@ -146,7 +146,8 @@ pub fn font_fallbacks() -> gpui::FontFallbacks {
     }
 }
 
-/// The error of the last catalog load that failed (module 449275's `error`), cleared when a load starts or succeeds.
+/// The error of the last catalog load that failed (module 449275's `error`), cleared when a load succeeds or the locale
+/// changes.
 fn failed() -> &'static Mutex<Option<String>> {
     static FAILED: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     FAILED.get_or_init(Mutex::default)
@@ -162,6 +163,23 @@ fn set_load_error(error: Option<String>) {
     if let Ok(mut failed) = failed().lock() {
         *failed = error;
     }
+}
+
+/// Between two loads of a catalog that cannot be had.
+const AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The locale whose last load failed, and when.
+static LAST_FAILURE: Mutex<Option<Failure>> = Mutex::new(None);
+
+type Failure = (&'static str, std::time::Instant);
+
+fn last_failure() -> std::sync::MutexGuard<'static, Option<Failure>> {
+    LAST_FAILURE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether `code` failed to load so short before `now` that it is not tried again yet.
+fn failed_just_now(last: Option<Failure>, code: &str, now: std::time::Instant) -> bool {
+    last.is_some_and(|(failed, at)| failed == code && now.saturating_duration_since(at) < AGAIN)
 }
 
 type Load = std::thread::JoinHandle<Result<(), String>>;
@@ -212,9 +230,11 @@ pub fn apply(code: &'static str, cx: &mut App) {
     dc_http::set_locale(code);
     if dc_intl::set_locale(code) {
         tracing::info!(locale = code, "interface locale");
+        set_load_error(None);
+        *last_failure() = None;
         cx.refresh_windows();
     }
-    if dc_intl::is_loaded(code) {
+    if dc_intl::is_loaded(code) || failed_just_now(*last_failure(), code, std::time::Instant::now()) {
         return;
     }
     {
@@ -226,7 +246,6 @@ pub fn apply(code: &'static str, cx: &mut App) {
         }
         loading.push(code);
     }
-    set_load_error(None);
     let started = PRELOAD.lock().ok().and_then(|mut preload| preload.take());
     let (loaded, result) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
@@ -240,18 +259,27 @@ pub fn apply(code: &'static str, cx: &mut App) {
         let result = result
             .await
             .unwrap_or_else(|_| Err("the loader stopped".to_owned()));
+        let failed = result.is_err();
+        // The locale may have been changed while this one loaded.
+        let wanted = dc_intl::locale() == code;
         match result {
             Ok(()) => tracing::info!(locale = code, "interface catalog ready"),
-            // Module 638421's error page; the next change of locale tries again.
-            Err(error) => {
-                tracing::warn!(locale = code, %error, "interface catalog unavailable");
-                set_load_error(Some(error));
-            }
+            Err(ref error) => tracing::warn!(locale = code, %error, "interface catalog unavailable"),
+        }
+        if wanted {
+            // Module 638421's error page, until a later try or another locale.
+            *last_failure() = failed.then(|| (code, std::time::Instant::now()));
+            set_load_error(result.err());
         }
         if let Ok(mut loading) = loading().lock() {
             loading.retain(|known| *known != code);
         }
         cx.update(|cx| cx.refresh_windows());
+        if failed && wanted {
+            // The error page draws no frame by itself that would ask again.
+            cx.background_executor().timer(AGAIN).await;
+            cx.update(|cx| cx.refresh_windows());
+        }
     })
     .detach();
 }
@@ -284,15 +312,21 @@ fn load(code: &str) -> Result<(), String> {
 fn load_from(
     code: &str,
     cache_path: impl Fn(&str) -> Option<std::path::PathBuf>,
-    fetch_all: impl FnOnce(&[&'static str]) -> Result<Vec<Fetched>, String>,
+    mut fetch_all: impl FnMut(&[&'static str]) -> Result<Vec<Fetched>, String>,
 ) -> Result<(), String> {
-    dc_intl::install(
-        code,
-        &catalogs_from(code, cache_path, fetch_all)?
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-    )
+    let install = |catalogs: Vec<String>| {
+        dc_intl::install(code, &catalogs.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let Err(error) = install(catalogs_from(code, &cache_path, &mut fetch_all)?) else {
+        return Ok(());
+    };
+    // A file of the cache can be damaged, by a power cut for example: all of them are fetched anew, once.
+    let cached = dc_intl::chunk_files(code).filter_map(&cache_path);
+    if cached.filter(|path| std::fs::remove_file(path).is_ok()).count() == 0 {
+        return Err(error);
+    }
+    tracing::warn!(locale = code, %error, "interface catalog on disk cannot be read, fetching it again");
+    install(catalogs_from(code, &cache_path, &mut fetch_all)?)
 }
 
 /// The catalogs of `code` as [`load`] installs them, for the harness's `locale widest`.
@@ -781,6 +815,43 @@ mod tests {
         assert_eq!(asked, dc_intl::chunk_files("lt").collect::<Vec<_>>());
         assert!(dc_intl::is_loaded("lt"));
         assert_eq!(dc_intl::t_in("lt", key), Some("Nustatymai"));
+    }
+
+    /// A damaged file of the disk cache is replaced, and a server that sends a damaged one is asked only once more.
+    #[test]
+    fn a_damaged_cache_is_fetched_again_once() {
+        let folder = std::env::temp_dir().join(format!("gravecord-intl-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = |file: &str| Some(folder.join(file).with_extension("json"));
+        let key = dc_intl::keys_of("Settings").next().expect("Settings is a message");
+        let files: Vec<_> = dc_intl::chunk_files("hu").collect();
+        let good = format!("{{\"{key}\":[\"Beállítások\"]}}");
+        let damage = || files.iter().for_each(|file| std::fs::write(path(file).unwrap(), "\0\0\0").unwrap());
+
+        for (sent, result) in [("{\"cut", false), (&*good, true)] {
+            damage();
+            let mut asked = Vec::new();
+            let loaded = super::load_from("hu", path, |missing| {
+                asked.push(missing.len());
+                Ok(missing.iter().map(|file| (*file, Ok(sent.to_owned()))).collect())
+            });
+            assert_eq!((loaded.is_ok(), dc_intl::is_loaded("hu")), (result, result), "{loaded:?}");
+            assert_eq!(asked, [0, files.len()]);
+        }
+        assert_eq!(dc_intl::t_in("hu", key), Some("Beállítások"));
+        assert_eq!(std::fs::read_to_string(path(files[0]).unwrap()).unwrap(), good);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_locale_that_failed_waits_before_the_next_try() {
+        let now = std::time::Instant::now();
+        let last = Some(("cs", now));
+        assert!(super::failed_just_now(last, "cs", now));
+        assert!(super::failed_just_now(last, "cs", now + super::AGAIN / 2));
+        assert!(!super::failed_just_now(last, "cs", now + super::AGAIN));
+        assert!(!super::failed_just_now(last, "sv-SE", now));
+        assert!(!super::failed_just_now(None, "cs", now));
     }
 
     /// A fetch that fails leaves the locale uninstalled: its frames show en-US (`MessageLoader.get`'s fallback) and a
