@@ -13,6 +13,13 @@ pub(crate) struct UnreadTracker {
 const MOST: usize = 10_000;
 
 impl UnreadTracker {
+    /// The ids held, for the memory report: their number and about how many bytes (a set filled in order leaves about
+    /// half of its room free).
+    pub(crate) fn size(&self) -> (usize, usize) {
+        let ids = self.unread_ids.values().map(BTreeSet::len).sum::<usize>();
+        (ids, 2 * ids * size_of::<Id>())
+    }
+
     pub(crate) fn on_message_create(
         &mut self,
         channel: Id,
@@ -132,6 +139,7 @@ mod tests {
             tracker.on_message_create(10, message, 0, false);
         }
         assert_eq!(tracker.unread_ids[&10].len(), MOST);
+        assert_eq!(tracker.size(), (MOST, 16 * MOST));
         let count = tracker.count(10, 0, true, std::iter::empty());
         assert_eq!(format_unread_badge(count, false).as_deref(), Some("9K+"));
     }

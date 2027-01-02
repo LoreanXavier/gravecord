@@ -263,13 +263,15 @@ impl Root {
         }
         rows.push(row("http.fetched_json", fetched, Accuracy::Estimate));
         // Not in the pinned client: the deleted and edited messages MessageLogger keeps, MessageLoggerEnhanced's log and
-        // the messages it has seen (`plugin_hooks/message_logger.rs`, `plugin_hooks/message_logger_enhanced.rs`).
+        // the messages it has seen (`plugin_hooks/message_logger.rs`, `plugin_hooks/message_logger_enhanced.rs`), and the
+        // ids UnreadCountBadge counts, which it gathers while it is off too.
         let kept = super::plugin_hooks::message_logger_size();
         let [log, seen] = super::plugin_hooks::message_logger_enhanced::message_logger_enhanced_size();
         for (name, (items, bytes)) in [
             ("plugins.messages_kept", kept),
             ("plugins.message_log", log),
             ("plugins.messages_seen", seen),
+            ("plugins.unread_ids", super::plugin_hooks::unread_count_badge::unread_ids_size()),
         ] {
             rows.push(row(name, Size { items, bytes }, Accuracy::Estimate));
         }
