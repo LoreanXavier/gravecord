@@ -422,6 +422,15 @@ pub(super) struct ClipMicSituation {
     pub session_active: bool,
 }
 
+/// The toast for what the clip microphone has to tell, and whether it is good news.
+fn clip_mic_toast(notice: dc_voice::ClipMicNotice) -> (&'static str, bool) {
+    match notice {
+        dc_voice::ClipMicNotice::Unavailable(_) => (dc_intl::t("clips.mic-failed"), false),
+        dc_voice::ClipMicNotice::Lost => (dc_intl::t("clips.mic-lost"), false),
+        dc_voice::ClipMicNotice::Back => (dc_intl::t("clips.mic-back"), true),
+    }
+}
+
 /// Whether standalone no-stream clip capture should hold the user's microphone open.
 ///
 /// Opens only while Clips, "Record clips without streaming", and "Record my microphone" are all
@@ -579,7 +588,7 @@ impl Root {
     }
 
     /// Opens or closes the standalone clip microphone to match [`should_open_clip_mic`], syncs
-    /// mute state, and surfaces any once-per-outage open failure as a toast.
+    /// mute state, and says in a toast when it is gone and when it is back.
     pub(in crate::ui) fn clips_sync_mic(&mut self, cx: &mut Context<Self>) {
         let situation = self.clips_mic_situation();
         if !should_open_clip_mic(&situation) {
@@ -594,15 +603,11 @@ impl Root {
         if let Some(mic) = &self.clips.engine.mic {
             if mic.user_id() == user_id {
                 mic.set_muted(muted);
-                if let Some(error) = mic.take_failure() {
-                    self.clips
-                        .engine
-                        .note(format!("clip mic unavailable: {error}"));
+                if let Some(notice) = mic.take_notice() {
+                    self.clips.engine.note(format!("clip mic: {notice:?}"));
                     if !crate::storage::is_capture_run() {
-                        self.show_app_toast(
-                            dc_intl::t("clips.mic-failed"),
-                            cx,
-                        );
+                        let (text, good) = clip_mic_toast(notice);
+                        self.put_app_toast(text.to_owned(), good, cx);
                     }
                 }
                 return;
@@ -1590,6 +1595,15 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clip_microphone_that_is_back_gets_a_message_of_its_own() {
+        use dc_voice::ClipMicNotice::{Back, Lost, Unavailable};
+        let [failed, lost, back] = [Unavailable("no"), Lost, Back].map(clip_mic_toast);
+        assert!(!failed.1 && !lost.1 && back.1);
+        assert!(failed.0 != lost.0 && lost.0 != back.0);
+        assert!(lost.0.contains("until it is back"));
+    }
 
     fn clip(id: &str, candidate: bool) -> Clip {
         let mut meta = ClipMetadata::new_manual(id.into(), 1, "G".into(), vec![]);
