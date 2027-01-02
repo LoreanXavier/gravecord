@@ -221,6 +221,8 @@ clips.auto-about = Automatically save highlights when voice reactions or excitin
 clips.voice = Save clips with your voice
 clips.voice-about = Say "gravecord, clip that". It listens only while clips are running, and nothing leaves your PC.
 clips.voice-call = Say "gravecord, clip that". It listens only while clips are running, and nothing leaves your PC. Outside a call it needs "Record my microphone".
+clips.disk = Keep the clip buffer on disk
+clips.disk-about = Uses less memory while you play. Only matters for long clips (about 2 minutes and up at normal quality): their older video is written to the drive, up to about 7 GB an hour.
 clips.gallery = Open Clips Gallery
 clips.none = No clip saved
 clips.no-folder = Choose where clips are saved in Settings, Clips.
@@ -240,6 +242,7 @@ clips.mic-lost = Microphone disconnected. Clips have no voice from you until it 
 clips.mic-back = Microphone is back. Clips record your voice again
 clips.auto-no-folder = Auto Clip failed: choose a clips storage folder
 clips.saved = Clip saved
+clips.saved-shorter = Clip saved, but it is shorter: part of the recording could not be read from the drive
 clips.auto-failed = Unable to save auto clip
 
 # Menus: rows of ours in the menus of messages, people, servers and files.

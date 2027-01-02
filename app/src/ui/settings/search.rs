@@ -55,6 +55,7 @@ const CLIPS_TITLES: &[&str] = &[
     "Clipping Keybind",
     "Record clips without streaming",
     "Record my microphone",
+    "Keep the clip buffer on disk",
     "Auto Clipping",
     // "Save clips with your voice", by its phrase: "voice" keeps the pages the official search keeps.
     "Gravecord, clip that",

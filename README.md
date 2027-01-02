@@ -680,7 +680,8 @@ has a Windows installer and an Arch Linux package. [Linux](#linux) support is ex
 - **Video:** watching Go Live, sending Go Live, and camera, with hardware H.264 encode and decode through Media
   Foundation.
 - **Clips:** hardware H.264 High-profile VBR (BT.709) rolling buffer up to 1080p60 / 1440p60 with a built-in clip
-  editor and keybind, and an optional voice command ("gravecord, clip that") that is recognised on your PC.
+  editor and keybind, and an optional voice command ("gravecord, clip that") that is recognised on your PC. The older
+  video of a long buffer waits on the drive instead of in memory; a switch in Settings > Clips turns that off.
 - **Diagnostics:** the voice connection popout shows live ping and packet loss.
 
 ### Settings

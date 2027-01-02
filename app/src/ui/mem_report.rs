@@ -196,6 +196,20 @@ impl Root {
             },
             Accuracy::Exact,
         ));
+        // Not memory: how much of the buffer's video is in its file, and why not when it should be.
+        let disk = dc_clips::recorder().disk_use();
+        rows.push(detail_row("clips.disk_on", Size { items: usize::from(disk.on), bytes: 0 }, Accuracy::Count));
+        let video = Size { items: usize::from(disk.bytes != 0), bytes: disk.bytes };
+        rows.push(detail_row("clips.video_on_disk", video, Accuracy::Exact));
+        if let Some(trouble) = disk.trouble {
+            let name = match trouble {
+                dc_clips::Trouble::Full => "clips.in_memory.drive_full",
+                dc_clips::Trouble::NoFile => "clips.in_memory.no_file",
+                dc_clips::Trouble::Write => "clips.in_memory.write_failed",
+                dc_clips::Trouble::Read => "clips.in_memory.read_failed",
+            };
+            rows.push(detail_row(name, Size { items: 1, bytes: 0 }, Accuracy::Count));
+        }
         rows.push(row(
             "clips.audio_packets",
             Size {

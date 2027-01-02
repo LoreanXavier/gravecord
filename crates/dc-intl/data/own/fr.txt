@@ -220,6 +220,8 @@ clips.auto-about = Enregistre automatiquement les temps forts lors de réactions
 clips.voice = Enregistrer des clips à la voix
 clips.voice-about = Dis « gravecord, clip that ». L'écoute n'est active que pendant les clips, et rien ne quitte ton PC.
 clips.voice-call = Dis « gravecord, clip that ». L'écoute n'est active que pendant les clips, et rien ne quitte ton PC. Hors appel, « Enregistrer mon micro » est nécessaire.
+clips.disk = Garder le tampon des clips sur le disque
+clips.disk-about = Utilise moins de mémoire pendant que tu joues. Ne compte que pour les longs clips (à partir de 2 minutes environ en qualité normale) : leur vidéo la plus ancienne est écrite sur le disque, jusqu'à environ 7 Go par heure.
 clips.gallery = Ouvrir la galerie de clips
 clips.none = Aucun clip enregistré
 clips.no-folder = Choisis où enregistrer les clips dans Paramètres, Clips.
@@ -239,6 +241,7 @@ clips.mic-lost = Micro déconnecté. Les clips seront sans ta voix jusqu'à son 
 clips.mic-back = Le micro est de retour. Les clips enregistrent de nouveau ta voix
 clips.auto-no-folder = Échec du clip automatique : choisis un dossier pour les clips
 clips.saved = Clip enregistré
+clips.saved-shorter = Clip enregistré, mais plus court : une partie de l'enregistrement n'a pas pu être lue sur le disque
 clips.auto-failed = Impossible d'enregistrer le clip automatique
 
 # Menus: rows of ours in the menus of messages, people, servers and files.

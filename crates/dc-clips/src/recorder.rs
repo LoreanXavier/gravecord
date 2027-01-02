@@ -304,6 +304,8 @@ pub struct Recorder {
 /// Where the video of the buffer is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DiskUse {
+    /// The disk may be used. A recording that is short enough still stays in memory.
+    pub on: bool,
     /// Bytes of video in the buffer's file.
     pub bytes: usize,
     /// Why video stays in memory now although it is long enough for the disk.
@@ -484,6 +486,7 @@ impl Recorder {
     pub fn disk_use(&self) -> DiskUse {
         let inner = self.lock();
         DiskUse {
+            on: inner.spill.drive.is_some(),
             bytes: inner.video.file_bytes(),
             trouble: match inner.spill.state {
                 Spilling::Trouble(trouble, _) if inner.spill.long => Some(trouble),
@@ -1675,7 +1678,7 @@ mod disk_tests {
         let mut pair = Pair::new(Some(drive.clone()));
         pair.disk.configure(true, 1_000);
         pair.record(30);
-        assert_eq!(pair.disk.disk_use(), DiskUse::default());
+        assert_eq!(pair.disk.disk_use(), DiskUse { on: true, bytes: 0, trouble: None });
         assert_eq!(drive.files.load(Ordering::SeqCst), 0);
         // Over the limit once, it stays on the disk until the length changes, also when it takes less again.
         pair.disk.configure(true, LENGTH_MS);
@@ -1715,7 +1718,7 @@ mod disk_tests {
         }
         assert!(began.elapsed() < Duration::from_secs(5));
         pair.same_clip();
-        assert_eq!(pair.disk.disk_use(), DiskUse::default());
+        assert_eq!(pair.disk.disk_use(), DiskUse { on: true, bytes: 0, trouble: None });
         assert_eq!(pair.in_memory(), pair.memory.held().0);
         drive.faults.stuck.store(false, Ordering::SeqCst);
         // The blocks that waited are for pictures the ring dropped; the next ones are used.
@@ -1737,7 +1740,7 @@ mod disk_tests {
         drive.faults.fails_from.store(7, Ordering::SeqCst);
         pair.record(30);
         pair.same_clip();
-        assert_eq!(pair.disk.disk_use(), DiskUse { bytes: 0, trouble: Some(Trouble::Write) });
+        assert_eq!(pair.disk.disk_use(), DiskUse { on: true, bytes: 0, trouble: Some(Trouble::Write) });
         assert_eq!(pair.in_memory(), pair.memory.held().0);
         let (writes, files) = (&drive.faults.writes, &drive.files);
         assert_eq!((writes.load(Ordering::SeqCst), files.load(Ordering::SeqCst)), (7, 1));
@@ -1793,7 +1796,7 @@ mod disk_tests {
         pair.record(90);
         pair.same_clip();
         assert_eq!(drive.faults.writes.load(Ordering::SeqCst), writes);
-        assert_eq!(pair.disk.disk_use(), DiskUse { bytes: 0, trouble: Some(Trouble::Read) });
+        assert_eq!(pair.disk.disk_use(), DiskUse { on: true, bytes: 0, trouble: Some(Trouble::Read) });
         // The next recording uses the disk again.
         drive.faults.unreadable_before.store(0, Ordering::SeqCst);
         for (tap, recorder) in pair.taps.iter_mut().zip([pair.disk, pair.memory]) {

@@ -220,6 +220,8 @@ clips.auto-about = Speichert Highlights automatisch, wenn laut reagiert wird ode
 clips.voice = Clips mit deiner Stimme speichern
 clips.voice-about = Sag „gravecord, clip that“. Es hört nur zu, während Clips laufen, und nichts verlässt deinen PC.
 clips.voice-call = Sag „gravecord, clip that“. Es hört nur zu, während Clips laufen, und nichts verlässt deinen PC. Außerhalb eines Anrufs braucht es „Mein Mikrofon aufnehmen“.
+clips.disk = Clip-Puffer auf dem Laufwerk halten
+clips.disk-about = Braucht beim Spielen weniger Arbeitsspeicher. Wichtig nur für lange Clips (ab etwa 2 Minuten bei normaler Qualität): Ihr älteres Video wird auf das Laufwerk geschrieben, bis zu etwa 7 GB pro Stunde.
 clips.gallery = Clip-Galerie öffnen
 clips.none = Kein Clip gespeichert
 clips.no-folder = Wähle unter Einstellungen, Clips, wo Clips gespeichert werden.
@@ -239,6 +241,7 @@ clips.mic-lost = Mikrofon getrennt. Bis es wieder da ist, fehlt deine Stimme in 
 clips.mic-back = Mikrofon wieder da. Clips nehmen deine Stimme wieder auf
 clips.auto-no-folder = Automatischer Clip fehlgeschlagen: Wähle einen Speicherordner für Clips
 clips.saved = Clip gespeichert
+clips.saved-shorter = Clip gespeichert, aber kürzer: Ein Teil der Aufnahme konnte nicht vom Laufwerk gelesen werden
 clips.auto-failed = Automatischer Clip konnte nicht gespeichert werden
 
 # Menus: rows of ours in the menus of messages, people, servers and files.

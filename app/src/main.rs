@@ -1112,6 +1112,9 @@ fn run() -> Result<()> {
                         program_pages::read_ahead(memory_pressure::now());
                         autostart::refresh_at_launch();
                         media_file::sweep();
+                        if let Some(folder) = storage::clip_buffer_folder() {
+                            dc_clips::disk::remove_left_overs(&folder);
+                        }
                     });
                 // Capture runs only: `GRAVECORD_START_FRAMES=<folder>` saves the window at fixed moments after the
                 // process started (`start-<ms>.png`), to see what the first seconds show.

@@ -272,9 +272,9 @@ impl VideoRing {
     /// The next pictures that arrived by `until_ms` and are still in memory, enough to fill a block of `size` bytes, and
     /// the place to give to [`Self::hand_out`] once they are on their way. `None` while there are too few.
     pub(crate) fn older(&self, until_ms: u64, size: usize) -> Option<(Vec<OlderSample>, u64)> {
-        let mut place = self.handed_out.max(self.dropped);
+        let first = self.handed_out.max(self.dropped);
         let (mut samples, mut bytes) = (Vec::new(), 0);
-        for frame in self.frames.range((place - self.dropped) as usize..) {
+        for (place, frame) in (first..).zip(self.frames.range((first - self.dropped) as usize..)) {
             if frame.arrival_ms > until_ms {
                 return None;
             }
@@ -286,7 +286,6 @@ impl VideoRing {
                 bytes += data.len();
                 samples.push(OlderSample { place, data: data.clone() });
             }
-            place += 1;
         }
         None
     }

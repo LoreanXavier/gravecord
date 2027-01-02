@@ -221,6 +221,8 @@ clips.auto-about = Guarda automáticamente los mejores momentos cuando hay reacc
 clips.voice = Guardar clips con la voz
 clips.voice-about = Di «gravecord, clip that». Solo escucha mientras los clips están en marcha y nada sale de tu PC.
 clips.voice-call = Di «gravecord, clip that». Solo escucha mientras los clips están en marcha y nada sale de tu PC. Fuera de una llamada necesita «Grabar mi micrófono».
+clips.disk = Guardar el búfer de clips en el disco
+clips.disk-about = Usa menos memoria mientras juegas. Solo importa en clips largos (desde unos 2 minutos con calidad normal): su vídeo más antiguo se escribe en el disco, hasta unos 7 GB por hora.
 clips.gallery = Abrir la galería de clips
 clips.none = No se ha guardado ningún clip
 clips.no-folder = Elige dónde se guardan los clips en Ajustes, Clips.
@@ -240,6 +242,7 @@ clips.mic-lost = Micrófono desconectado. Los clips no tendrán tu voz hasta que
 clips.mic-back = El micrófono ha vuelto. Los clips graban tu voz otra vez
 clips.auto-no-folder = Falló el clip automático: elige una carpeta para los clips
 clips.saved = Clip guardado
+clips.saved-shorter = Clip guardado, pero más corto: no se pudo leer del disco una parte de la grabación
 clips.auto-failed = No se pudo guardar el clip automático
 
 # Menus: rows of ours in the menus of messages, people, servers and files.
