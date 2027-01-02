@@ -31,6 +31,7 @@ const PARTS: &[&str] = &[
     "bad-domains.bin",
     "cache",
     "captcha",
+    "clip-buffer",
     "clip-strips",
     "clips",
     "cookies.json",

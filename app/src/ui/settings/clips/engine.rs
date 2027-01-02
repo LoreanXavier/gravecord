@@ -209,6 +209,7 @@ impl Engine {
     /// `setClipsRecordingEnabled` and `setClipBufferLength`: the recorder keeps the stream's last `clipsLength` while
     /// clipping is on for this account, and nothing otherwise.
     pub(super) fn configure(&self, settings: &ClipsSettings) {
+        dc_clips::recorder().set_disk(disk_place(settings));
         dc_clips::recorder().configure(
             settings.clips_enabled && self.listed.get(),
             settings.clips_length.millis(),
@@ -272,6 +273,12 @@ impl Engine {
     }
 }
 
+/// Where the older video of a long recording goes, unless it is switched off.
+fn disk_place(settings: &ClipsSettings) -> Option<dc_clips::DiskPlace> {
+    let folder = crate::storage::clip_buffer_folder().filter(|_| settings.buffer_on_disk)?;
+    Some(dc_clips::DiskPlace { folder, free: crate::storage::free_bytes })
+}
+
 /// The wall clock in milliseconds since the Unix epoch.
 fn epoch_ms() -> u64 {
     std::time::SystemTime::now()
@@ -312,22 +319,61 @@ fn thumbnail(first_unit: &[u8]) -> String {
 /// What the save thread hands back.
 struct Saved {
     clip: Clip,
+    /// The clip begins later than it should: video before it could not be read from the drive.
+    shorter: bool,
 }
 
 enum SaveFailure {
     /// `buffer_warming_up`: no keyframe held yet.
     WarmingUp,
+    /// Video of the buffer could not be read from the drive. What is left of it can still be saved.
+    Lost(String),
     Error(String),
 }
 
-/// Cuts the window, populates speaking participants/timeline/auto-clip metadata, makes the thumbnail,
-/// and writes the file. Runs off the interface thread.
+/// How often a save begins again with what is left of the video.
+const SAVE_TRIES: usize = 3;
+
+/// Saves the window that ends now. Runs off the interface thread.
 fn run_save(
     dir: PathBuf,
-    mut meta: ClipMetadata,
+    meta: ClipMetadata,
     auto_trigger: Option<dc_clips::AutoClipTrigger>,
 ) -> Result<Saved, SaveFailure> {
-    let snapshot = match dc_clips::recorder().snapshot() {
+    let recorder = dc_clips::recorder();
+    save_window(recorder, dc_clips::now_ms(), &dir, &meta, auto_trigger.as_ref())
+}
+
+fn save_window(
+    recorder: &dc_clips::Recorder,
+    end: u64,
+    dir: &Path,
+    meta: &ClipMetadata,
+    auto_trigger: Option<&dc_clips::AutoClipTrigger>,
+) -> Result<Saved, SaveFailure> {
+    let mut tries = 1;
+    loop {
+        match try_save(recorder, end, dir, meta.clone(), auto_trigger) {
+            Err(SaveFailure::Lost(error)) if tries < SAVE_TRIES => {
+                tracing::warn!("clips: saving what is left of the video: {error}");
+                tries += 1;
+            }
+            Err(SaveFailure::Lost(error)) => return Err(SaveFailure::Error(error)),
+            result => return result,
+        }
+    }
+}
+
+/// Cuts the window, populates speaking participants/timeline/auto-clip metadata, makes the thumbnail,
+/// and writes the file.
+fn try_save(
+    recorder: &dc_clips::Recorder,
+    end: u64,
+    dir: &Path,
+    mut meta: ClipMetadata,
+    auto_trigger: Option<&dc_clips::AutoClipTrigger>,
+) -> Result<Saved, SaveFailure> {
+    let snapshot = match recorder.snapshot_at(end) {
         Ok(snapshot) => snapshot,
         Err(SnapshotError::WarmingUp) => return Err(SaveFailure::WarmingUp),
         Err(other) => return Err(SaveFailure::Error(other.to_string())),
@@ -376,13 +422,17 @@ fn run_save(
     let path = dir.join(dc_clips::file_name(&meta.application_name, &meta.id));
     let size = snapshot
         .write(&path, &mut meta)
-        .map_err(|error| SaveFailure::Error(format!("could not write the clip: {error}")))?;
+        .map_err(|error| {
+            let message = format!("could not write the clip: {error}");
+            if dc_clips::is_lost_video(&error) { SaveFailure::Lost(message) } else { SaveFailure::Error(message) }
+        })?;
     Ok(Saved {
         clip: Clip {
             meta,
             filepath: path,
             size_bytes: size,
         },
+        shorter: snapshot.shorter,
     })
 }
 
@@ -1473,7 +1523,7 @@ impl Root {
     ) {
         let is_auto = auto_toast.is_some();
         match result {
-            Ok(Saved { clip }) => {
+            Ok(Saved { clip, shorter }) => {
                 self.clips.engine.note(format!(
                     "CLIPS_SAVE_CLIP id={id} file={} bytes={} lengthMs={}",
                     clip.filepath.display(),
@@ -1481,17 +1531,23 @@ impl Root {
                     clip.meta.length
                 ));
                 self.clips.engine.clip_saved(clip);
+                let short = shorter.then(|| {
+                    dc_intl::tr("Clip saved, but it is shorter: part of the recording could not be read from the drive")
+                });
+                let quiet = crate::storage::is_capture_run();
                 if let Some(toast_msg) = auto_toast {
                     self.clips.engine.clear_auto_error();
                     self.clips.engine.last_error = None;
                     self.clips_prune_auto_clips(cx);
                     self.clips_after_save(cx);
-                    if !crate::storage::is_capture_run() {
-                        self.show_app_toast(toast_msg, cx);
+                    if !quiet {
+                        self.show_app_toast(short.unwrap_or(toast_msg), cx);
                     }
                 } else {
                     self.clips_after_save(cx);
-                    if !crate::storage::is_capture_run() {
+                    if let Some(short) = short.filter(|_| !quiet) {
+                        self.show_app_toast(short, cx);
+                    } else if !quiet {
                         self.show_success_toast(dc_intl::tr("Clip saved").to_owned(), cx);
                     }
                 }
@@ -1512,7 +1568,7 @@ impl Root {
                     self.clips_say(&Silence::JustStarted, cx);
                 }
             }
-            Err(SaveFailure::Error(message)) => {
+            Err(SaveFailure::Lost(message) | SaveFailure::Error(message)) => {
                 // `CLIPS_SAVE_CLIP_ERROR`: the sound stops, `clip_error` plays for manual clips.
                 if let Some(sound) = sound {
                     sound.stop();
@@ -1595,6 +1651,47 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_switch_decides_whether_the_buffer_has_a_place_on_the_disk() {
+        let mut settings = ClipsSettings::default();
+        let place = disk_place(&settings).expect("on by default");
+        assert!(place.folder.ends_with("clip-buffer"));
+        assert!((place.free)(&std::env::temp_dir()).unwrap() > 0);
+        settings.buffer_on_disk = false;
+        assert!(disk_place(&settings).is_none());
+    }
+
+    #[test]
+    fn a_save_that_finds_lost_video_writes_the_rest_and_says_that_it_is_shorter() {
+        let recorder = dc_clips::standalone();
+        recorder.configure(true, 10_000);
+        let tap = recorder.attach();
+        let mut generator = dc_media::synthetic::Generator::new(160, 96, 10, 400_000).unwrap();
+        for index in 0..40u64 {
+            let mut frame = generator.next(index % 10 == 0).unwrap().expect("a picture");
+            frame.timestamp = index as u32 * 9_000;
+            tap.push_video_at(&frame, 1_000 + index * 100);
+        }
+        let dir = std::env::temp_dir().join(format!("gravecord-clip-shorter-{}", std::process::id()));
+        let save = |id: &str| {
+            let meta = ClipMetadata::new_manual(id.into(), 1, String::new(), Vec::new());
+            save_window(recorder, 4_900, &dir, &meta, None)
+        };
+        let Ok(whole) = save("whole") else { panic!("the first clip is saved") };
+        assert!(!whole.shorter);
+        // The buffer reads what it saved from the clip now. Change a picture of its second second.
+        let path = &whole.clip.filepath;
+        let index = dc_clips::mp4::read_video_index(&mut std::fs::File::open(path).unwrap()).unwrap();
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes[index.samples[15].offset as usize + 4] ^= 1;
+        std::fs::write(path, &bytes).unwrap();
+        let Ok(rest) = save("rest") else { panic!("what is left is saved") };
+        assert!(rest.shorter);
+        assert_eq!((whole.clip.meta.length, rest.clip.meta.length), (4_000, 2_000));
+        assert!(dc_clips::load_file(&rest.clip.filepath).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_clip_microphone_that_is_back_gets_a_message_of_its_own() {

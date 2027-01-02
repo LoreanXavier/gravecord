@@ -200,6 +200,7 @@ Everything below is in `%LOCALAPPDATA%\gravecord` and is never uploaded unless t
 | Debug logs | Only while Debug Logging is on (Voice & Video > Advanced), or always in a nightly tester build. The newest five files are kept. They leave your PC only if you click Upload Logs, which sends them to Discord, or attach them to a report yourself. |
 | `panic.log` | The error message and code location of a crash. It is never sent anywhere. A file you save with Report a Bug also lists the crashes of gravecord that Windows noted in its own log in the last two weeks: time, version, and the module and place of the fault. |
 | Clips | Clips you save |
+| Clip buffer | While a long recording for clips runs (about 2 minutes and up at normal quality), its older video waits in a file in the `clip-buffer` folder of gravecord's data folder instead of in memory, without sound and without the name of the game. No other program can open it. It is deleted when the recording stops, when gravecord closes and also when it crashes; what a power cut leaves is deleted at the next start. It is never sent anywhere. Settings > Clips > "Keep the clip buffer on disk" turns it off |
 | Clip voice command | Off by default. While clips are being recorded, it looks for "gravecord, clip that" in the sound of the microphone that is already open, also while you are muted. That sound stays in memory for a moment and is never saved, logged or sent. |
 
 **Backup & Restore:**

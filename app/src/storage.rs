@@ -114,6 +114,43 @@ pub fn cache_dir() -> Option<PathBuf> {
     data_dir()
 }
 
+/// Where the older video of the clip buffer waits while a long recording runs. Nothing else is kept there.
+pub(crate) fn clip_buffer_folder() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join("clip-buffer"))
+}
+
+/// The bytes this user may still write to the drive of `folder`, which exists.
+#[cfg(windows)]
+pub(crate) fn free_bytes(folder: &Path) -> io::Result<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut free = 0;
+    // SAFETY: the path and the number outlive the call.
+    unsafe { GetDiskFreeSpaceExW(&windows::core::HSTRING::from(folder), Some(&mut free), None, None) }
+        .map_err(io::Error::other)?;
+    Ok(free)
+}
+
+/// The bytes this user may still write to the drive of `folder`, which exists.
+#[cfg(target_os = "linux")]
+pub(crate) fn free_bytes(folder: &Path) -> io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes())?;
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: the path ends with a zero, and the structure is filled in when the call gives 0; all zeros is valid too.
+    let info = unsafe {
+        if libc::statvfs(path.as_ptr(), info.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        info.assume_init()
+    };
+    Ok(info.f_bavail.saturating_mul(info.f_frsize))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn free_bytes(_: &Path) -> io::Result<u64> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 fn path() -> Option<PathBuf> {
     local_app_data().map(|dir| file_in(&dir, is_capture_run()))
 }

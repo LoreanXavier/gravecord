@@ -210,6 +210,8 @@ clips.auto-about = Sesli tepkiler veya heyecanlı anlar olduğunda öne çıkanl
 clips.voice = Klipleri sesinle kaydet
 clips.voice-about = "gravecord, clip that" de. Sadece klipler çalışırken dinler ve hiçbir şey bilgisayarından çıkmaz.
 clips.voice-call = "gravecord, clip that" de. Sadece klipler çalışırken dinler ve hiçbir şey bilgisayarından çıkmaz. Aramada değilken "Mikrofonumu kaydet" açık olmalı.
+clips.disk = Klip arabelleğini diskte tut
+clips.disk-about = Oyun oynarken daha az bellek kullanır. Sadece uzun kliplerde fark eder (normal kalitede yaklaşık 2 dakika ve üzeri): eski görüntüleri diske yazılır, saatte en fazla yaklaşık 7 GB.
 clips.gallery = Klip Galerisini Aç
 clips.none = Klip kaydedilmedi
 clips.no-folder = Kliplerin nereye kaydedileceğini Ayarlar, Klipler bölümünden seç.
@@ -229,6 +231,7 @@ clips.mic-lost = Mikrofonun bağlantısı koptu. Geri gelene kadar kliplerde ses
 clips.mic-back = Mikrofon yeniden algılandı. Klipler sesini yine kaydediyor
 clips.auto-no-folder = Otomatik Klip alınamadı: klipler için bir depolama klasörü seç
 clips.saved = Klip kaydedildi
+clips.saved-shorter = Klip kaydedildi ama daha kısa: kaydın bir kısmı diskten okunamadı
 clips.auto-failed = Otomatik klip kaydedilemedi
 
 menu.autocorrect = Otomatik Düzeltmeyi Etkinleştir
