@@ -716,6 +716,9 @@ Developer and Log Out:
 
 ## Install
 
+The only place I publish gravecord is the [Releases](https://github.com/LoreanXavier/gravecord/releases) page of this
+repository. A download under the same name from another account, such as `gravecord/gravecord`, is not from me.
+
 ### Installer
 
 1. Download `gravecord-setup.exe` from the repository's
