@@ -1315,6 +1315,7 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "ToastNotifications"
             | "Translate"
             | "ChannelTabs"
+            | "ChannelBadges"
             | "FontLoader"
             | "GifCollections"
             | "KeyboardNavigation"
@@ -1432,6 +1433,7 @@ impl super::Root {
             "ToastNotifications" => Some(self.toast_notifications_settings(cx)),
             "Translate" => Some(self.translate_settings(cx)),
             "ChannelTabs" => Some(self.channel_tabs_settings(cx)),
+            "ChannelBadges" => Some(self.channel_badges_settings(cx)),
             "FontLoader" => Some(self.font_loader_settings(cx)),
             "GifCollections" => Some(self.gif_collections_settings(cx)),
             "KeyboardNavigation" => Some(self.keyboard_navigation_settings(cx)),

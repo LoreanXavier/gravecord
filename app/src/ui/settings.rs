@@ -1295,6 +1295,7 @@ impl Root {
     }
 
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.close_plugin_filter();
         self.dismiss_new_badge_on_leave();
         self.full_profile = None;
         self.profile_editor = None;
@@ -1501,6 +1502,7 @@ impl Root {
     /// page opens at its top while the sidebar keeps its place and glides the item into view (`block: "nearest"`,
     /// 12px of padding; its subnav has no height yet). The open page's item goes to its first category, gliding.
     fn settings_nav_clicked(&mut self, page: Page, icon: &'static str) {
+        self.close_plugin_filter();
         self.settings_extra.panel = None;
         self.settings_extra.subpage = None;
         if page != Page::Gravecord {
@@ -3703,7 +3705,7 @@ fn panel_nudge(viewport_width: f32) -> f32 {
 /// The width the page rows get: the content column (the modal less its border and the sidebar) held between the panel's
 /// `min-width: 300px` and 728, less its 16px of padding on each side (`panel_nNq2Vb`). 696 in a window of ordinary size,
 /// narrower when the zoom leaves the window fewer logical pixels.
-fn panel_inner_width(viewport_width: f32) -> f32 {
+pub(super) fn panel_inner_width(viewport_width: f32) -> f32 {
     // The column keeps 16px clear on each side of the panel box (the 200 % capture: 387 wide content, panel box 355,
     // rows 323).
     (content_width(viewport_width) - 32.).clamp(300., 728.) - 32.
