@@ -22,6 +22,8 @@ const MOST: usize = 100;
 #[derive(Default)]
 pub(super) struct MemberChecks {
     seen: HashMap<(Id, Id), Instant>,
+    /// When those no longer [`FRESH`] last left `seen`.
+    swept: Option<Instant>,
     asked: Option<Instant>,
 }
 
@@ -32,6 +34,10 @@ impl MemberChecks {
 
     /// `user` is a member of `guild` just now.
     fn seen(&mut self, guild: Id, user: Id, now: Instant) {
+        if now.duration_since(*self.swept.get_or_insert(now)) >= FRESH {
+            self.swept = Some(now);
+            self.seen.retain(|_, seen| now.duration_since(*seen) < FRESH);
+        }
         self.seen.insert((guild, user), now);
     }
 
@@ -57,7 +63,6 @@ impl MemberChecks {
         }
         if !due.is_empty() {
             self.asked = Some(now);
-            self.seen.retain(|_, seen| now.duration_since(*seen) < FRESH);
             for user in &due {
                 self.seen(guild, *user, now);
             }
@@ -132,6 +137,16 @@ mod tests {
         // The same person in another server is somebody else.
         assert_eq!(checks.due(2, [5].into_iter(), at(304)), [5]);
         assert_eq!(checks.due(3, 0..250, at(310)).len(), MOST);
+    }
+
+    #[test]
+    fn who_wrote_long_ago_is_forgotten_though_no_channel_opens() {
+        let (mut checks, start) = (MemberChecks::default(), Instant::now());
+        for second in 0..3600 {
+            checks.seen(1, second, start + Duration::from_secs(second));
+        }
+        assert!(checks.seen.len() as u64 <= 2 * FRESH.as_secs());
+        assert!(!checks.is_stale(1, 3599, FRESH, start + Duration::from_secs(3600)));
     }
 }
 
