@@ -707,7 +707,27 @@ impl Root {
             None => (None, None),
         };
         let top_tabs = self.channel_tabs_bar(true, cx);
-        let bottom_tabs = self.channel_tabs_bar(false, cx);
+        // Beside the channel list, which keeps its height: the user panel floats over the window's lower left corner.
+        let content = match self.channel_tabs_bar(false, cx) {
+            Some(tabs) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .h_full()
+                .min_h(px(0.))
+                .min_w(px(0.))
+                .child(div().flex().flex_1().min_h(px(0.)).min_w(px(0.)).child(content))
+                .child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .debug_selector(|| "channel-tabs-bottom".to_owned())
+                        .pl(px(self.user_panel_overhang()))
+                        .child(tabs),
+                )
+                .into_any_element(),
+            None => content,
+        };
         let top_notice = self.notice_bar(cx);
         let voice_notice = self.voice_notice(cx);
         // `795186`: `.high-contrast-mode .page_pog62O { border-inline-start: 1px solid var(--border-subtle) }`.
@@ -756,7 +776,7 @@ impl Root {
                 )
                 .into_any_element()
         };
-        if above.is_none() && below.is_none() && top_tabs.is_none() && bottom_tabs.is_none() {
+        if above.is_none() && below.is_none() && top_tabs.is_none() {
             return inner;
         }
         div()
@@ -769,7 +789,6 @@ impl Root {
             .children(above)
             .child(inner)
             .children(below)
-            .children(bottom_tabs)
             .into_any_element()
     }
 

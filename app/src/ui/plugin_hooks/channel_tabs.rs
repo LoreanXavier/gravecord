@@ -2471,4 +2471,33 @@ mod window_tests {
             assert_eq!(order(), [GENERAL, DM, SECOND], "a pinned tab stays first");
         });
     }
+
+    #[test]
+    fn a_bar_at_the_bottom_stays_clear_of_the_user_panel() {
+        run(&[], |root, cx| {
+            crate::plugins::update_on_this_thread(|plugins| {
+                assert!(plugins.set_value(ID, "tabBarPosition", &Value::from("bottom")));
+            });
+            for collapsed in [false, true] {
+                crate::plugins::update_on_this_thread(|plugins| {
+                    plugins.set_enabled("CollapsibleUI", collapsed);
+                    if collapsed {
+                        assert!(plugins.set_value("CollapsibleUI", "channelListCollapsed", &Value::from(true)));
+                    }
+                });
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let panel = root.read_with(cx, |root, _| {
+                    root.user_panel_width() + root.ui_density().panels_spacing()
+                });
+                let tab = tab_bounds(cx, GENERAL);
+                assert!(tab.left() >= px(panel), "{tab:?} past {panel}, collapsed {collapsed}");
+                let bar = cx.debug_bounds("channel-tabs-bottom").expect("the bar");
+                let window = cx.update(|window, _| window.viewport_size());
+                assert!(bar.top() > window.height * 0.8, "{bar:?}");
+                assert!(bar.bottom() <= window.height, "{bar:?}");
+                assert!(bar.right() <= window.width, "{bar:?}");
+            }
+        });
+    }
 }

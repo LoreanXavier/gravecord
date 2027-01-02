@@ -3954,6 +3954,18 @@ impl Root {
         (self.combined_sidebar_width() - self.ui_density().panels_spacing() * 2.).max(180.)
     }
 
+    /// How far the user panel reaches over the page, past the server list and the channel list: with the channel list
+    /// collapsed it keeps a width of its own.
+    pub(in crate::ui) fn user_panel_overhang(&self) -> f32 {
+        if plugin_hooks::collapsible_ui::user_area_detached()
+            || plugin_hooks::collapsible_ui::user_area_collapsed()
+        {
+            return 0.;
+        }
+        let spacing = self.ui_density().panels_spacing();
+        (self.user_panel_width() + spacing * 2. - self.combined_sidebar_width()).max(0.)
+    }
+
     /// Width the gaps of a floating-panel theme take from the page: before the server list, after it and after the
     /// channel list, and after the page.
     pub(in crate::ui) fn theme_layout_inset(&self) -> f32 {
