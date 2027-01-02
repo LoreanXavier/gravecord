@@ -350,6 +350,12 @@ impl AudioRing {
         self.packets.is_empty()
     }
 
+    /// Bytes the ring holds: its slots and the packets' own memory.
+    pub fn bytes(&self) -> usize {
+        let packets: usize = self.packets.iter().map(|packet| packet.data.capacity()).sum();
+        self.packets.capacity() * size_of::<AudioPacket>() + packets
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }

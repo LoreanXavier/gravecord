@@ -174,6 +174,7 @@ pub(super) struct Encoder {
     video_codec: VideoCodec,
     output_subtype: GUID,
     waiter: HighResWaiter,
+    _held: crate::held::Held,
 }
 
 struct Activated(IMFActivate);
@@ -1090,6 +1091,7 @@ impl Encoder {
                 video_codec: config.codec,
                 output_subtype: subtype,
                 waiter: HighResWaiter::new(),
+                _held: crate::held::Held::new(&crate::held::ENCODERS, 1, 0),
             })
         }
     }

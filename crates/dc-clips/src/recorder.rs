@@ -456,6 +456,13 @@ impl Recorder {
         )
     }
 
+    /// Bytes the audio packets of every track take.
+    pub fn held_audio_bytes(&self) -> usize {
+        let inner = self.lock();
+        let voices: usize = inner.voices.values().map(|buf| buf.ring.bytes()).sum();
+        inner.application.ring.bytes() + voices
+    }
+
     /// Cuts the newest window of the buffer, as `saveClipEx` is asked to (`startMs = now - clipsLength`, `endMs = now`),
     /// retaining shared samples so I/O never needs the ring lock or a second video buffer.
     pub fn snapshot(&self) -> Result<Snapshot, SnapshotError> {
@@ -991,8 +998,12 @@ mod tests {
         tap.push_audio(Track::Application, &vec![0.1; 1920 * 3]);
         let (video, application, _) = recorder.held();
         assert!(video > 0 && application > 0);
+        // 128 kb/s is 320 bytes for a packet of 20 ms, less for an easy sound.
+        let audio = recorder.held_audio_bytes();
+        assert!(audio > application * 50 && audio < 8_000, "{audio}");
         recorder.configure(false, 30_000);
         assert_eq!(recorder.held(), (0, 0, 0));
+        assert_eq!(recorder.held_audio_bytes(), 0);
         // And the tap records nothing while it is off.
         tap.push_video(&dc_media::EncodedFrame {
             data: vec![0, 0, 0, 1, 0x65, 1],

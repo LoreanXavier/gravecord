@@ -816,4 +816,69 @@ mod tests {
             .expect("shouting through clip mic pipeline should trigger auto clip");
         assert_eq!(trigger.kind, dc_clips::SignalKind::Shouting);
     }
+
+    /// What the clip microphone's sound processing and the voice command hold, part by part, on invented sound: no
+    /// device is opened. The process asks the system for its own private memory through a shell.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "starts a shell for each number and prints the memory of each part"]
+    fn clip_microphone_memory_by_part() {
+        let private = || -> f64 {
+            let ask = format!("(Get-Process -Id {}).PrivateMemorySize64", std::process::id());
+            let said = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &ask]).output();
+            String::from_utf8_lossy(&said.expect("powershell").stdout).trim().parse::<f64>().expect("a number")
+                / 1_048_576.0
+        };
+        let mut last = private();
+        let mut note = |what: &str| {
+            let now = private();
+            println!("{what:<44} {now:7.1} MiB {:+6.1}", now - last);
+            last = now;
+        };
+        note("start");
+        let recorder = dc_clips::standalone();
+        recorder.configure(true, 120_000);
+        let tap = recorder.attach();
+        keyframe_at(&tap, 10_000, 0);
+        note("recorder with one picture");
+        let prefs = ProcessingPrefs::new();
+        prefs.set_automatic_gain_control(false);
+        prefs.set_auto_threshold(false);
+        prefs.set_threshold_db(-60.0);
+        prefs.set_echo_cancellation(false);
+        prefs.set_suppression(Suppression::None);
+        let mut pipeline = ClipMicPipeline::new(42_007, recorder);
+        let (mut phase, mut at) = (0.0f32, 10_000u64);
+        let mut run = |pipeline: &mut ClipMicPipeline, prefs: &ProcessingPrefs, seconds: u64| {
+            for _ in 0..seconds * 50 {
+                at += 20;
+                pipeline.push_raw_frame_at(voiced_frame(&mut phase, 0.4), 1.0, false, prefs, at);
+            }
+            // The network is read on a thread of its own.
+            std::thread::sleep(Duration::from_millis(500));
+        };
+        run(&mut pipeline, &prefs, 1);
+        note("microphone without processing");
+        prefs.set_echo_cancellation(true);
+        run(&mut pipeline, &prefs, 1);
+        note("echo cancellation");
+        prefs.set_automatic_gain_control(true);
+        run(&mut pipeline, &prefs, 1);
+        note("gain control");
+        prefs.set_suppression(Suppression::Dpdfnet);
+        run(&mut pipeline, &prefs, 2);
+        run(&mut pipeline, &prefs, 2);
+        note("noise suppression");
+        let mut spotter = dc_keyword::Spotter::new(48_000);
+        for _ in 0..200 {
+            spotter.hear(&voiced_frame(&mut 0.0, 0.4));
+        }
+        note("voice command");
+        run(&mut pipeline, &prefs, 130);
+        note("two minutes of voice packets");
+        drop((spotter, pipeline));
+        note("both dropped");
+        recorder.configure(false, 120_000);
+        note("recorder emptied");
+    }
 }
