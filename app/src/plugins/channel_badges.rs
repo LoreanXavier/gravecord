@@ -55,6 +55,7 @@ pub(crate) fn parse_hex_color(raw: &str) -> Option<[u8; 3]> {
 }
 
 /// Computes the channel badges to render according to `oneBadgePerChannel`, condition flags, and per-type specs.
+/// Every badge follows its own switch: in the original, a type whose switch is off loses the other badges too.
 pub(crate) fn resolve_badges(
     channel_type: u64,
     is_locked: bool,
@@ -73,10 +74,6 @@ pub(crate) fn resolve_badges(
     let Some(type_spec) = find_spec(channel_type) else {
         return Vec::new();
     };
-    if !type_spec.enabled {
-        return Vec::new();
-    }
-
     let make_badge = |spec: &BadgeSpec, id: u64, tooltip: String| -> ResolvedBadge {
         let label = if spec.label.trim().is_empty() {
             spec.default_label.to_owned()
@@ -101,40 +98,22 @@ pub(crate) fn resolve_badges(
         ),
     ];
 
-    let mut out = Vec::new();
+    let mut out: Vec<_> = conditions
+        .into_iter()
+        .filter(|(_, active, _)| *active)
+        .filter_map(|(id, _, tooltip)| {
+            let spec = find_spec(id).filter(|spec| spec.enabled)?;
+            Some(make_badge(spec, id, tooltip.to_owned()))
+        })
+        .collect();
+    if type_spec.enabled {
+        let mut badge = make_badge(type_spec, channel_type, String::new());
+        badge.tooltip.clone_from(&badge.label);
+        out.push(badge);
+    }
     if one_badge_per_channel {
-        for &(cond_id, active, tooltip) in &conditions {
-            if active
-                && let Some(spec) = find_spec(cond_id)
-                && spec.enabled
-            {
-                out.push(make_badge(spec, cond_id, tooltip.to_owned()));
-                return out;
-            }
-        }
-        let tip = if type_spec.label.trim().is_empty() {
-            type_spec.default_label.to_owned()
-        } else {
-            type_spec.label.clone()
-        };
-        out.push(make_badge(type_spec, channel_type, tip));
-        return out;
+        out.truncate(1);
     }
-
-    for &(cond_id, active, tooltip) in &conditions {
-        if active
-            && let Some(spec) = find_spec(cond_id)
-            && spec.enabled
-        {
-            out.push(make_badge(spec, cond_id, tooltip.to_owned()));
-        }
-    }
-    let tip = if type_spec.label.trim().is_empty() {
-        type_spec.default_label.to_owned()
-    } else {
-        type_spec.label.clone()
-    };
-    out.push(make_badge(type_spec, channel_type, tip));
     out
 }
 
@@ -202,6 +181,16 @@ mod tests {
         let single = resolve_badges(0, false, true, true, true, &specs);
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].label, "NSFW");
+
+        // Without the badge of text channels, the others stay.
+        let mut others = specs.clone();
+        others[0].enabled = false;
+        for one in [false, true] {
+            let shown = resolve_badges(0, false, true, false, one, &others);
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].label, "NSFW");
+            assert!(resolve_badges(0, false, false, false, one, &others).is_empty());
+        }
 
         let plain_single = resolve_badges(0, false, false, false, true, &specs);
         assert_eq!(plain_single.len(), 1);
