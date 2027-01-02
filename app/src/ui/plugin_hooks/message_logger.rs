@@ -1584,7 +1584,15 @@ mod root_tests {
             assert!(root.message_logger_channel_has_history(CHANNEL));
             assert!(!root.message_logger_channel_has_history(31));
 
-            load(root, json!([message(103, "last", &[]), edit]));
+            // The page kept on disk is drawn before the server answers, and all there is while offline.
+            let page = json!([message(103, "last", &[]), edit]);
+            let dms = root.stores.private_channels.iter_mut();
+            dms.filter(|dm| dm.id == CHANNEL).for_each(|dm| dm.last_message_id = 103);
+            root.page_tails.ready([CHANNEL]);
+            assert!(root.draw_kept_page(CHANNEL, &page));
+            assert_eq!(seen(root), before);
+
+            load(root, page);
             assert_eq!(seen(root), before);
             assert!(message_logger_deleted(102));
             assert!(message_logger_attachment_gray(1) && !message_logger_attachment_gray(2));
