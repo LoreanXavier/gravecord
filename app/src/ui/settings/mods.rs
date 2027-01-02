@@ -3089,12 +3089,16 @@ mod window_tests {
     use gpui::{Bounds, Entity, Modifiers, Pixels, Point, VisualTestContext, point, size};
     use serde_json::{Value, json};
 
+    /// High enough to show a whole card under the head of the page: a click on what is scrolled away hits nothing.
+    const HEIGHT: f32 = 3000.;
+
     /// A window on the Plugins page with the card of `id` unfolded and nothing else listed.
     fn on_the_card(
         id: &'static str,
         test: impl FnOnce(&Entity<Root>, &mut VisualTestContext) + Send + 'static,
     ) {
         in_a_guild(one_channel(), move |root, cx, _| {
+            cx.simulate_resize(size(px(1280.), px(HEIGHT)));
             plugins::update_on_this_thread(|state| state.set_enabled(id, true));
             root.update(cx, |root, cx| {
                 root.open_plugin_settings(id, cx);
@@ -3270,7 +3274,7 @@ mod window_tests {
             const ID: &str = "ChannelBadges";
             // The ordinary window, and the smallest one.
             for width in [1280., 940.] {
-                cx.simulate_resize(size(px(width), px(720.)));
+                cx.simulate_resize(size(px(width), px(HEIGHT)));
                 settle(cx);
                 let head = bounds(root, cx, "plugin-colour-ChannelBadges-textBadgeColor");
                 let row = ["textBadgeLabel", "textBadgeColor", "textBadgeTextColor"]
